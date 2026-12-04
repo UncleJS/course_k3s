@@ -4,9 +4,9 @@
 #@ Usage: scripts/uninstall.sh [--purge] [--remove-quadlets]
 #@   Stops the services and removes containers, the built image, its
 #@   intermediate/dangling layers (only those labelled for this repo; other
-#@   repos' build cache is left alone) and the alpine base image (if nothing
-#@   else uses it).
-#@   --purge            also remove the cache volume and its data
+#@   repos' build cache is left alone), and the pulled alpine and rancher/k3s
+#@   images (if nothing else uses them).
+#@   --purge            also remove the lint cache and smoke-test cluster volumes
 #@   --remove-quadlets  also remove the Quadlet units from ~/.config/containers/systemd and daemon-reload
 #@   Without the flags the volume and units are kept (and reported as kept).
 #@   With both flags, exits non-zero if anything from this repo remains.
@@ -25,14 +25,14 @@ done
 command -v podman >/dev/null || die "podman not found"
 LBL="label=$REPO_LABEL_KEY=$REPO_LABEL_VAL"
 
-for svc in "$SERVICE" "$VOLUME_SERVICE"; do
+for svc in "${SERVICES[@]}"; do
   systemctl --user stop "$svc" 2>/dev/null || true
   systemctl --user reset-failed "$svc" 2>/dev/null || true
 done
 
 # Containers (by label, plus the fixed name).
 podman ps -a --filter "$LBL" --format '{{.ID}}' | xargs -r podman rm -f >/dev/null
-podman rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+podman rm -f "$CONTAINER_NAME" "$SMOKE_CONTAINER" >/dev/null 2>&1 || true
 # Built image and its intermediate layers (the build cache of rootless podman):
 # every layer after the Containerfile's LABEL step carries the repo label.
 # No global "podman builder prune": that would wipe other repos' build cache.
@@ -42,28 +42,31 @@ podman image rm -f "$IMAGE" >/dev/null 2>&1 || true
 podman images -a --filter dangling=true --filter "$LBL" --format '{{.ID}}' | sort -u \
   | xargs -r podman rmi -f >/dev/null 2>&1 || true
 
-# Base image pulled for the build.
-if podman image exists "$BASE_IMAGE"; then
-  if [[ -n "$(podman ps -a --filter "ancestor=$BASE_IMAGE" --format '{{.ID}}')" ]]; then
-    log "kept $BASE_IMAGE: still used by another container"
-  elif ! podman rmi "$BASE_IMAGE" >/dev/null 2>&1; then
-    log "kept $BASE_IMAGE: still referenced by another image"
+# Third-party images pulled for this repo (build base, k3s).
+for img in "${PULLED_IMAGES[@]}"; do
+  podman image exists "$img" || continue
+  if [[ -n "$(podman ps -a --filter "ancestor=$img" --format '{{.ID}}')" ]]; then
+    log "kept $img: still used by another container"
+  elif ! podman rmi "$img" >/dev/null 2>&1; then
+    log "kept $img: still referenced by another image"
   else
-    log "removed $BASE_IMAGE"
+    log "removed $img"
   fi
-fi
+done
 
 if [[ $PURGE -eq 1 ]]; then
-  podman volume rm -f "$VOLUME_NAME" >/dev/null 2>&1 || true
-  log "removed volume $VOLUME_NAME"
+  for v in "${VOLUMES[@]}"; do
+    podman volume rm -f "$v" >/dev/null 2>&1 || true
+    log "removed volume $v"
+  done
 else
-  log "kept volume $VOLUME_NAME (use --purge)"
+  log "kept volumes ${VOLUMES[*]} (use --purge)"
 fi
 
 if [[ $RMQ -eq 1 ]]; then
   for u in "${UNITS[@]}"; do rm -f "$QUADLET_DST_DIR/$u"; done
   systemctl --user daemon-reload
-  systemctl --user reset-failed "$SERVICE" "$VOLUME_SERVICE" 2>/dev/null || true
+  systemctl --user reset-failed "${SERVICES[@]}" 2>/dev/null || true
   log "removed Quadlet units from $QUADLET_DST_DIR"
 else
   log "kept Quadlet units in $QUADLET_DST_DIR (use --remove-quadlets)"

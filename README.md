@@ -452,26 +452,31 @@ For maintainers: every lab file can be checked in a throwaway container, without
 | Helm chart `08_helm/labs/mychart` | `helm lint` + `helm template` (Helm 4) |
 | Compose files | structure check (no obsolete `version:` key, valid services/volumes) |
 | Markdown | TOC anchors, relative links, back-to-TOC links, no ASCII diagrams |
+| Lab manifests against a real k3s v1.37 API server | `scripts/smoke.sh` (see below) |
 
 | Script | Does |
 |---|---|
-| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the image, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
+| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
 | `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout |
 | `scripts/start.sh` | Runs the lint job once and prints its report; exits non-zero on any failure |
-| `scripts/stop.sh` | Stops the lint unit if it is running |
+| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
+| `scripts/stop.sh` | Stops the lint unit and the smoke-test cluster if they are running |
 | `scripts/restart.sh` | `stop.sh` then `start.sh` |
-| `scripts/uninstall.sh` | Removes the unit's containers, the image and build cache. `--purge` also deletes the cache volume, `--remove-quadlets` also removes the units |
+| `scripts/uninstall.sh` | Removes the containers, the lint image and its build cache, and the pulled base and k3s images. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units |
 
 ```bash
 scripts/install.sh      # once
 scripts/build.sh        # after editing course files (they are copied into the image)
 scripts/start.sh        # run all checks
+scripts/smoke.sh        # apply every lab manifest to a throwaway k3s v1.37 cluster
 
 # remove everything again
 scripts/uninstall.sh --purge --remove-quadlets
 ```
 
 Every script accepts `-h`/`--help`.
+
+What the smoke test covers: the API server accepts every lab manifest as written, including API versions, CRD schemas, admission (Pod Security labels on the lab namespaces), and the order of objects within a file. The cluster runs with `--disable-agent`: there is no node, so pods are never scheduled and workloads are not exercised. (A k3s agent inside rootless Podman needs the `cpuset` cgroup controller, which systemd does not delegate to user sessions by default.) The Helm chart and the lab shell scripts, which install k3s on the host, are covered by the lint checks only.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
