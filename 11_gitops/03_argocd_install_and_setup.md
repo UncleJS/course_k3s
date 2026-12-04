@@ -477,8 +477,9 @@ metadata:
   name: nginx-demo
   namespace: argocd
   # Finalizer ensures ArgoCD deletes managed resources when the Application is deleted
+  # (foreground cascading delete; use .../background to not wait for them)
   finalizers:
-    - resources-finalizer.argocd.argoproj.io
+    - resources-finalizer.argocd.argoproj.io/foreground
 spec:
   project: default
 

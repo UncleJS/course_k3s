@@ -15,7 +15,17 @@ CONTAINER_NAME="course-k3s-lint"
 VOLUME_NAME="course-k3s-lint-cache"
 QUADLET_SRC_DIR="quadlet"
 QUADLET_DST_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
-UNITS=(course-k3s-lint.container course-k3s-lint-cache.volume)
+# Smoke-test cluster (scripts/smoke.sh): a throwaway k3s control plane.
+SMOKE_IMAGE="docker.io/rancher/k3s:v1.37.3-k3s1"
+SMOKE_SERVICE="course-k3s-smoke.service"
+SMOKE_VOLUME_SERVICE="course-k3s-smoke-data-volume.service"
+SMOKE_CONTAINER="course-k3s-smoke"
+SMOKE_VOLUME="course-k3s-smoke-data"
+UNITS=(course-k3s-lint.container course-k3s-lint-cache.volume course-k3s-smoke.container course-k3s-smoke-data.volume)
+SERVICES=("$SERVICE" "$VOLUME_SERVICE" "$SMOKE_SERVICE" "$SMOKE_VOLUME_SERVICE")
+VOLUMES=("$VOLUME_NAME" "$SMOKE_VOLUME")
+# Third-party images pulled for this repo (removed by uninstall.sh if unused).
+PULLED_IMAGES=("$BASE_IMAGE" "$SMOKE_IMAGE")
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1

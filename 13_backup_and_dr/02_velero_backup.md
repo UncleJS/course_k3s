@@ -1268,7 +1268,10 @@ Daily incremental: 5 GB / 3           = ~1.7 GB
 # - Move to Glacier after 30 days
 # - Delete after 90 days
 
-# For SeaweedFS: apply a bucket lifecycle rule through the S3 API (verify support in your version)
+# For SeaweedFS (4.56+): Expiration rules are supported; Transition rules are
+# rejected with 501 NotImplemented (there are no storage tiers to move to).
+# Keep the expiry well above the longest Velero ttl: it is a safety net, not a
+# replacement for Velero's own garbage collection. Needs an identity with Admin.
 echo '{"Rules":[{"ID":"expire-90d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":90}}]}' > lifecycle.json
 aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
   --bucket velero-backups --lifecycle-configuration file://lifecycle.json

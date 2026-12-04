@@ -420,7 +420,7 @@ metadata:
   name: my-app
   namespace: argocd
   finalizers:
-    - resources-finalizer.argocd.argoproj.io   # cascading delete
+    - resources-finalizer.argocd.argoproj.io/foreground   # cascading delete (or /background)
 spec:
   project: default
   source:

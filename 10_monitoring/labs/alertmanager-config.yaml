@@ -58,7 +58,9 @@ stringData:
 # 1. ALERTMANAGERCONFIG
 # ==============================================================================
 ---
-apiVersion: monitoring.coreos.com/v1beta1
+# v1alpha1 is the version the kube-prometheus-stack CRD serves. v1beta1 exists
+# upstream but needs the operator's conversion webhook, which the chart does not deploy.
+apiVersion: monitoring.coreos.com/v1alpha1
 kind: AlertmanagerConfig
 metadata:
   name: k3s-routing

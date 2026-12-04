@@ -30,6 +30,7 @@ LE_EMAIL=""
 # history). If unset, a random password is generated and printed once.
 BOOTSTRAP_PASSWORD="${RANCHER_BOOTSTRAP_PASSWORD:-}"
 BOOTSTRAP_PASSWORD_GENERATED=false
+BOOTSTRAP_SECRET_EXISTS=false
 REPLICAS="1"
 RANCHER_VERSION="2.16.0"     # Helm chart version (= Rancher version)
 CERT_MANAGER_VERSION="v1.21.3"
@@ -391,7 +392,15 @@ confirm() {
 #  Install Rancher
 # ──────────────────────────────────────────────
 # Pick the bootstrap password: environment variable, else a random one.
+# The Rancher chart keeps an existing cattle-system/bootstrap-secret and ignores
+# a new bootstrapPassword value (chart/templates/secret.yaml uses lookup), so on
+# a re-run we say so instead of printing a password that is not in effect.
 resolve_bootstrap_password() {
+  if kubectl --kubeconfig "$KUBECONFIG_PATH" -n cattle-system \
+       get secret bootstrap-secret &>/dev/null; then
+    BOOTSTRAP_SECRET_EXISTS=true
+    log "Bootstrap password: cattle-system/bootstrap-secret exists; the chart keeps it"
+  fi
   if [[ -n "$BOOTSTRAP_PASSWORD" ]]; then
     if (( ${#BOOTSTRAP_PASSWORD} < 12 )); then
       die "RANCHER_BOOTSTRAP_PASSWORD must be at least 12 characters (Rancher's minimum)."
@@ -493,7 +502,9 @@ print_summary() {
   echo ""
   echo "  URL      : https://${HOSTNAME_ARG}"
   echo "  Username : admin"
-  if [[ "$BOOTSTRAP_PASSWORD_GENERATED" == "true" ]]; then
+  if [[ "$BOOTSTRAP_SECRET_EXISTS" == "true" ]]; then
+    echo "  Password : (unchanged — the existing bootstrap-secret is kept; read it below)"
+  elif [[ "$BOOTSTRAP_PASSWORD_GENERATED" == "true" ]]; then
     # Shown once — it is not written to any file by this script.
     echo "  Password : ${BOOTSTRAP_PASSWORD}   (generated — shown only now)"
   else
@@ -501,7 +512,7 @@ print_summary() {
   fi
   echo ""
   yellow "  Rancher asks you to set a new admin password at first login."
-  yellow "  If Rancher was already installed, the existing bootstrap password is kept:"
+  yellow "  Read the bootstrap password that is in effect with:"
   echo "    kubectl -n cattle-system get secret bootstrap-secret \\"
   echo "      -o go-template='{{.data.bootstrapPassword|base64decode}}{{\"\\n\"}}'"
 

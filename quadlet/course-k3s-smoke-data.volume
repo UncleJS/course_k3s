@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
+# k3s state for the smoke-test cluster. Removed by scripts/uninstall.sh --purge.
+[Volume]
+VolumeName=course-k3s-smoke-data
+Label=io.unclejs.repo=course_k3s

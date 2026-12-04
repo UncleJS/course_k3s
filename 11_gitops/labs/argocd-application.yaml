@@ -21,7 +21,9 @@ kind: AppProject
 metadata:
   name: podinfo-project
   namespace: argocd
-  # Finalizer prevents accidental deletion of a project with Applications
+  # Finalizer prevents accidental deletion of a project with Applications.
+  # AppProjects only recognise this exact name, so Kubernetes 1.37+ prints a
+  # harmless "prefer a domain-qualified finalizer name" warning on apply.
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
@@ -95,8 +97,11 @@ metadata:
   namespace: argocd
   # Cascade deletion: when this Application is deleted, ArgoCD deletes all
   # managed resources in the cluster. Remove this finalizer to retain resources.
+  # "/foreground" is the default behaviour spelled out; "/background" deletes the
+  # resources without waiting. The bare name (no "/...") also works, but
+  # Kubernetes 1.37+ warns about finalizer names without a path.
   finalizers:
-    - resources-finalizer.argocd.argoproj.io
+    - resources-finalizer.argocd.argoproj.io/foreground
   # Optional labels for organizing applications in the UI
   labels:
     app.kubernetes.io/name: podinfo-helm-demo

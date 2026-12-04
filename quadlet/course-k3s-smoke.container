@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
+# Throwaway k3s control plane used by scripts/smoke.sh to check the lab
+# manifests against a real API server (kubectl apply --dry-run=server).
+# --disable-agent: no kubelet/containerd, so no node and no pods. A server-side
+# dry run needs only the API server, and the agent would need the cpuset cgroup
+# controller, which systemd does not delegate to user sessions by default.
+# Rootless: --privileged here grants only what the user namespace already owns.
+# No ports are published; scripts/smoke.sh talks to it with "podman exec".
+[Unit]
+Description=k3s course smoke-test cluster (throwaway k3s server)
+
+[Container]
+Image=docker.io/rancher/k3s:v1.37.3-k3s1
+ContainerName=course-k3s-smoke
+Label=io.unclejs.repo=course_k3s
+Exec=server --disable-agent --disable=traefik,servicelb,metrics-server,local-storage
+PodmanArgs=--privileged
+Tmpfs=/run
+Tmpfs=/var/run
+Volume=course-k3s-smoke-data.volume:/var/lib/rancher/k3s
+
+[Service]
+Restart=no
+TimeoutStartSec=300
