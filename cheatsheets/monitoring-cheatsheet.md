@@ -242,7 +242,7 @@ spec:
 
 ```yaml
 # alertmanager-config.yaml
-apiVersion: monitoring.coreos.com/v1beta1   # v1alpha1 is also still served
+apiVersion: monitoring.coreos.com/v1alpha1  # the version kube-prometheus-stack serves (v1beta1 needs the conversion webhook)
 kind: AlertmanagerConfig
 metadata:
   name: app-alerts

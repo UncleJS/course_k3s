@@ -9,6 +9,6 @@ spec:
     - name: test
       # agnhost ships a full nslookup/dig; busybox's nslookup is unreliable
       # with search domains and ndots, so it can give misleading results.
-      image: registry.k8s.io/e2e-test-images/agnhost:2.53
+      image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
       args: ["pause"]
   restartPolicy: Always

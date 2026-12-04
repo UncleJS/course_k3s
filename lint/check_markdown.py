@@ -71,7 +71,22 @@ def parse(path):
     return anchors, links, blocks, lines, h2
 
 
+# A border line of tabular command output (mysql, etcdctl --write-out=table,
+# psql), optionally inside a "# " comment: only "+" and "-", e.g. +-----+----+.
+TABLE_BORDER = re.compile(r"^\s*(#\s*)?\+(-+\+)+\s*$")
+# Connector lines between boxes: -->, <--, or a lone v / ^ / | on its own line.
+ARROW = re.compile(r"-+>|<-+|^\s*(#\s*)?[v^|]\s*$")
+
+
 def looks_like_diagram(block):
+    # Ignore table borders, so pasted command output is not mistaken for an
+    # ASCII box diagram, but only when every "+-"/"-+" line in the block is a
+    # plain border. A box with a labelled or broken border (+--[ x ]--+) keeps
+    # all its lines and is still reported.
+    edges = [l for l in block if "+-" in l or "-+" in l]
+    arrows = any(ARROW.search(l) for l in block)
+    if edges and not arrows and all(TABLE_BORDER.match(l) for l in edges):
+        block = [l for l in block if not TABLE_BORDER.match(l)]
     tree = any(("├──" in l or "└──" in l) for l in block)
     box = any(re.search(r"[┌┐┘╔╗╚╝]|─►|\+-{2,}\+|^\s*│|│\s*$", l) for l in block)
     if tree and not any(re.search(r"[┌┐┘╔╗╚╝]|─►|\+-{2,}\+", l) for l in block):

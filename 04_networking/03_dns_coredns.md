@@ -192,7 +192,7 @@ kubernetes cluster.local in-addr.arpa ip6.arpa {
 ```bash
 # Test each format from a debug pod
 # (agnhost has a reliable nslookup/dig; busybox's nslookup can mislead with search domains)
-kubectl run -it --rm dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --restart=Never --command -- sh
+kubectl run -it --rm dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- sh
 
 # Inside the pod:
 nslookup kubernetes
@@ -584,7 +584,7 @@ kubectl rollout restart deployment/coredns -n kube-system
 kubectl rollout status deployment/coredns -n kube-system
 
 # 3. Verify from a pod
-kubectl run -it --rm dns-check --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --restart=Never --command -- \
+kubectl run -it --rm dns-check --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- \
   nslookup test-legacy.internal
 ```
 
@@ -604,7 +604,7 @@ kubectl edit configmap coredns -n kube-system
 kubectl rollout restart deployment/coredns -n kube-system
 
 # Test
-kubectl run -it --rm dns-stub --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --restart=Never --command -- \
+kubectl run -it --rm dns-stub --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- \
   nslookup anything.corp.internal
 # Should get NXDOMAIN or a result — but confirm it's hitting the stub zone
 ```

@@ -34,8 +34,11 @@ k3s etcd-snapshot save \
   --name pre-upgrade \
   --dir /opt/k3s-snapshots/
 
-# List snapshots (alias: ls)
+# List snapshots (aliases: list, l)
 k3s etcd-snapshot ls
+
+# List as JSON (pipe through jq to filter)
+k3s etcd-snapshot ls -o json | jq .
 
 # Prune old snapshots
 k3s etcd-snapshot prune --snapshot-retention 5
