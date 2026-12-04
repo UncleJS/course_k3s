@@ -98,13 +98,13 @@ podman volume inspect taskr_pgdata
 podman run --rm \
   -v taskr_pgdata:/data:ro \
   -v /backup:/backup \
-  docker.io/library/alpine:3.19 \
+  docker.io/library/alpine:3.25 \
   tar czf /backup/taskr_pgdata_$(date +%Y%m%d).tar.gz -C /data .
 
 podman run --rm \
   -v taskr_redis:/data:ro \
   -v /backup:/backup \
-  docker.io/library/alpine:3.19 \
+  docker.io/library/alpine:3.25 \
   tar czf /backup/taskr_redis_$(date +%Y%m%d).tar.gz -C /data .
 
 ls -lh /backup/
@@ -151,13 +151,13 @@ CONTAINERS:
     depends on: taskr-postgres, taskr-redis
 
   taskr-postgres
-    image: docker.io/library/postgres:15-alpine  (PUBLIC)
+    image: docker.io/library/postgres:18-alpine  (PUBLIC)
     ports: 5432/tcp (internal only)
     env: POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
-    volumes: taskr_pgdata -> /var/lib/postgresql/data
+    volumes: taskr_pgdata -> /var/lib/postgresql
 
   taskr-redis
-    image: docker.io/library/redis:7-alpine  (PUBLIC)
+    image: docker.io/library/redis:8-alpine  (PUBLIC)
     ports: 6379/tcp (internal only)
     volumes: taskr_redis -> /data
 
@@ -278,10 +278,6 @@ echo $GITHUB_PAT | podman login ghcr.io -u ${ORG} --password-stdin
 # Push
 podman push ${REGISTRY}/${ORG}/taskr-web:${TAG}
 
-# Also push a 'latest' tag
-podman tag ${REGISTRY}/${ORG}/taskr-web:${TAG} ${REGISTRY}/${ORG}/taskr-web:latest
-podman push ${REGISTRY}/${ORG}/taskr-web:latest
-
 echo "Image available at: ${REGISTRY}/${ORG}/taskr-web:${TAG}"
 ```
 
@@ -395,7 +391,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: docker.io/library/postgres:15-alpine
+          image: docker.io/library/postgres:18-alpine
           ports:
             - containerPort: 5432
           env:
@@ -415,10 +411,10 @@ spec:
                   name: taskr-secrets
                   key: postgres-db
             - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
+              value: /var/lib/postgresql/18/docker
           volumeMounts:
             - name: postgres-data
-              mountPath: /var/lib/postgresql/data
+              mountPath: /var/lib/postgresql
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "taskr", "-d", "taskr"]
@@ -456,7 +452,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: docker.io/library/redis:7-alpine
+          image: docker.io/library/redis:8-alpine
           command: ["redis-server", "--appendonly", "yes"]
           ports:
             - containerPort: 6379
@@ -498,7 +494,7 @@ spec:
       initContainers:
         # Wait for postgres to be ready before starting the web pod
         - name: wait-for-postgres
-          image: docker.io/library/busybox:1.36
+          image: docker.io/library/busybox:1.38
           command:
             - sh
             - -c
@@ -613,7 +609,7 @@ spec:
         - name: web
           port: 80
   tls:
-    certResolver: letsencrypt
+    secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -651,7 +647,7 @@ spec:
       restartPolicy: OnFailure
       initContainers:
       - name: wait-for-postgres
-        image: busybox:1.36
+        image: busybox:1.38
         command: ['sh', '-c', 'until nc -z postgres 5432; do sleep 2; done']
       containers:
       - name: migrate
@@ -881,14 +877,15 @@ Plain Kubernetes `Secret` objects are base64-encoded, not encrypted — committi
 
 ```bash
 # ── Install the SealedSecrets controller ─────────────────────────────────
-kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/latest/download/controller.yaml
+kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
 
 # Wait for controller
 kubectl rollout status deployment/sealed-secrets-controller -n kube-system
 
 # ── Install kubeseal CLI ──────────────────────────────────────────────────
-curl -L https://github.com/bitnami-labs/sealed-secrets/releases/latest/download/kubeseal-linux-amd64 \
-  -o /usr/local/bin/kubeseal && chmod +x /usr/local/bin/kubeseal
+curl -fsSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz \
+  | sudo tar -xz -C /usr/local/bin kubeseal
+# Newer releases: https://github.com/bitnami-labs/sealed-secrets/releases
 
 # ── Seal a secret ─────────────────────────────────────────────────────────
 # Start from a plain secret file (never committed)
@@ -1206,7 +1203,7 @@ spec:
     middlewares:
     - name: security-headers
   tls:
-    certResolver: letsencrypt
+    secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
 
 ```bash
@@ -1506,7 +1503,7 @@ podman run -d \
   --name legacy-web \
   -p 8080:80 \
   -v /tmp/taskr-html:/usr/share/nginx/html:ro,z \
-  docker.io/library/nginx:1.25-alpine
+  docker.io/library/nginx:1.30-alpine
 
 curl http://localhost:8080/
 # <h1>Hello from Podman!</h1>
@@ -1556,7 +1553,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: docker.io/library/nginx:1.25-alpine
+          image: docker.io/library/nginx:1.30-alpine
           ports:
             - containerPort: 80
           volumeMounts:

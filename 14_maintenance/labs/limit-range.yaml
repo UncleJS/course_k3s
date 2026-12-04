@@ -22,7 +22,7 @@
 #
 #   # Try to create a pod exceeding max limits:
 #   kubectl run too-big \
-#     --image=nginx:alpine \
+#     --image=nginx:1.30-alpine \
 #     --requests='cpu=3,memory=3Gi' \
 #     --limits='cpu=4,memory=4Gi' \
 #     -n limits-demo
@@ -129,7 +129,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: nginx:alpine
+          image: nginx:1.30-alpine
           ports:
             - containerPort: 80
           # No 'resources:' block — LimitRange defaults will be applied
@@ -179,7 +179,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:alpine
+          image: nginx:1.30-alpine
           ports:
             - containerPort: 80
           resources:
@@ -234,7 +234,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:alpine
+          image: nginx:1.30-alpine
           resources:
             requests:
               cpu: "200m"

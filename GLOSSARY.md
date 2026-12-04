@@ -161,7 +161,7 @@ A Kubernetes controller that automatically scales the number of pod replicas in 
 A special container that runs and completes before the main application containers in a pod start. Used to perform setup tasks (waiting for a database, loading configuration, seeding data). See [Module 16 – Compose to k3s](16_podman_to_k3s/02_compose_to_k3s.md).
 
 **Ingress**
-A Kubernetes API object that defines HTTP(S) routing rules from external traffic to internal Services. Requires an *Ingress Controller* (such as Traefik or nginx) to implement the rules. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
+A Kubernetes API object that defines HTTP(S) routing rules from external traffic to internal Services. Requires an *Ingress Controller* (such as Traefik, bundled with k3s; the community ingress-nginx project is retired) to implement the rules. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
 
 **IngressRoute** *(Traefik CRD)*
 A Traefik-specific CRD that extends standard Kubernetes Ingress with additional features: TCP/UDP routing, middleware chains, and TLS configuration. k3s's built-in Traefik uses IngressRoutes. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
@@ -326,7 +326,7 @@ A Kubernetes object that limits the total resources (CPU, memory, object counts)
 A Kubernetes object for storing sensitive data (passwords, tokens, certificates) as base64-encoded key-value pairs. Secrets should be encrypted at rest and managed with tools like SealedSecrets or External Secrets Operator in production. Contrast with *ConfigMap*. See [Module 09 – Security](09_security/).
 
 **SealedSecret**
-A Bitnami tool that encrypts Kubernetes Secrets into `SealedSecret` objects safe to commit to Git. The Sealed Secrets controller decrypts them inside the cluster. See [Module 11 – GitOps](11_gitops/).
+A tool from the bitnami-labs project (VMware/Broadcom) that encrypts Kubernetes Secrets into `SealedSecret` objects safe to commit to Git. The Sealed Secrets controller decrypts them inside the cluster. See [Module 11 – GitOps](11_gitops/).
 
 **Server** *(k3s-specific)*
 A k3s process that runs the Kubernetes control plane components (API server, scheduler, controller manager) as well as kubelet and kube-proxy. A k3s cluster requires at least one server node. Start with `k3s server`. Contrast with *Agent*. See [Module 06 – Multi-Node Clusters](06_multi_node_cluster/).

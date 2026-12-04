@@ -404,17 +404,17 @@ Update PVC definitions to use `local-path` or install a compatible provisioner. 
 k3s ships Traefik as its ingress controller. If your ingresses use the nginx ingress class, update them:
 
 ```yaml
-# Before (nginx)
-annotations:
-  kubernetes.io/ingress.class: nginx
+# Before (nginx, deprecated annotation)
+metadata:
+  annotations:
+    kubernetes.io/ingress.class: nginx
 
-# After (k3s Traefik)
-annotations:
-  kubernetes.io/ingress.class: traefik
-# or using IngressClass resource (preferred in k8s 1.18+):
+# After (k3s Traefik): use spec.ingressClassName
 spec:
   ingressClassName: traefik
 ```
+
+> **ingress-nginx is retired.** The `kubernetes/ingress-nginx` project was archived in 2026 and no longer receives fixes, so do not install it on k3s as a replacement. Use the bundled Traefik, or the Gateway API (Traefik can serve it). Any `nginx.ingress.kubernetes.io/*` annotations have no effect on Traefik and must be translated to Traefik Middleware resources.
 
 **4. LoadBalancer services**
 
@@ -488,7 +488,7 @@ flowchart TD
     Q2 -->|"No"| Q3{"Do ingresses use<br/>nginx class?"}
     A2 --> Q3
 
-    Q3 -->|"Yes"| A3["Update ingressClassName to traefik<br/>OR install nginx-ingress on k3s"]
+    Q3 -->|"Yes"| A3["Update ingressClassName to traefik<br/>(ingress-nginx is retired)"]
     Q3 -->|"No"| Q4{"Does the cluster<br/>exceed 100 nodes?"}
     A3 --> Q4
 

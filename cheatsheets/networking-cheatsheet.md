@@ -122,11 +122,11 @@ kubectl get cm -n kube-flannel kube-flannel-cfg -o jsonpath='{.data.net-conf\.js
 
 ```bash
 # Test DNS from a debug pod
-kubectl run dns-test --image=busybox:1.28 -it --rm -- nslookup kubernetes
-kubectl run dns-test --image=busybox:1.28 -it --rm -- nslookup <service>.<namespace>.svc.cluster.local
+kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup kubernetes
+kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup <service>.<namespace>.svc.cluster.local
 
 # Test with netshoot
-kubectl run netshoot --image=nicolaka/netshoot -it --rm -- dig kubernetes.default.svc.cluster.local
+kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm -- dig kubernetes.default.svc.cluster.local
 
 # Test DNS from inside existing pod
 kubectl exec -it <pod> -- nslookup <service>
@@ -151,7 +151,7 @@ kubectl get cm -n kube-system coredns -o yaml
 ## Traefik IngressRoute Templates
 
 ```yaml
-# Basic IngressRoute (Traefik v2/v3)
+# Basic IngressRoute (Traefik v3)
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -312,7 +312,7 @@ spec:
 
 ```bash
 # Launch netshoot debug pod
-kubectl run netshoot --image=nicolaka/netshoot -it --rm
+kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm
 
 # Inside netshoot:
 # Test TCP connectivity
@@ -339,7 +339,7 @@ netstat -tlnp
 iperf3 -c <server-ip>
 
 # Run as specific service account
-kubectl run netshoot --image=nicolaka/netshoot -it --rm \
+kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm \
   --overrides='{"spec":{"serviceAccountName":"mysa"}}'
 ```
 

@@ -60,13 +60,13 @@ sudo sed -i '/ swap / s/^\(.*\)$/#\1/' /etc/fstab
 
 | OS | Versions | Notes |
 |----|----------|-------|
-| Ubuntu | 20.04, 22.04, 24.04 | LTS recommended |
-| Debian | 11, 12 | |
-| RHEL / Rocky / AlmaLinux | 8, 9 | SELinux support available |
-| Fedora | 37+ | |
-| Raspberry Pi OS | Bookworm (64-bit) | arm64 binary |
-| openSUSE / SLES | Leap 15.x | Native SUSE support |
-| Alpine Linux | 3.17+ | |
+| Ubuntu | 22.04, 24.04, 26.04 | LTS recommended |
+| Debian | 12, 13 | |
+| RHEL / Rocky / AlmaLinux | 9, 10 | SELinux support available |
+| Fedora | Current release | |
+| Raspberry Pi OS | Bookworm, Trixie (64-bit) | arm64 binary |
+| openSUSE / SLES | 15.x, 16 | Native SUSE support |
+| Alpine Linux | 3.22+ | |
 
 ### Installation decision tree
 
@@ -119,7 +119,7 @@ curl -sfL https://get.k3s.io | sh -
 
 # Install specific version
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="YOUR_K3S_VERSION" sh -
-# Example: INSTALL_K3S_VERSION="v1.30.3+k3s1"
+# Example: INSTALL_K3S_VERSION="v1.37.3+k3s1"
 
 # Install with custom options
 curl -sfL https://get.k3s.io | sh -s - \
@@ -400,7 +400,7 @@ kubectl version
 kubectl get nodes
 # Expected:
 # NAME         STATUS   ROLES                  AGE   VERSION
-# my-server    Ready    control-plane,master   1m    vX.YY.Z+k3s1
+# my-server    Ready    control-plane,master   1m    v1.37.3+k3s1
 
 # 4. Check all system pods are Running
 kubectl get pods -n kube-system
@@ -421,7 +421,7 @@ kubectl top nodes
 # Expected: CPU and memory usage shown
 
 # 8. Verify DNS works
-kubectl run dns-test --image=busybox:1.36 --restart=Never -- nslookup kubernetes.default
+kubectl run dns-test --image=busybox:1.38 --restart=Never -- nslookup kubernetes.default
 kubectl logs dns-test
 # Expected: kubernetes.default resolved successfully
 kubectl delete pod dns-test
@@ -488,8 +488,8 @@ Run these ten commands immediately after installation to orient yourself in the 
 ```bash
 # 1. What version is running?
 kubectl version
-# Client Version: vX.YY.Z
-# Server Version: vX.YY.Z+k3s1
+# Client Version: v1.37.3
+# Server Version: v1.37.3+k3s1
 
 # 2. What nodes are in the cluster?
 kubectl get nodes -o wide
@@ -555,7 +555,7 @@ Let's deploy nginx to verify the cluster works end-to-end:
 
 ```bash
 # Create a simple nginx deployment
-kubectl create deployment nginx --image=nginx:alpine
+kubectl create deployment nginx --image=nginx:1.30-alpine
 
 # Expose it
 kubectl expose deployment nginx --port=80 --type=NodePort

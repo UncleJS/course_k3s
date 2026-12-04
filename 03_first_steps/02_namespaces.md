@@ -259,7 +259,7 @@ metadata:
     app.kubernetes.io/managed-by: "platform-team"
     # Pod Security Standards enforcement (Kubernetes 1.23+)
     pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/enforce-version: v1.37
     pod-security.kubernetes.io/warn: restricted
     pod-security.kubernetes.io/audit: restricted
   annotations:
@@ -277,7 +277,7 @@ Kubernetes 1.23+ introduced Pod Security Admission (PSA), which uses namespace l
 # Apply restricted security standards to a namespace
 kubectl label namespace production \
   pod-security.kubernetes.io/enforce=restricted \
-  pod-security.kubernetes.io/enforce-version=latest
+  pod-security.kubernetes.io/enforce-version=v1.37
 
 # Apply baseline standards (more permissive)
 kubectl label namespace staging \
@@ -398,7 +398,7 @@ Examples:
 
 ```bash
 # Test cross-namespace DNS from a pod
-kubectl run -it --rm debug --image=busybox --restart=Never -- sh
+kubectl run -it --rm debug --image=busybox:1.38 --restart=Never -- sh
 
 # Inside the pod:
 nslookup api.backend.svc.cluster.local

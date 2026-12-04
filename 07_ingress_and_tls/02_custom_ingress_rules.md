@@ -470,13 +470,11 @@ metadata:
   namespace: default
 spec:
   headers:
-    sslRedirect: true
     forceSTSHeader: true
     stsSeconds: 31536000        # 1 year
     stsIncludeSubdomains: true
     stsPreload: true
     contentTypeNosniff: true
-    browserXssFilter: true
     referrerPolicy: "strict-origin-when-cross-origin"
     frameDeny: true
     customResponseHeaders:

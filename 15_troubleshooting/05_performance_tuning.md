@@ -500,7 +500,7 @@ fio --name=seqwrite --rw=write --bs=1M --size=4G \
 
 # DNS query benchmark
 kubectl run dns-bench --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- bash -c 'for i in $(seq 1 100); do
     dig +short kubernetes.default.svc.cluster.local @10.43.0.10 > /dev/null
   done; echo done'

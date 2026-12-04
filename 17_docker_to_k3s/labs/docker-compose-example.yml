@@ -9,9 +9,19 @@
 #   - deploy:         (Swarm deployment config — replicas, resources, update policy)
 #
 # Run with: docker compose up -d
-# Requires: Docker Compose v2 (docker compose), not docker-compose v1
+# Requires: Docker Compose v2+ (docker compose; current is v5), not the legacy docker-compose v1
 
-version: "3.9"   # kept for Kompose compatibility; ignored by Compose v2
+# NOTE: there is intentionally no top-level "version:" key. It is obsolete in
+# the Compose Specification (Compose v2 ignores it and prints a warning).
+#
+# BEFORE you run this file, create the files it references (paths are relative
+# to this file and match docker-compose-to-k3s.yaml):
+#   mkdir -p secrets config
+#   printf 'change-me-db'    > secrets/postgres_password.txt
+#   printf 'change-me-redis' > secrets/redis_password.txt
+#   printf 'change-me-key'   > secrets/app_secret_key.txt
+#   printf 'server {\n  listen 80;\n  location / { proxy_pass http://web:3000; }\n}\n' > config/nginx.conf
+# The web/ directory (Dockerfile + app) is your own application source.
 
 # ─────────────────────────────────────────────
 # Named volumes (Docker manages paths automatically)
@@ -73,7 +83,6 @@ services:
       cache_from:
         - ghcr.io/myorg/taskr-web:cache
     image: ghcr.io/myorg/taskr-web:1.0.0   # also tag with registry image name
-    container_name: taskr_web
     restart: unless-stopped
     depends_on:
       db:
@@ -121,13 +130,13 @@ services:
         reservations:
           cpus: "0.1"
           memory: 128M
-    profiles:
-      - production
-      - staging
+    # No profile here: 'proxy' depends_on this service, so it must always start.
+    # (container_name is omitted on purpose: it cannot be combined with
+    # deploy.replicas > 1 because every replica would need the same name.)
 
   # ── PostgreSQL ─────────────────────────────
   db:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: taskr_postgres
     restart: unless-stopped
     environment:
@@ -137,7 +146,7 @@ services:
     secrets:
       - postgres_password
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     networks:
       - backend
     healthcheck:
@@ -160,7 +169,7 @@ services:
 
   # ── Redis ──────────────────────────────────
   cache:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: taskr_redis
     restart: unless-stopped
     command: >
@@ -182,7 +191,7 @@ services:
 
   # ── Nginx reverse proxy ────────────────────
   proxy:
-    image: nginx:1.25-alpine
+    image: nginx:1.30-alpine
     container_name: taskr_nginx
     restart: unless-stopped
     depends_on:
@@ -229,7 +238,7 @@ services:
 
   # ── Dev tools (only in dev profile) ───────
   adminer:
-    image: adminer:4
+    image: adminer:6
     container_name: taskr_adminer
     restart: unless-stopped
     depends_on:

@@ -31,7 +31,7 @@
 curl -sfL https://get.k3s.io | sh -
 
 # Specific version
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.29.3+k3s1 sh -
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -
 
 # Server with options
 curl -sfL https://get.k3s.io | sh -s - server \
@@ -51,8 +51,8 @@ curl -sfL https://get.k3s.io | K3S_TOKEN=<token> sh -s - server \
 
 ```bash
 # 1. Download artifacts on internet-connected machine
-wget https://github.com/k3s-io/k3s/releases/download/v1.29.3+k3s1/k3s
-wget https://github.com/k3s-io/k3s/releases/download/v1.29.3+k3s1/k3s-airgap-images-amd64.tar.zst
+wget https://github.com/k3s-io/k3s/releases/download/v1.37.3+k3s1/k3s
+wget https://github.com/k3s-io/k3s/releases/download/v1.37.3+k3s1/k3s-airgap-images-amd64.tar.zst
 wget https://get.k3s.io -O install.sh
 
 # 2. Copy to airgap node
@@ -88,7 +88,7 @@ INSTALL_K3S_SKIP_DOWNLOAD=true sh install.sh
 k3s crictl ps                        # List running containers
 k3s crictl ps -a                     # All containers
 k3s crictl images                    # List images
-k3s crictl pull nginx:latest         # Pull image
+k3s crictl pull nginx:1.30-alpine         # Pull image
 k3s crictl rmi <image-id>            # Remove image
 k3s crictl pods                      # List pods (sandbox)
 k3s crictl logs <container-id>       # Container logs
@@ -102,7 +102,7 @@ k3s crictl stats                     # Container resource stats
 
 ```bash
 k3s ctr images ls                    # List images
-k3s ctr images pull docker.io/library/nginx:latest
+k3s ctr images pull docker.io/library/nginx:1.30-alpine
 k3s ctr images import myimage.tar    # Import tarball
 k3s ctr containers ls                # List containers
 k3s ctr tasks ls                     # List running tasks
@@ -234,6 +234,8 @@ service-cidr: 10.43.0.0/16
 write-kubeconfig-mode: "0644"
 node-label:
   - "node-type=server"
+secrets-encryption: true      # encrypt Secrets at rest in the datastore
+embedded-registry: true       # enable the embedded registry mirror (Spegel); also needs `mirrors:` in registries.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -247,7 +249,7 @@ sudo cat /var/lib/rancher/k3s/server/node-token
 # Get agent-only token (if set separately)
 sudo cat /var/lib/rancher/k3s/server/token
 
-# Rotate token (k3s v1.28+) — the current token is required
+# Rotate token — the current token is required
 k3s token rotate -t <current-token> --new-token=<new-token>
 
 # List bootstrap tokens (kubeadm-style; usually empty on a normal k3s cluster —
@@ -268,7 +270,7 @@ k3s etcd-snapshot save --name=pre-upgrade
 k3s etcd-snapshot list
 
 # Delete snapshot
-k3s etcd-snapshot delete --name=<name>
+k3s etcd-snapshot delete <name>
 
 # Restore snapshot (stop k3s first!)
 systemctl stop k3s

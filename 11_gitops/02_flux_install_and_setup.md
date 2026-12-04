@@ -232,12 +232,13 @@ The Flux CLI (`flux`) is used to bootstrap Flux into your cluster and interact w
 ### Linux / macOS
 
 ```bash
-# Official install script
-curl -s https://fluxcd.io/install.sh | sudo bash
+# Official install script, pinned to a version (find newer ones at
+# https://github.com/fluxcd/flux2/releases)
+curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
 
 # Verify
 flux --version
-# flux version 2.x.x
+# flux version 2.10.1
 ```
 
 ### Using Homebrew (macOS)
@@ -250,8 +251,8 @@ brew install fluxcd/tap/flux
 
 ```bash
 asdf plugin-add flux2 https://github.com/tableflip/asdf-flux2
-asdf install flux2 latest
-asdf global flux2 latest
+asdf install flux2 2.10.1
+asdf global flux2 2.10.1
 ```
 
 ### Pre-flight check
@@ -261,7 +262,7 @@ Before bootstrapping, verify your cluster meets requirements:
 ```bash
 flux check --pre
 # ► checking prerequisites
-# ✔ Kubernetes 1.28.x >=1.26.0-0
+# ✔ Kubernetes 1.37.3+k3s1 >=1.33.0-0
 # ✔ prerequisites checks passed
 ```
 
@@ -437,31 +438,30 @@ For deploying Helm charts from a chart repository:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
-  name: nginx-stable
+  name: podinfo
   namespace: flux-system
 spec:
   interval: 1h
-  url: https://helm.nginx.com/stable
+  url: https://stefanprodan.github.io/podinfo
 
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: nginx
+  name: podinfo
   namespace: default
 spec:
   interval: 5m
   chart:
     spec:
-      chart: nginx-ingress
-      version: ">=0.18.0 <1.0.0"
+      chart: podinfo
+      version: ">=6.17.0 <7.0.0"
       sourceRef:
         kind: HelmRepository
-        name: nginx-stable
+        name: podinfo
         namespace: flux-system
   values:
-    controller:
-      replicaCount: 2
+    replicaCount: 2
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -558,7 +558,7 @@ flux reconcile source git fleet-infra
 flux reconcile kustomization my-app
 
 # Reconcile a HelmRelease
-flux reconcile helmrelease nginx -n default
+flux reconcile helmrelease podinfo -n default
 ```
 
 ### Viewing logs
@@ -618,7 +618,7 @@ flux uninstall --namespace=flux-system --crds
 
 ```bash
 # 1. Install the Flux CLI
-curl -s https://fluxcd.io/install.sh | sudo bash
+curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
 flux --version
 
 # 2. Pre-flight check

@@ -84,9 +84,7 @@ graph TD
 Here is the starting point — a three-tier web application ("Taskr"):
 
 ```yaml
-# podman-compose.yml (BEFORE)
-version: "3.9"
-
+# podman-compose.yml (BEFORE) - no "version:" key needed in current Compose
 services:
   web:
     image: ghcr.io/myorg/taskr-web:2.1.0
@@ -120,13 +118,13 @@ services:
           memory: 128M
 
   db:
-    image: postgres:15-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_DB: taskr
       POSTGRES_USER: taskr
       POSTGRES_PASSWORD: secret
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql   # postgres 18+ images: mount here, not at .../data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U taskr -d taskr"]
       interval: 10s
@@ -134,7 +132,7 @@ services:
       retries: 5
 
   cache:
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: redis-server --appendonly yes
     volumes:
       - redisdata:/data
@@ -146,6 +144,8 @@ volumes:
 ```
 
 We will translate this into ~12 Kubernetes resources across a `taskr` namespace.
+
+> **Redis licensing:** Redis 8 is tri-licensed (RSALv2 / SSPLv1 / AGPLv3). If that is a problem for your organisation, `valkey/valkey:9-alpine` (BSD-licensed) is a drop-in replacement for this lesson.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -571,7 +571,7 @@ Compose `depends_on` has no direct Kubernetes equivalent. The two patterns:
 ```yaml
 initContainers:
 - name: wait-for-postgres
-  image: busybox:1.36
+  image: busybox:1.38
   command:
     - sh
     - -c
@@ -580,7 +580,7 @@ initContainers:
       until nc -z postgres 5432; do sleep 2; done
       echo "PostgreSQL is ready."
 - name: wait-for-redis
-  image: busybox:1.36
+  image: busybox:1.38
   command:
     - sh
     - -c
@@ -680,8 +680,10 @@ spec:
     - name: web
       port: 80
   tls:
-    certResolver: letsencrypt
+    secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
+
+> **TLS note:** the bundled Traefik has no ACME `certResolver` configured. Let cert-manager issue the certificate (a `Certificate` with `secretName: taskr-tls` from your `letsencrypt` ClusterIssuer, see Module 07) and reference that Secret from the IngressRoute.
 
 **This replaces Compose's typical reverse-proxy service** (Caddy, nginx, Traefik as a service): TLS termination, host-based routing, rate limiting, and authentication middleware are all handled by the cluster ingress controller.
 
@@ -944,7 +946,8 @@ kubectl diff -k overlays/prod
 
 ```bash
 # Install kompose
-curl -L https://github.com/kubernetes/kompose/releases/latest/download/kompose-linux-amd64 \
+# pinned release; newer: https://github.com/kubernetes/kompose/releases
+curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose
 chmod +x /usr/local/bin/kompose
 
@@ -1043,11 +1046,13 @@ See the lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) for the 
 # k3s running, kubectl configured, kompose installed
 
 # Install kompose if not already present
-curl -L https://github.com/kubernetes/kompose/releases/latest/download/kompose-linux-amd64 \
+# pinned release; newer: https://github.com/kubernetes/kompose/releases
+curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose && chmod +x /usr/local/bin/kompose
 
 # Install yq for anchor flattening
-curl -L https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 \
+# pinned release; newer: https://github.com/mikefarah/yq/releases
+curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
   -o /usr/local/bin/yq && chmod +x /usr/local/bin/yq
 
 # ── Part 1: Run the Compose app with podman-compose ────────────────────────

@@ -144,7 +144,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: postgres
-          image: docker.io/library/postgres:15-alpine
+          image: docker.io/library/postgres:18-alpine
           ports:
             - containerPort: 5432
               name: postgres
@@ -164,12 +164,13 @@ spec:
                 secretKeyRef:
                   name: taskr-secrets
                   key: postgres-db
-            # PGDATA must be a subdirectory; prevents "lost+found" permission issues
+            # postgres 18+ images keep data in a versioned subdirectory under
+            # /var/lib/postgresql (mount the volume there, not at .../data)
             - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
+              value: /var/lib/postgresql/18/docker
           volumeMounts:
             - name: postgres-data
-              mountPath: /var/lib/postgresql/data
+              mountPath: /var/lib/postgresql
           readinessProbe:
             exec:
               command:
@@ -251,7 +252,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: docker.io/library/redis:7-alpine
+          image: docker.io/library/redis:8-alpine   # or valkey/valkey:9-alpine (BSD licence)
           # Enable AOF persistence (matches Compose command)
           command: ["redis-server", "--appendonly", "yes"]
           ports:
@@ -341,7 +342,7 @@ spec:
       # ── Init containers: wait for dependencies ───────────
       initContainers:
         - name: wait-for-postgres
-          image: docker.io/library/busybox:1.36
+          image: docker.io/library/busybox:1.38
           command:
             - sh
             - -c
@@ -352,7 +353,7 @@ spec:
               done
               echo "PostgreSQL is ready."
         - name: wait-for-redis
-          image: docker.io/library/busybox:1.36
+          image: docker.io/library/busybox:1.38
           command:
             - sh
             - -c
@@ -437,8 +438,6 @@ metadata:
     app: web
     app.kubernetes.io/part-of: taskr
   annotations:
-    # Force HTTPS redirect
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
 spec:
   entryPoints:
     - websecure
@@ -452,7 +451,23 @@ spec:
         - name: web
           port: 80
   tls:
-    certResolver: letsencrypt
+    secretName: taskr-tls   # Secret issued by the Certificate below
+
+---
+# cert-manager Certificate: issues the taskr-tls Secret that the IngressRoute references.
+# (The bundled Traefik has no ACME certResolver configured - cert-manager owns certificates.)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: taskr-tls
+  namespace: taskr
+spec:
+  secretName: taskr-tls
+  dnsNames:
+    - taskr.example.com
+  issuerRef:
+    name: letsencrypt
+    kind: ClusterIssuer
 
 ---
 # Optional: security headers middleware

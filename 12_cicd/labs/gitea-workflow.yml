@@ -1,7 +1,7 @@
 # Gitea Actions — Build and Deploy to k3s (Air-Gap Compatible)
 # .gitea/workflows/deploy.yml
 #
-# Compatible with Gitea Act Runner (github.com/go-gitea/act_runner)
+# Compatible with Gitea Act Runner (gitea.com/gitea/runner)
 # Runs entirely on-premises — no internet access required after initial setup.
 #
 # Required secrets (Gitea Repository → Settings → Actions → Secrets):
@@ -74,12 +74,12 @@ jobs:
       # actions/checkout is mirrored to your local Gitea instance
       # See Lesson 03 for how to mirror GitHub Actions to Gitea
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Cache pip packages using the Gitea Actions cache service
       # (served locally — no internet needed)
       - name: Cache pip packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: pip-${{ runner.os }}-${{ hashFiles('**/requirements*.txt') }}
@@ -88,8 +88,9 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # local PyPI mirror (pypi.example.com)
           python3 -m pip install --upgrade pip \
-            --index-url http://pypi.example.com/simple/ \   # local PyPI mirror
+            --index-url http://pypi.example.com/simple/ \
             --trusted-host pypi.example.com
           pip install -r requirements.txt -r requirements-test.txt \
             --index-url http://pypi.example.com/simple/ \
@@ -102,7 +103,7 @@ jobs:
             -v
 
       - name: Upload test results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: test-results-${{ gitea.sha }}
@@ -122,7 +123,7 @@ jobs:
 
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Set a consistent image tag based on the Git SHA
       - name: Set image tag
@@ -144,7 +145,7 @@ jobs:
       # Set up Docker Buildx for layer caching
       # Uses a local registry-based cache (no internet needed)
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           # Use a locally hosted BuildKit daemon if available
           # driver-opts: |
@@ -156,9 +157,9 @@ jobs:
         run: |
           TAG="${{ steps.set-tag.outputs.tag }}"
 
-          docker build \
+          docker buildx build \
+            --push \
             --tag "${{ env.IMAGE_FULL }}:${TAG}" \
-            --tag "${{ env.IMAGE_FULL }}:latest" \
             --build-arg GIT_COMMIT="${{ gitea.sha }}" \
             --build-arg GIT_BRANCH="${{ gitea.ref_name }}" \
             --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -168,25 +169,24 @@ jobs:
             --cache-to type=registry,ref=${{ env.IMAGE_FULL }}:buildcache,mode=max \
             .
 
-          docker push "${{ env.IMAGE_FULL }}:${TAG}"
-          docker push "${{ env.IMAGE_FULL }}:latest"
-
       # Run a quick smoke test on the built image before deploying
       - name: Smoke test the image
         run: |
           TAG="${{ steps.set-tag.outputs.tag }}"
 
           # Start the container
+          # --network host: the job runs in a container, so localhost would not
+          # reach a published port on the Docker host. The app listens on 8080.
           CONTAINER_ID=$(docker run -d \
             --rm \
             --name "smoke-test-$$" \
-            -p 18080:8080 \
+            --network host \
             -e DATABASE_URL=sqlite:///:memory: \
             "${{ env.IMAGE_FULL }}:${TAG}")
 
           # Wait up to 30s for the app to be ready
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:18080/healthz > /dev/null 2>&1; then
+            if curl -sf http://localhost:8080/healthz > /dev/null 2>&1; then
               echo "App is healthy after ${i} seconds"
               break
             fi
@@ -194,7 +194,7 @@ jobs:
           done
 
           # Assert health check response
-          curl -sf http://localhost:18080/healthz | grep -q '"status":"ok"' || \
+          curl -sf http://localhost:8080/healthz | grep -q '"status":"ok"' || \
             (echo "Health check failed" && docker stop "$CONTAINER_ID" && exit 1)
 
           docker stop "$CONTAINER_ID"
@@ -213,7 +213,7 @@ jobs:
 
     steps:
       - name: Checkout source (for Helm chart)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Install Helm from local mirror or pre-bundled binary
       # In air-gapped environments, pre-install Helm in the runner Docker image
@@ -222,8 +222,12 @@ jobs:
           # Check if Helm is already in the runner image
           if ! command -v helm &>/dev/null; then
             # Fetch from local mirror instead of GitHub releases
-            curl -fsSL http://tools.example.com/helm/helm-v3.14.0-linux-amd64.tar.gz \
-              | tar xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
+            # Download over https and verify the sha256 published next to the tarball
+            HELM_VERSION=v4.3.2
+            curl -fsSLO "https://tools.example.com/helm/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+            curl -fsSLO "https://tools.example.com/helm/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
+            sha256sum -c "helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
+            tar xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" -C /usr/local/bin --strip-components=1 linux-amd64/helm
           fi
           helm version
 
@@ -231,9 +235,11 @@ jobs:
       - name: Install kubectl
         run: |
           if ! command -v kubectl &>/dev/null; then
-            curl -fsSL http://tools.example.com/kubectl/kubectl-1.29.0 \
-              -o /usr/local/bin/kubectl
-            chmod +x /usr/local/bin/kubectl
+            KUBECTL_VERSION=v1.37.3
+            curl -fsSL "https://tools.example.com/kubectl/kubectl-${KUBECTL_VERSION}" -o /tmp/kubectl
+            curl -fsSL "https://tools.example.com/kubectl/kubectl-${KUBECTL_VERSION}.sha256" -o /tmp/kubectl.sha256
+            echo "$(cat /tmp/kubectl.sha256)  /tmp/kubectl" | sha256sum -c -
+            install -m 755 /tmp/kubectl /usr/local/bin/kubectl
           fi
           kubectl version --client
 

@@ -69,8 +69,7 @@ The "Taskr" app — a three-tier task management application — used throughout
 
 ```yaml
 # docker-compose.yml (BEFORE)
-version: "3.9"
-
+# No top-level "version:" key: it is obsolete since Compose v2 (current: v5)
 services:
   web:
     build:
@@ -113,14 +112,14 @@ services:
       - production
 
   db:
-    image: postgres:15-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_DB: taskr
       POSTGRES_USER: taskr
     secrets:
       - db_password
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U taskr -d taskr"]
       interval: 10s
@@ -128,13 +127,13 @@ services:
       retries: 5
 
   cache:
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: redis-server --appendonly yes
     volumes:
       - redisdata:/data
 
   db-admin:
-    image: adminer
+    image: adminer:6
     ports:
       - "8080:8080"
     profiles:
@@ -277,7 +276,7 @@ spec:
             memory: "128Mi"
 ```
 
-> **Kubernetes ignores `deploy:` entirely** when used with `docker-compose up`. It is a Swarm-only field. Kompose reads it and partially translates it — always verify the output.
+> **Kubernetes ignores `deploy:` entirely** when used with `docker compose up`. It is a Swarm-only field. Kompose reads it and partially translates it — always verify the output.
 
 ```mermaid
 flowchart LR
@@ -483,7 +482,7 @@ configs:
 
 services:
   proxy:
-    image: nginx:1.25-alpine
+    image: nginx:1.30-alpine
     configs:
       - source: nginx_config
         target: /etc/nginx/nginx.conf
@@ -517,7 +516,7 @@ volumes:
 
 containers:
 - name: proxy
-  image: nginx:1.25-alpine
+  image: nginx:1.30-alpine
   volumeMounts:
   - name: nginx-config
     mountPath: /etc/nginx/nginx.conf
@@ -633,7 +632,7 @@ depends_on:
 # Kubernetes
 initContainers:
 - name: wait-for-postgres
-  image: busybox:1.36
+  image: busybox:1.38
   command: ['sh', '-c', 'until nc -z postgres 5432; do sleep 2; done']
 ```
 
@@ -716,13 +715,13 @@ kompose convert -f docker-compose-flat.yml --out ./k8s/
 
 ## profiles: → Kustomize Overlays
 
-Docker Compose `profiles:` lets you activate services selectively (`docker-compose --profile dev up`). Kustomize overlays are the direct replacement:
+Docker Compose `profiles:` lets you activate services selectively (`docker compose --profile dev up`). Kustomize overlays are the direct replacement:
 
 | Docker Compose profile | Kustomize equivalent |
 |---|---|
-| `docker-compose up` (no profile) | `kubectl apply -k overlays/base` |
-| `docker-compose --profile dev up` | `kubectl apply -k overlays/dev` |
-| `docker-compose --profile production up` | `kubectl apply -k overlays/production` |
+| `docker compose up` (no profile) | `kubectl apply -k overlays/base` |
+| `docker compose --profile dev up` | `kubectl apply -k overlays/dev` |
+| `docker compose --profile production up` | `kubectl apply -k overlays/production` |
 | Service with `profiles: [dev]` only | Only in `overlays/dev/kustomization.yaml resources:` |
 
 ```yaml
@@ -735,14 +734,14 @@ services:
       - staging
 
   db-admin:
-    image: adminer
+    image: adminer:6
     ports:
       - "8080:8080"
     profiles:
       - dev           # only starts in dev
 
   db:
-    image: postgres:15-alpine
+    image: postgres:18-alpine
     # No profiles = always included
 ```
 
@@ -781,7 +780,8 @@ Kompose works with Docker Compose files natively. Key Docker-specific kompose be
 
 ```bash
 # Install kompose
-curl -L https://github.com/kubernetes/kompose/releases/latest/download/kompose-linux-amd64 \
+# pinned release; newer: https://github.com/kubernetes/kompose/releases
+curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose && chmod +x /usr/local/bin/kompose
 
 # Flatten anchors first
@@ -867,11 +867,13 @@ See the lab file [`labs/docker-compose-to-k3s.yaml`](labs/docker-compose-to-k3s.
 # k3s running, kubectl configured, kompose + yq installed
 
 # Install kompose
-curl -L https://github.com/kubernetes/kompose/releases/latest/download/kompose-linux-amd64 \
+# pinned release; newer: https://github.com/kubernetes/kompose/releases
+curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose && chmod +x /usr/local/bin/kompose
 
 # Install yq
-curl -L https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 \
+# pinned release; newer: https://github.com/mikefarah/yq/releases
+curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
   -o /usr/local/bin/yq && chmod +x /usr/local/bin/yq
 
 # ── Part 1: Inspect the Docker Compose example ─────────────────────────────

@@ -1,8 +1,8 @@
 # =============================================================================
-# netshoot-pod.yaml — Network debugging pod using nicolaka/netshoot
+# netshoot-pod.yaml — Network debugging pod using nicolaka/netshoot:v0.17
 # =============================================================================
 #
-# nicolaka/netshoot is a purpose-built Docker image containing:
+# nicolaka/netshoot:v0.17 is a purpose-built Docker image containing:
 #   Network tools: curl, wget, nmap, ncat, tcpdump, iperf3, mtr, traceroute
 #   DNS tools:     dig, nslookup, host, drill
 #   K8s tools:     kubectl (optional via env)
@@ -24,7 +24,7 @@
 #
 # Quick one-shot usage (no persistent pod):
 #   kubectl run netshoot --rm -it --restart=Never \
-#     --image=nicolaka/netshoot -- /bin/bash
+#     --image=nicolaka/netshoot:v0.17 -- /bin/bash
 #
 # =============================================================================
 # USEFUL COMMANDS (run inside the netshoot pod):
@@ -124,7 +124,7 @@ spec:
   # ---- Container ----------------------------------------------------------
   containers:
     - name: netshoot
-      image: nicolaka/netshoot:latest
+      image: nicolaka/netshoot:v0.17
       # Keep the pod alive for interactive use
       command: ["sleep", "infinity"]
 
@@ -139,6 +139,10 @@ spec:
 
       # ---- Security context (minimal — adjust for tcpdump/iptables) -------
       # NET_ADMIN and NET_RAW are required for tcpdump, iperf3, and iptables
+      # NOTE: NET_ADMIN is rejected in namespaces enforcing the Pod Security
+      # Admission 'baseline' or 'restricted' profile. Use a namespace labelled
+      # pod-security.kubernetes.io/enforce=privileged for this pod, or drop the
+      # capabilities and accept that tcpdump/iptables will not work.
       securityContext:
         capabilities:
           add:
@@ -202,7 +206,7 @@ spec:
 
       containers:
         - name: netshoot
-          image: nicolaka/netshoot:latest
+          image: nicolaka/netshoot:v0.17
           # Customise this command to run your specific test:
           command:
             - /bin/bash

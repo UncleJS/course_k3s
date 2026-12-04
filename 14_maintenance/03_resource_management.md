@@ -130,7 +130,7 @@ kubectl describe limitrange default-limits -n my-app
 
 # Test: create a pod without resource spec — it will get the defaults
 kubectl run test-defaults \
-  --image=nginx:alpine \
+  --image=nginx:1.30-alpine \
   -n my-app \
   --restart=Never \
   -- sleep infinity
@@ -412,7 +412,7 @@ spec:
   priorityClassName: high-priority
   containers:
     - name: app
-      image: my-app:latest
+      image: my-app:1.0.0
 ```
 
 ### Built-in System Priority Classes

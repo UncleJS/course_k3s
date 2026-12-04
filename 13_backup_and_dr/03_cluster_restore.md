@@ -6,18 +6,18 @@
 
 ## Table of Contents
 1. [Disaster Recovery Scenarios](#disaster-recovery-scenarios)
-2. [Choosing Your Restore Method](#choosing-your-restore-method)
-3. [Recovery Time Objectives](#recovery-time-objectives)
-4. [Pre-Restore Checklist](#pre-restore-checklist)
-5. [Restoring from an etcd Snapshot](#restoring-from-an-etcd-snapshot)
-6. [Restoring with Velero](#restoring-with-velero)
-7. [Partial Restores](#partial-restores)
-8. [Recovery Scenarios — Runbooks](#recovery-scenarios--runbooks)
-9. [Full Cluster Rebuild from Scratch](#full-cluster-rebuild-from-scratch)
-10. [Verifying Restore Success](#verifying-restore-success)
-11. [Post-Restore Verification Checklist](#post-restore-verification-checklist)
-12. [Testing Your Backups — DR Drills](#testing-your-backups--dr-drills)
-13. [Runbook Template](#runbook-template)
+   - [Restore Decision Tree](#restore-decision-tree)
+2. [Recovery Time Objectives](#recovery-time-objectives)
+3. [Pre-Restore Checklist](#pre-restore-checklist)
+4. [Restoring from an etcd Snapshot](#restoring-from-an-etcd-snapshot)
+5. [Restoring with Velero](#restoring-with-velero)
+6. [Partial Restores](#partial-restores)
+7. [Recovery Scenarios — Runbooks](#recovery-scenarios--runbooks)
+8. [Full Cluster Rebuild from Scratch](#full-cluster-rebuild-from-scratch)
+9. [Verifying Restore Success](#verifying-restore-success)
+10. [Post-Restore Verification Checklist](#post-restore-verification-checklist)
+11. [Testing Your Backups — DR Drills](#testing-your-backups--dr-drills)
+12. [Runbook Template](#runbook-template)
 
 ---
 
@@ -158,7 +158,7 @@ SNAPSHOT / BACKUP SELECTION
 CREDENTIALS AND ACCESS
 [ ] K3S_TOKEN available and confirmed (stored in secrets manager)
 [ ] SSH access to all server nodes confirmed
-[ ] Object storage (S3/MinIO) credentials available (for S3 snapshots)
+[ ] Object storage (S3, e.g. SeaweedFS) credentials available (for S3 snapshots)
 [ ] kubectl access to the cluster (or fallback to k3s kubectl on node)
 
 COMMUNICATIONS
@@ -195,10 +195,10 @@ single-node SQLite cluster, refer to `01_etcd_snapshots.md` § SQLite Restore.
 sudo k3s etcd-snapshot list
 
 # Or list from S3
-sudo k3s etcd-snapshot list --s3 --s3-bucket my-k3s-backups
+sudo k3s etcd-snapshot ls --etcd-s3 --etcd-s3-bucket my-k3s-backups
 
 # Note the snapshot name you want to restore, e.g.:
-# etcd-snapshot-20260301-060000
+# etcd-snapshot-server1-1772344800   (format: <name>-<node>-<unix-timestamp>)
 ```
 
 ### Phase 2 — Stop All Server Nodes
@@ -221,13 +221,15 @@ Choose the node that currently holds the snapshot file, or any node if restoring
 # --- LOCAL SNAPSHOT ---
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-20260301-060000
+  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
 
 # --- S3 SNAPSHOT ---
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=etcd-snapshot-20260301-060000 \
+  --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
   --etcd-s3 \
+  --etcd-s3-endpoint=seaweedfs-s3.example:8333 \
+  --etcd-s3-insecure \
   --etcd-s3-bucket=my-k3s-backups \
   --etcd-s3-region=us-east-1 \
   --etcd-s3-access-key="${AWS_ACCESS_KEY_ID}" \
@@ -324,10 +326,11 @@ If restoring to a brand-new cluster after total loss:
 # 1. Install Velero on the new cluster, pointing to the same object store:
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero-backups \
+  --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=minio,s3ForcePathStyle=true,s3Url=http://minio.new-cluster:9000 \
+  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
   --use-node-agent
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
@@ -544,7 +547,7 @@ sequenceDiagram
 # 2. Install k3s on new server-1 but DO NOT start it yet.
 #    Use the SAME token as the original cluster. Do NOT pass --cluster-init:
 #    the restore (cluster-reset) re-initialises etcd from the snapshot.
-K3S_VERSION=v1.29.2+k3s1
+K3S_VERSION=v1.37.3+k3s1
 curl -sfL https://get.k3s.io | \
   INSTALL_K3S_VERSION="${K3S_VERSION}" \
   INSTALL_K3S_SKIP_START=true \
@@ -555,8 +558,10 @@ curl -sfL https://get.k3s.io | \
 #    The service is not running yet, so run the reset directly, then start it.
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=etcd-snapshot-20260301-060000 \
+  --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
   --etcd-s3 \
+  --etcd-s3-endpoint=seaweedfs-s3.example:8333 \
+  --etcd-s3-insecure \
   --etcd-s3-bucket=my-k3s-backups \
   --etcd-s3-access-key="${AWS_ACCESS_KEY_ID}" \
   --etcd-s3-secret-key="${AWS_SECRET_ACCESS_KEY}"
@@ -586,10 +591,11 @@ kubectl get nodes
 # 7. Install Velero pointing at the existing backup bucket
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero-backups \
+  --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=minio,s3ForcePathStyle=true,s3Url=http://minio-new:9000 \
+  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
   --use-node-agent
 
 # 8. Wait for backup sync
@@ -840,7 +846,7 @@ Copy and maintain this runbook in your team's wiki or incident management system
 
 ## Step 2 — Assess
 # Check snapshot availability
-sudo k3s etcd-snapshot list --s3 --s3-bucket my-k3s-backups
+sudo k3s etcd-snapshot ls --etcd-s3 --etcd-s3-bucket my-k3s-backups
 
 ## Step 3 — Stop All Servers
 # server-1, server-2, server-3:
@@ -852,6 +858,8 @@ sudo k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=<SNAPSHOT_NAME> \
   --etcd-s3 \
+  --etcd-s3-endpoint=seaweedfs-s3.example:8333 \
+  --etcd-s3-insecure \
   --etcd-s3-bucket=my-k3s-backups \
   --etcd-s3-access-key="$(vault read -field=access_key secret/k3s/s3)" \
   --etcd-s3-secret-key="$(vault read -field=secret_key secret/k3s/s3)"

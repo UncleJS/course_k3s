@@ -71,7 +71,7 @@ metadata:
   name: my-alert-rules
   namespace: monitoring
   labels:
-    release: kube-prometheus-stack   # REQUIRED — must match Prometheus ruleSelector
+    release: kube-prometheus-stack   # required with chart defaults (ruleSelector); optional if ruleSelectorNilUsesHelmValues=false
 spec:
   groups:
     - name: group-name             # logical grouping
@@ -92,7 +92,7 @@ spec:
 
 ### Label matching
 
-The `Prometheus` CRD has a `ruleSelector`. Ensure your PrometheusRule has matching labels:
+With chart defaults the `Prometheus` CRD has a `ruleSelector` on the Helm release label, so your PrometheusRule needs matching labels. (The lab values set `ruleSelectorNilUsesHelmValues: false`, which selects all rules and makes the label optional.)
 
 ```bash
 kubectl get prometheus -n monitoring kube-prometheus-stack-prometheus \
@@ -258,19 +258,17 @@ inhibit_rules:
 
 ## Alertmanager Configuration
 
-Alertmanager configuration is stored in a Kubernetes Secret. The Prometheus Operator reconciles an `AlertmanagerConfig` CRD (namespace-scoped) or the global `alertmanager.yaml` secret.
+Alertmanager configuration ends up in a Kubernetes Secret, but with kube-prometheus-stack that Secret (`alertmanager-kube-prometheus-stack-alertmanager`) is **owned by the Helm chart**: it is rendered from `alertmanager.config` in your values file and overwritten on every `helm upgrade`. Do not `kubectl apply` your own Secret with that name. You have two supported options:
 
-### Global alertmanager.yaml secret
+1. **Global config in Helm values** (`alertmanager.config`): good for the base route, global defaults and a default `null` receiver.
+2. **`AlertmanagerConfig` CRD** (namespace-scoped, `monitoring.coreos.com/v1beta1`): the Prometheus Operator merges each selected CR into the final configuration. Credentials are referenced from Secrets, so no webhook URL or SMTP password sits in the manifest. The lab file `labs/alertmanager-config.yaml` uses this approach (together with `alertmanagerConfigSelector: {}` and `alertmanagerConfigMatcherStrategy.type: None` in `labs/prometheus-values.yaml`; without the `None` strategy the operator adds a `namespace` matcher to every route).
+
+### Global alertmanager.yaml (Helm values)
 
 ```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: alertmanager-kube-prometheus-stack-alertmanager
-  namespace: monitoring
-type: Opaque
-stringData:
-  alertmanager.yaml: |
+# values.yaml: the chart renders this into its Alertmanager Secret
+alertmanager:
+  config:
     global:
       resolve_timeout: 5m
       slack_api_url: "https://hooks.slack.com/services/PLACEHOLDER"
@@ -435,7 +433,7 @@ Alertmanager doesn't natively use CRDs for silences — use the UI or amtool.
 | Pattern | Source alert | Suppresses |
 |---|---|---|
 | Critical overrides warning | `severity=critical` | `severity=warning` (same namespace + alertname) |
-| Node down overrides pod alerts | `NodeDown` | `PodCrashLooping`, `HighCPU` (same node) |
+| Node down overrides pod alerts | `KubeNodeNotReady` | Pod alerts carrying the same `node` label |
 | Maintenance mode | `MaintenanceMode` | All alerts (same namespace) |
 
 ```yaml
@@ -447,11 +445,15 @@ inhibit_rules:
       - severity = "warning"
     equal: [namespace, alertname]
 
-  # Pattern 2: Node down overrides pod-level alerts
+  # Pattern 2: NotReady node overrides pod-level alerts.
+  # KubeNodeNotReady ships with kube-prometheus-stack and has a `node` label.
+  # `equal: [node]` only works if the target alert also carries `node`; add it in
+  # the rule expression with `* on (namespace, pod) group_left (node) kube_pod_info`
+  # (see labs/alertmanager-config.yaml).
   - source_matchers:
-      - alertname = "NodeDown"
+      - alertname = "KubeNodeNotReady"
     target_matchers:
-      - alertname =~ "Pod.*|Container.*"
+      - alertname =~ "PodCrashLooping|PodNotReady"
     equal: [node]
 ```
 

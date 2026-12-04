@@ -25,7 +25,7 @@
 k3s version strings encode both the upstream Kubernetes version and the k3s-specific patch revision. Understanding them prevents confusion when reading release notes or specifying target versions.
 
 ```
-v1.29.4+k3s1
+v1.36.7+k3s1
  ^    ^ ^   ^
  |    | |   └── k3s patch revision (increments with k3s-specific fixes)
  |    | └─────── Kubernetes patch version
@@ -41,8 +41,8 @@ The `+k3s1` (or `+k3s2`, `+k3s3`, etc.) suffix indicates:
 - The underlying Kubernetes code is identical to the upstream release of the same major.minor.patch version
 
 For example:
-- `v1.29.4+k3s1` — first k3s release on top of Kubernetes 1.29.4
-- `v1.29.4+k3s2` — a second k3s release that fixes a k3s-specific bug, same Kubernetes 1.29.4
+- `v1.36.7+k3s1` — first k3s release on top of Kubernetes 1.36.7
+- `v1.36.7+k3s2` — a second k3s release that fixes a k3s-specific bug, same Kubernetes 1.36.7
 
 When a `+k3s2` release exists, prefer it over `+k3s1` as it contains k3s-specific bug fixes.
 
@@ -51,16 +51,16 @@ When a `+k3s2` release exists, prefer it over `+k3s1` as it contains k3s-specifi
 ```bash
 # k3s binary version
 k3s --version
-# k3s version v1.29.4+k3s1 (HEAD)
-# go version go1.21.8 linux/amd64
+# k3s version v1.36.7+k3s1 (HEAD)
+# go version go1.26.0 linux/amd64
 
 # Kubernetes node version (kubelet reports this)
 kubectl get node -o wide
-# VERSION: v1.29.4+k3s1
+# VERSION: v1.36.7+k3s1
 
 # API server version
 kubectl version
-# Server Version: v1.29.4+k3s1
+# Server Version: v1.36.7+k3s1
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -77,8 +77,11 @@ k3s follows the upstream Kubernetes versioning scheme with an additional k3s pat
 |---|---|---|
 | `stable` | Latest stable release, updated periodically | Production |
 | `latest` | Most recent release including pre-releases | Testing / CI |
-| `v1.29` | Tracks the latest patch of a specific minor | Pinned production |
-| `v1.28` | Previous minor — active support | Long-term stability |
+| `v1.37` | Tracks the latest patch of a specific minor (currently v1.37.3+k3s1) | Pinned production |
+| `v1.36` | Previous minor — still supported | Long-term stability |
+| `v1.35`, `v1.34` | Older supported minors | Staged upgrades toward v1.37 |
+
+> As of 2026-12-04 the `stable` and `latest` channels both resolve to v1.37.3+k3s1. Minors v1.33 and older are end of life. Check the live values with `curl -sL https://update.k3s.io/v1-release/channels | jq '.data[] | {name, latest}'`.
 
 ### Checking the Current Channel
 
@@ -121,12 +124,12 @@ sudo ls -lh /var/lib/rancher/k3s/server/db/snapshots/
 df -h /var/lib/rancher/k3s /usr/local/bin
 
 # 5. Review release notes for the target version
-# https://github.com/k3s-io/k3s/releases/tag/v1.30.2+k3s1
+# https://github.com/k3s-io/k3s/releases/tag/v1.37.3%2Bk3s1
 
 # 6. Check for deprecated API versions in use
-# Install pluto if not already available:
-# kubectl apply -f https://github.com/FairwindsOps/pluto/releases/latest/download/install.yaml
-# kubectl pluto detect-all-in-cluster --target-versions k8s=v1.30.0
+# Install pluto (pinned; find newer versions at https://github.com/FairwindsOps/pluto/releases):
+# curl -fsSL https://github.com/FairwindsOps/pluto/releases/download/v5.24.6/pluto_5.24.6_linux_amd64.tar.gz | tar -xz pluto
+# ./pluto detect-all-in-cluster --target-versions k8s=v1.37.0
 
 # 7. Check Helm chart compatibility for in-cluster services
 helm list -A
@@ -175,7 +178,7 @@ flowchart TD
     SUC_HA --> SNAP
 
     SNAP --> MINOR{"Skipping minor versions?"}
-    MINOR -->|"Yes (e.g. 1.27 to 1.30)"| SEQUENTIAL["Upgrade one minor at a time<br/>1.27→1.28→1.29→1.30"]
+    MINOR -->|"Yes (e.g. 1.34 to 1.37)"| SEQUENTIAL["Upgrade one minor at a time<br/>1.34→1.35→1.36→1.37"]
     MINOR -->|"No (patch only)"| PROCEED["Proceed with upgrade"]
     SEQUENTIAL --> PROCEED
 ```
@@ -196,7 +199,7 @@ On a single-node cluster, upgrading means the API server and workloads will be u
 
 ```bash
 # Target version to upgrade to
-TARGET_VERSION="v1.30.2+k3s1"
+TARGET_VERSION="v1.37.3+k3s1"
 
 # Step 1: Verify current state
 kubectl get nodes
@@ -227,7 +230,7 @@ kubectl get pods -n kube-system
 
 ```
 NAME                      STATUS   ROLES                  AGE   VERSION
-my-single-node            Ready    control-plane,master   10d   v1.30.2+k3s1
+my-single-node            Ready    control-plane,master   10d   v1.37.3+k3s1
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -284,7 +287,7 @@ sequenceDiagram
 ### Upgrading a Server Node
 
 ```bash
-TARGET_VERSION="v1.30.2+k3s1"
+TARGET_VERSION="v1.37.3+k3s1"
 NODE="server-1"
 
 # 1. Drain the node (reschedule its pods to other nodes)
@@ -304,7 +307,7 @@ kubectl wait --for=condition=Ready node/${NODE} --timeout=120s
 
 # 4. Verify the upgraded version
 kubectl get node ${NODE} -o jsonpath='{.status.nodeInfo.kubeletVersion}'
-# Expected: v1.30.2+k3s1
+# Expected: v1.37.3+k3s1
 
 # 5. Uncordon the node
 kubectl uncordon ${NODE}
@@ -316,7 +319,7 @@ watch kubectl get nodes
 ### Upgrading an Agent Node
 
 ```bash
-TARGET_VERSION="v1.30.2+k3s1"
+TARGET_VERSION="v1.37.3+k3s1"
 NODE="agent-1"
 
 # 1. Drain the agent
@@ -347,7 +350,7 @@ The **System Upgrade Controller (SUC)** is a Kubernetes-native upgrade operator 
 ```mermaid
 graph LR
     subgraph "System Upgrade Controller Architecture"
-        PLAN["Plan CRD<br/>version: v1.30.2+k3s1<br/>selector: control-plane nodes<br/>concurrency: 1"] --> CTRL["System Upgrade<br/>Controller Pod"]
+        PLAN["Plan CRD<br/>version: v1.37.3+k3s1<br/>selector: control-plane nodes<br/>concurrency: 1"] --> CTRL["System Upgrade<br/>Controller Pod"]
         CTRL --> WATCH["Watches nodes<br/>matching selector"]
         WATCH --> JOB["Creates upgrade Job<br/>on each matching node"]
         JOB --> DRAIN["Drain node<br/>(if configured)"]
@@ -362,9 +365,12 @@ graph LR
 ### Installing the System Upgrade Controller
 
 ```bash
-# Apply the SUC manifest
+# Apply the Plan CRD and the SUC manifest (pinned to v0.21.1;
+# newer releases: https://github.com/rancher/system-upgrade-controller/releases)
 kubectl apply -f \
-  https://github.com/rancher/system-upgrade-controller/releases/latest/download/system-upgrade-controller.yaml
+  https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.1/crd.yaml
+kubectl apply -f \
+  https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.1/system-upgrade-controller.yaml
 
 # Verify
 kubectl get pods -n system-upgrade
@@ -376,7 +382,7 @@ kubectl get pods -n system-upgrade
 
 ```mermaid
 flowchart TD
-    PLAN["Plan CR<br/>upgrade k3s servers to v1.30.2+k3s1"] --> SUC["System Upgrade Controller"]
+    PLAN["Plan CR<br/>upgrade k3s servers to v1.37.3+k3s1"] --> SUC["System Upgrade Controller"]
     SUC --> Q{"Node matches<br/>Plan selector?"}
     Q -->|"Yes"| J["Create upgrade Job<br/>for that node"]
     J --> DRAIN["Drain node<br/>(if concurrency=1)"]
@@ -406,7 +412,7 @@ metadata:
   namespace: system-upgrade
 spec:
   # Target k3s version — change this to your desired version
-  version: v1.30.2+k3s1
+  version: v1.37.3+k3s1
 
   # How many nodes to upgrade at the same time
   # For servers: ALWAYS use 1 to avoid losing etcd quorum
@@ -439,7 +445,7 @@ spec:
 
   # The upgrade container — copies the k3s binary and restarts the service
   upgrade:
-    image: rancher/k3s-upgrade
+    image: rancher/k3s-upgrade:v1.37.3-k3s1   # pin the tag; use the tag matching `version:` (+ becomes -)
 ```
 
 ### Agent Plan
@@ -452,12 +458,12 @@ metadata:
   name: k3s-agent-upgrade
   namespace: system-upgrade
 spec:
-  version: v1.30.2+k3s1
+  version: v1.37.3+k3s1
   concurrency: 2   # Upgrade 2 agents at a time (adjust to your tolerance)
 
   # Wait for the server plan to finish before starting agent upgrades
   prepare:
-    image: rancher/k3s-upgrade
+    image: rancher/k3s-upgrade:v1.37.3-k3s1   # pin the tag; use the tag matching `version:` (+ becomes -)
     args: ["prepare", "k3s-server-upgrade"]   # references the server Plan name
 
   nodeSelector:
@@ -472,7 +478,7 @@ spec:
     timeout: 120
 
   upgrade:
-    image: rancher/k3s-upgrade
+    image: rancher/k3s-upgrade:v1.37.3-k3s1   # pin the tag; use the tag matching `version:` (+ becomes -)
 ```
 
 ### Applying the Plans
@@ -529,7 +535,7 @@ k3s does not support automatic rollback. If an upgrade causes problems, you have
 kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
 
 # 2. On the node, reinstall the old version
-PREVIOUS_VERSION="v1.29.4+k3s1"
+PREVIOUS_VERSION="v1.36.7+k3s1"
 sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" \
   sh -c "$(curl -fsSL https://get.k3s.io)"
 
@@ -630,7 +636,7 @@ kubectl get pods -n kube-system -l k8s-app=kube-dns
 kubectl get pods -n kube-system -l app=local-path-provisioner
 
 # Verify DNS resolution still works
-kubectl run dns-test --image=busybox:1.36 --rm -it \
+kubectl run dns-test --image=busybox:1.38 --rm -it \
   -- nslookup kubernetes.default.svc.cluster.local
 ```
 
@@ -642,7 +648,7 @@ kubectl run dns-test --image=busybox:1.36 --rm -it \
 
 - **Always snapshot before upgrading.** A pre-upgrade etcd snapshot is your safety net.
 - **Test in staging first.** Mirror your production cluster configuration in a staging cluster and test the upgrade path before applying to production.
-- **Upgrade one minor version at a time.** Skipping minor versions (e.g., 1.27 → 1.30) is not supported. Upgrade 1.27 → 1.28 → 1.29 → 1.30 sequentially.
+- **Upgrade one minor version at a time.** Skipping minor versions (e.g., 1.34 → 1.37) is not supported. Upgrade 1.34 → 1.35 → 1.36 → 1.37 sequentially.
 - **Server nodes before agents.** The API server must be at the new version before kubelet on agents is upgraded.
 - **Upgrade one server at a time.** Concurrent server upgrades in a 3-node etcd cluster can lose quorum. Set `concurrency: 1` in the server Plan.
 - **Read the release notes.** Deprecated APIs, removed features, and changed defaults are documented in Kubernetes and k3s release notes.
@@ -659,21 +665,22 @@ kubectl run dns-test --image=busybox:1.36 --rm -it \
 
 | k3s Version | Kubernetes Version | Notes |
 |---|---|---|
-| v1.30.x+k3s1 | v1.30.x | Current stable (as of 2026) |
-| v1.29.x+k3s1 | v1.29.x | Supported |
-| v1.28.x+k3s1 | v1.28.x | Supported |
-| v1.27.x+k3s1 | v1.27.x | End of life — upgrade required |
+| v1.37.x+k3s1 | v1.37.x | Current stable (as of 2026-12-04) |
+| v1.36.x+k3s1 | v1.36.x | Supported |
+| v1.35.x+k3s1 | v1.35.x | Supported |
+| v1.34.x+k3s1 | v1.34.x | Supported |
+| v1.33.x and older | v1.33.x and older | End of life — upgrade required |
 
 ### Helm Chart Compatibility
 
 | Tool | Helm Chart | Kubernetes Version Constraint |
 |---|---|---|
-| Traefik | `traefik/traefik >= 26.x` | `>= 1.22` |
-| cert-manager | `jetstack/cert-manager >= 1.14` | `>= 1.22` |
-| Longhorn | `longhorn/longhorn >= 1.6` | `>= 1.21` |
-| Velero | `vmware-tanzu/velero >= 6.x` | `>= 1.22` |
-| Prometheus | `prometheus-community/kube-prometheus-stack >= 57` | `>= 1.24` |
-| MetalLB | `metallb/metallb >= 0.14` | `>= 1.23` |
+| Traefik | chart 42.x (bundled with k3s v1.37) | see chart `kubeVersion` |
+| cert-manager | `jetstack/cert-manager >= 1.21` | see chart `kubeVersion` |
+| Longhorn | `longhorn/longhorn >= 1.13` | `>= 1.34` |
+| Velero | `vmware-tanzu/velero 12.x` (app 1.19) | see chart `kubeVersion` |
+| Prometheus | `prometheus-community/kube-prometheus-stack >= 94` | see chart `kubeVersion` |
+| MetalLB | `metallb/metallb >= 0.16` | see chart `kubeVersion` |
 
 > Always check each chart's `Chart.yaml` for the `kubeVersion` constraint before upgrading.
 
@@ -684,8 +691,9 @@ Kubernetes regularly removes deprecated API versions. Check the official migrati
 
 ```bash
 # Use pluto to detect deprecated APIs in your cluster before upgrading
-kubectl apply -f https://github.com/FairwindsOps/pluto/releases/latest/download/install.yaml
-kubectl pluto detect-all-in-cluster --target-versions k8s=v1.30.0
+# Install a pinned pluto release (newer versions: https://github.com/FairwindsOps/pluto/releases)
+curl -fsSL https://github.com/FairwindsOps/pluto/releases/download/v5.24.6/pluto_5.24.6_linux_amd64.tar.gz | tar -xz pluto
+./pluto detect-all-in-cluster --target-versions k8s=v1.37.0
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

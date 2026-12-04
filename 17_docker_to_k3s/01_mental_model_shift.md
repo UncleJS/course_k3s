@@ -24,7 +24,7 @@
 
 ## Overview
 
-If you have been building and running containers with Docker, you already know images, containers, volumes, and networking. Moving to k3s is not about learning containers from scratch — it is about learning *who is in charge* and *how decisions are enforced at scale*. This module bridges the gap from Docker's developer-centric workflow to Kubernetes' operator-centric model.
+If you have been building and running containers with Docker, you already know images, containers, volumes, and networking. Examples assume a current toolchain: Docker Engine 29 with Docker Compose v5 (`docker compose`, no `version:` key). Moving to k3s is not about learning containers from scratch — it is about learning *who is in charge* and *how decisions are enforced at scale*. This module bridges the gap from Docker's developer-centric workflow to Kubernetes' operator-centric model.
 
 ```mermaid
 graph LR
@@ -105,7 +105,7 @@ graph TD
 | `Dockerfile` | `Dockerfile` / `Containerfile` | Unchanged — k3s runs OCI images |
 | `docker build` | Build outside cluster (Docker, Podman, Buildah) | k3s does not build images |
 | `docker-compose.yml` | Deployment + Service + PVC + Secret | One-to-many translation |
-| `docker-compose up` | `kubectl apply -f` | Declarative, not imperative |
+| `docker compose up` | `kubectl apply -f` | Declarative, not imperative |
 | `docker network create` | Namespace (isolation) + NetworkPolicy | Implicit — all pods share cluster network |
 | `docker volume` | PersistentVolumeClaim + StorageClass | PVCs survive pod restarts; volumes may not |
 | `docker ps` | `kubectl get pods` | Pods ≠ containers; pods can have many containers |
@@ -166,12 +166,12 @@ graph LR
 ```bash
 # ── Running a container ────────────────────────────────────────────────────
 # Docker
-docker run -d --name web -p 8080:80 nginx:1.25-alpine
+docker run -d --name web -p 8080:80 nginx:1.30-alpine
 
 # k3s
-kubectl run web --image=nginx:1.25-alpine --port=80
+kubectl run web --image=nginx:1.30-alpine --port=80
 # Or (preferred):
-kubectl create deployment web --image=nginx:1.25-alpine --replicas=1
+kubectl create deployment web --image=nginx:1.30-alpine --replicas=1
 kubectl expose deployment web --port=80 --target-port=80 --type=NodePort
 
 # ── Listing containers / pods ──────────────────────────────────────────────
@@ -207,7 +207,7 @@ docker run -e NODE_ENV=production nginx
 # k3s: set in deployment.yaml env: or envFrom:
 
 # ── Volume mount ──────────────────────────────────────────────────────────
-docker run -v pgdata:/var/lib/postgresql/data postgres
+docker run -v pgdata:/var/lib/postgresql postgres
 # k3s: PVC + volumeMount in pod spec
 ```
 
@@ -299,12 +299,14 @@ graph TD
 
 | Docker socket use | k3s / secure alternative |
 |---|---|
-| CI: `docker build` inside a runner | Use Kaniko (runs in a pod, no socket), or Buildah rootless |
+| CI: `docker build` inside a runner | Use rootless BuildKit or Buildah in a pod (no socket); Kaniko also works but is archived |
 | CI: `docker push` | Use Skopeo or `buildah push` |
 | Monitoring: read container metrics | Use Prometheus + cAdvisor (no socket needed) |
 | Portainer / management UI | Use Lens or k9s (connect via kubeconfig, not socket) |
 | Launching containers from a container | Use k8s Jobs — submit via the Kubernetes API instead |
 | `docker-socket-proxy` sidecar | Use a proper service mesh or RBAC-scoped service account |
+
+> **Kaniko is archived** (Google, 2025; a Chainguard fork exists). Rootless BuildKit or Buildah are the safer choice for new in-cluster builds.
 
 ```yaml
 # k3s secure alternative: Kaniko for in-cluster image builds
@@ -319,7 +321,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: kaniko
-        image: gcr.io/kaniko-project/executor:latest
+        image: gcr.io/kaniko-project/executor:v1.24.0
         args:
         - "--context=git://github.com/myorg/taskr#refs/heads/main"
         - "--destination=ghcr.io/myorg/taskr-web:$(BUILD_TAG)"
@@ -369,20 +371,20 @@ flowchart LR
 # Containerfile / Dockerfile — layer cache optimisation
 # Put rarely-changing layers FIRST
 
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 # These layers only rebuild when package.json changes
 COPY package.json package-lock.json ./
 RUN npm ci --only=production
 
-FROM node:20-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 RUN addgroup -S app && adduser -S app -G app
 WORKDIR /app
 COPY --from=deps --chown=app:app /app/node_modules ./node_modules
@@ -415,7 +417,7 @@ Be honest with yourself — there are genuine trade-offs:
 |---|---|---|
 | `docker run` for quick experiments | 🟡 Medium | `kubectl run --rm -it busybox -- sh` is almost as fast |
 | Local image without a registry | 🟡 Medium | Use `k3s ctr images import` for dev; set up a local registry |
-| `docker-compose up` for local dev | 🟡 Medium | Keep Docker Compose for local dev; use k3s for staging/prod |
+| `docker compose up` for local dev | 🟡 Medium | Keep Docker Compose for local dev; use k3s for staging/prod |
 | Instant feedback (`docker logs -f`) | 🟢 Low | `kubectl logs -f` is identical |
 | GUI tools (Docker Desktop) | 🟢 Low | Use Lens or k9s — richer than Docker Desktop for k8s |
 | `docker stats` built-in | 🟢 Low | `kubectl top pods` with metrics-server (k3s built-in) |
@@ -455,10 +457,10 @@ The biggest mental shift is not technical — it is philosophical. Docker is **i
 ```mermaid
 flowchart LR
     subgraph Imperative["Imperative (Docker)"]
-        D1[docker run nginx] --> D2[docker stop nginx] --> D3[docker rm nginx] --> D4[docker run nginx:1.26]
+        D1[docker run nginx] --> D2[docker stop nginx] --> D3[docker rm nginx] --> D4[docker run nginx:1.30]
     end
     subgraph Declarative["Declarative (k8s)"]
-        K1[spec:   image: nginx:1.25] -->|change to| K2[spec:   image: nginx:1.26]
+        K1[spec:   image: nginx:1.29] -->|change to| K2[spec:   image: nginx:1.30]
         K2 -->|controller reconciles| K3[RollingUpdate old pod removed new pod started]
     end
 ```

@@ -69,7 +69,7 @@ cert-manager extends Kubernetes with certificate-related Custom Resource Definit
 
 ```bash
 # Method 1: kubectl (official manifests)
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/latest/download/cert-manager.yaml
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml   # newer releases: https://github.com/cert-manager/cert-manager/releases
 
 # Method 2: Helm (recommended for production)
 helm repo add jetstack https://charts.jetstack.io
@@ -78,7 +78,8 @@ helm repo update
 helm install cert-manager jetstack/cert-manager \
   --namespace cert-manager \
   --create-namespace \
-  --set installCRDs=true \
+  --version v1.21.3 \
+  --set crds.enabled=true \
   --set global.leaderElection.namespace=cert-manager
 
 # Verify installation
@@ -455,7 +456,7 @@ See [`labs/cert-manager-issuer.yaml`](labs/cert-manager-issuer.yaml) and [`labs/
 
 ```bash
 # 1. Install cert-manager
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/latest/download/cert-manager.yaml
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml   # newer releases: https://github.com/cert-manager/cert-manager/releases
 
 # 2. Create issuers (edit email address first)
 kubectl apply -f labs/cert-manager-issuer.yaml

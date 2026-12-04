@@ -109,7 +109,7 @@ kubectl get nodes
 kubectl get storageclass    # should show local-path (default)
 kubectl get ingressclass    # should show traefik
 docker buildx version
-docker-compose version || docker compose version
+docker compose version   # Compose v2+ (current: v5); the old docker-compose v1 is EOL
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -175,7 +175,8 @@ Kompose converts a Docker Compose file to Kubernetes manifests as a starting poi
 
 ```bash
 # Install Kompose
-curl -L https://github.com/kubernetes/kompose/releases/latest/download/kompose-linux-amd64 \
+# pinned release; newer: https://github.com/kubernetes/kompose/releases
+curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose
 chmod +x /usr/local/bin/kompose
 
@@ -240,7 +241,6 @@ echo $GHCR_TOKEN | docker login ghcr.io -u $GITHUB_USER --password-stdin
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --tag ghcr.io/myorg/taskr-web:1.0.0 \
-  --tag ghcr.io/myorg/taskr-web:latest \
   --push \
   ./web/
 
@@ -297,32 +297,31 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push web image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ./web
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
             ${{ env.IMAGE_PREFIX }}-web:${{ github.ref_name }}
-            ${{ env.IMAGE_PREFIX }}-web:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Scan with Trivy
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE_PREFIX }}-web:${{ github.ref_name }}
           severity: CRITICAL
@@ -362,7 +361,7 @@ Never commit plain Kubernetes Secrets to git. Use SealedSecrets (or SOPS) to enc
 
 ```bash
 # Install SealedSecrets controller in k3s
-kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/latest/download/controller.yaml
+kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
 
 # Install kubeseal CLI
 brew install kubeseal   # macOS
@@ -441,12 +440,12 @@ spec:
         app: postgres
     spec:
       securityContext:
-        runAsUser: 999
-        runAsGroup: 999
-        fsGroup: 999
+        runAsUser: 70      # postgres:*-alpine runs as uid 70 (Debian images: 999)
+        runAsGroup: 70
+        fsGroup: 70
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           env:
             - name: POSTGRES_DB
               value: taskr
@@ -458,7 +457,7 @@ spec:
                   name: taskr-secrets
                   key: postgres-password
             - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
+              value: /var/lib/postgresql/18/docker
           ports:
             - containerPort: 5432
           livenessProbe:
@@ -473,7 +472,7 @@ spec:
             periodSeconds: 5
           volumeMounts:
             - name: pgdata
-              mountPath: /var/lib/postgresql/data
+              mountPath: /var/lib/postgresql
           resources:
             requests:
               cpu: 100m
@@ -524,7 +523,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: redis:7-alpine
+          image: redis:8-alpine
           command:
             - redis-server
             - --requirepass
@@ -613,13 +612,13 @@ spec:
         runAsGroup: 1001
       initContainers:
         - name: wait-for-postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           command:
             - sh
             - -c
             - until pg_isready -h postgres -p 5432 -U taskr; do sleep 2; done
         - name: wait-for-redis
-          image: redis:7-alpine
+          image: redis:8-alpine
           command:
             - sh
             - -c
@@ -709,7 +708,7 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+    cert-manager.io/cluster-issuer: letsencrypt   # cert-manager issues the cert (bundled Traefik has no ACME resolver)
 spec:
   ingressClassName: traefik
   rules:
@@ -726,6 +725,7 @@ spec:
   tls:
     - hosts:
         - taskr.example.com
+      secretName: taskr-tls
 ```
 
 ### NetworkPolicy
@@ -804,7 +804,7 @@ spec:
       restartPolicy: OnFailure
       initContainers:
         - name: wait-for-postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           command:
             - sh
             - -c
@@ -1067,7 +1067,7 @@ curl -f https://taskr-canary.example.com/health
 
 # Step 2: Reduce Docker stack to read-only (prevent new writes)
 # (Stop the Docker web containers but keep DB running for comparison)
-docker stop taskr_web_1
+docker compose stop web
 
 # Step 3: Final data reload — this is a FULL dump+restore, NOT an incremental sync.
 # --clean --if-exists makes the dump DROP and recreate objects so it applies cleanly
@@ -1094,7 +1094,7 @@ sleep 900
 kill $LOG_PID
 
 # Step 6 (if all good): Stop Docker stack entirely
-docker-compose -f docker-compose.yml down
+docker compose -f docker-compose.yml down
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1285,13 +1285,13 @@ kubectl delete namespace taskr-staging
 # 1. Scale k3s web to 0
 kubectl scale deployment taskr-web --replicas=0 -n taskr
 # 2. Start Docker web containers
-docker-compose -f docker-compose.yml up -d web nginx
+docker compose -f docker-compose.yml up -d web nginx
 # 3. Revert DNS to Docker host IP
 echo "Revert DNS A record for taskr.example.com → $DOCKER_HOST_IP"
 
 # Phase 7 rollback (post-cutover issues)
 # Docker volumes are untouched — restart Docker stack
-docker-compose -f docker-compose.yml up -d
+docker compose -f docker-compose.yml up -d
 # Revert DNS
 # Scale k3s to 0 to prevent split-brain
 kubectl scale deployment taskr-web --replicas=0 -n taskr
@@ -1458,7 +1458,7 @@ docker run -d \
   -e POSTGRES_USER=taskr \
   -e POSTGRES_PASSWORD=labpassword \
   -p 5433:5432 \
-  postgres:16-alpine
+  postgres:18-alpine
 
 # Wait for it to start
 sleep 5
@@ -1504,7 +1504,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           env:
             - name: POSTGRES_DB
               value: taskr

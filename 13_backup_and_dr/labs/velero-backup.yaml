@@ -4,29 +4,37 @@
 #
 # Prerequisites:
 #   1. Install the Velero CLI:
-#      VELERO_VERSION=v1.13.2
+#      # Pinned; newer releases: https://github.com/vmware-tanzu/velero/releases
+#      VELERO_VERSION=v1.19.0
 #      curl -fsSL \
 #        "https://github.com/vmware-tanzu/velero/releases/download/${VELERO_VERSION}/velero-${VELERO_VERSION}-linux-amd64.tar.gz" \
-#        | tar xz --strip-components=1 -C /usr/local/bin \
-#            velero-${VELERO_VERSION}-linux-amd64/velero
+#        | tar xz --strip-components=1 velero-${VELERO_VERSION}-linux-amd64/velero
+#      sudo install -m 755 velero /usr/local/bin/velero
 #
-#   2. Install Velero into the cluster (with MinIO as object store):
-#      cat > /tmp/velero-creds <<EOF
+#   2. Install Velero into the cluster (SeaweedFS as object store, see lesson 02;
+#      MinIO is archived and no longer used in this course):
+#      (umask 077; cat > /tmp/velero-creds) <<EOF
 #      [default]
-#      aws_access_key_id=minioadmin
-#      aws_secret_access_key=minioadmin
+#      aws_access_key_id=${S3_ACCESS_KEY}
+#      aws_secret_access_key=${S3_SECRET_KEY}
 #      EOF
 #
 #      velero install \
 #        --provider aws \
-#        --plugins velero/velero-plugin-for-aws:v1.9.0 \
+#        --image velero/velero:v1.19.0 \
+#        --plugins velero/velero-plugin-for-aws:v1.15.0 \
 #        --bucket velero-backups \
+#        --prefix prod-cluster \
 #        --secret-file /tmp/velero-creds \
 #        --backup-location-config \
-#          region=minio,s3ForcePathStyle=true,s3Url=http://minio.minio-system:9000 \
+#          region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.seaweedfs.svc:8333 \
 #        --use-node-agent \
 #        --default-volumes-to-fs-backup
 #      rm /tmp/velero-creds
+#
+#   NOTE: file-level backup (defaultVolumesToFsBackup) cannot back up hostPath/local
+#   volumes, which is what the k3s default local-path StorageClass provides. Use
+#   Longhorn/CSI snapshots for PVC data, or the pg_dump hook below for databases.
 #
 #   3. Verify installation:
 #      kubectl get pods -n velero
@@ -36,9 +44,8 @@
 #   kubectl apply -f velero-backup.yaml
 # =============================================================================
 
----
 # =============================================================================
-# 1. BackupStorageLocation — MinIO (self-hosted S3-compatible)
+# 1. BackupStorageLocation — SeaweedFS (self-hosted S3-compatible)
 # =============================================================================
 # This tells Velero where to store backup artifacts.
 # Change the s3Url and credentials Secret to match your environment.
@@ -57,16 +64,15 @@ spec:
   provider: aws
   objectStorage:
     bucket: velero-backups
-    prefix: prod-cluster/           # Organise backups by cluster name
+    prefix: prod-cluster            # Must match the install (--prefix prod-cluster); changing it hides existing backups
   config:
-    region: minio
+    region: us-east-1
     s3ForcePathStyle: "true"
-    s3Url: http://minio.minio-system:9000
-    # For AWS S3 (comment out the three lines above and uncomment below):
-    # region: us-east-1
+    s3Url: http://seaweedfs-s3.seaweedfs.svc:8333
+    # For AWS S3: keep the region, remove s3ForcePathStyle and s3Url.
   # Credentials stored in a Kubernetes Secret:
   credential:
-    name: velero-s3-credentials     # kubectl create secret generic velero-s3-credentials ...
+    name: cloud-credentials         # created by `velero install --secret-file` (Helm path: same name, see lesson 02)
     key: cloud
   accessMode: ReadWrite
 
@@ -109,10 +115,8 @@ metadata:
   labels:
     app.kubernetes.io/name: velero
     backup-type: on-demand
-  annotations:
-    # Restic/Kopia annotation — include all volumes in this backup
-    # (alternative: annotate individual PVCs or Pods)
-    backup.velero.io/backup-volumes-excludes: ""
+  # To exclude a single volume from file-level backup, annotate the POD (not the Backup):
+  #   kubectl annotate pod/<pod> backup.velero.io/backup-volumes-excludes=<volume-name>
 spec:
   # ---- Namespace scope ------------------------------------------------
   includedNamespaces:
@@ -140,14 +144,19 @@ spec:
   ttl: 168h                         # Retain this backup for 7 days
 
   # ---- Volume data ----------------------------------------------------
-  # true = use node-agent (Restic/Kopia) to back up PVC contents
+  # true = use node-agent (Kopia) to back up PVC contents. Only volumes that are
+  # NOT hostPath/local are copied (e.g. Longhorn). k3s local-path PVCs are skipped,
+  # so their data is protected only by the pg_dump hook below.
   defaultVolumesToFsBackup: true
 
   # ---- Pre/post hooks (optional) --------------------------------------
-  # Quiesce a database before backup for consistency:
+  # Take a logical dump before the backup. A CHECKPOINT does not make a file copy
+  # of the data directory consistent; pg_dump produces a restorable file. The dump
+  # must land on a volume that IS backed up (CSI-backed PVC mounted at /backup),
+  # not on a local-path volume.
   hooks:
     resources:
-      - name: postgres-checkpoint
+      - name: postgres-dump
         includedNamespaces:
           - default
         labelSelector:
@@ -159,9 +168,9 @@ spec:
               command:
                 - /bin/bash
                 - -c
-                - psql -U postgres -c "CHECKPOINT;"
+                - pg_dump -U postgres -Fc -f /backup/app.dump "${POSTGRES_DB:-postgres}"
               onError: Fail
-              timeout: 60s
+              timeout: 300s
 
 ---
 # =============================================================================
@@ -210,12 +219,14 @@ spec:
     ttl: 168h                   # 7 days — adjust to your RPO requirements
 
     # ---- Volume data ------------------------------------------------
+    # Copies non-hostPath volumes only (see the note in the Backup above)
     defaultVolumesToFsBackup: true
 
     # ---- Labels applied to each generated Backup object -------------
-    labels:
-      backup-schedule: daily-full-backup
-      environment: production
+    metadata:
+      labels:
+        backup-schedule: daily-full-backup
+        environment: production
 
 ---
 # =============================================================================

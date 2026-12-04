@@ -22,13 +22,13 @@
 
 ```bash
 # Script install
-curl -s https://fluxcd.io/install.sh | sudo bash
+curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
 
 # Homebrew
 brew install fluxcd/tap/flux
 
 # Binary download
-wget https://github.com/fluxcd/flux2/releases/download/v2.3.0/flux_2.3.0_linux_amd64.tar.gz
+wget https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz
 tar xzf flux_*.tar.gz && sudo mv flux /usr/local/bin/
 
 # Verify
@@ -280,14 +280,14 @@ spec:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
-  name: bitnami
+  name: podinfo
   namespace: flux-system
 spec:
   interval: 1h
-  url: https://charts.bitnami.com/bitnami
+  url: https://stefanprodan.github.io/podinfo
 ---
 # OCI HelmRepository
-apiVersion: source.toolkit.fluxcd.io/v1beta2
+apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
   name: my-oci-charts
@@ -307,8 +307,8 @@ spec:
 ### Install
 
 ```bash
-# Linux
-curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+# Linux (pinned to v3.6.4; newer: https://github.com/argoproj/argo-cd/releases)
+curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/download/v3.6.4/argocd-linux-amd64
 chmod +x argocd && sudo mv argocd /usr/local/bin/
 
 # macOS
@@ -316,7 +316,7 @@ brew install argocd
 
 # Install ArgoCD to cluster
 kubectl create namespace argocd
-kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/install.yaml
 
 # Get initial admin password
 kubectl get secret argocd-initial-admin-secret -n argocd \
@@ -356,12 +356,12 @@ argocd app create my-app \
   --self-heal
 
 # Create Helm app
-argocd app create nginx \
-  --repo https://charts.bitnami.com/bitnami \
-  --helm-chart nginx \
-  --revision 15.0.0 \
+argocd app create podinfo \
+  --repo https://stefanprodan.github.io/podinfo \
+  --helm-chart podinfo \
+  --revision 6.17.0 \
   --dest-server https://kubernetes.default.svc \
-  --dest-namespace ingress \
+  --dest-namespace podinfo \
   --helm-set replicaCount=2
 
 # Sync with force (replace conflicts)
@@ -460,10 +460,11 @@ spec:
   source:
     repoURL: https://charts.jetstack.io
     chart: cert-manager
-    targetRevision: v1.14.0
+    targetRevision: v1.21.3
     helm:
       values: |
-        installCRDs: true
+        crds:
+          enabled: true
         replicaCount: 2
       parameters:
         - name: global.logLevel
@@ -491,7 +492,7 @@ spec:
   description: Production workloads
   sourceRepos:
     - 'https://github.com/my-org/*'
-    - 'https://charts.bitnami.com/bitnami'
+    - 'https://stefanprodan.github.io/podinfo'
   destinations:
     - namespace: 'production'
       server: https://kubernetes.default.svc
@@ -546,7 +547,7 @@ fleet-infra/
     │   ├── cert-manager/
     │   │   ├── helmrelease.yaml
     │   │   └── kustomization.yaml
-    │   └── ingress-nginx/
+    │   └── traefik-config/       # HelmChartConfig for the bundled Traefik
     │       └── ...
     └── production/
         └── kustomization.yaml

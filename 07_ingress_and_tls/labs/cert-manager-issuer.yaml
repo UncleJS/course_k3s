@@ -3,7 +3,7 @@
 #
 # Prerequisites:
 #   cert-manager installed:
-#     kubectl apply -f https://github.com/cert-manager/cert-manager/releases/latest/download/cert-manager.yaml
+#     kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 #
 # Instructions:
 #   1. Replace "you@example.com" with your real email address

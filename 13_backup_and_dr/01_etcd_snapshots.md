@@ -61,7 +61,7 @@ sudo k3s etcd-snapshot save
 sudo k3s etcd-snapshot save --name pre-upgrade-$(date +%Y%m%d)
 ```
 
-The resulting file is named `<prefix>-<timestamp>` and stored locally unless S3 is configured.
+The resulting file is named `<name>-<node-name>-<unix-timestamp>` (for example `pre-upgrade-20261204-server1-1796378400`) and is stored locally; it is also uploaded to S3 when S3 is configured.
 
 ### Command Reference
 
@@ -70,10 +70,12 @@ k3s etcd-snapshot <subcommand> [flags]
 
 Subcommands:
   save    Take an on-demand snapshot
-  list    List available snapshots
-  delete  Remove a snapshot by name
-  prune   Remove snapshots exceeding the configured retention count
-  restore Restore cluster state from a snapshot (server must be stopped)
+  list    List available snapshots (alias: ls)
+  delete  Remove snapshots by name: k3s etcd-snapshot delete <name> [<name>...]
+  prune   Remove snapshots beyond a retention count: --snapshot-retention N
+
+Restoring is not an etcd-snapshot subcommand: stop k3s and run
+`k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` (see below).
 ```
 
 ### Key Flags
@@ -82,13 +84,15 @@ Subcommands:
 |---|---|---|
 | `--name` | `etcd-snapshot` | Prefix for the snapshot filename |
 | `--dir` | `/var/lib/rancher/k3s/server/db/snapshots/` | Local storage directory |
-| `--s3` | `false` | Enable S3 upload after taking snapshot |
-| `--s3-bucket` | — | S3 bucket name |
-| `--s3-region` | `us-east-1` | AWS region or compatible endpoint region |
-| `--s3-endpoint` | — | Override endpoint URL (for MinIO etc.) |
-| `--s3-access-key` | — | S3 access key ID |
-| `--s3-secret-key` | — | S3 secret access key |
-| `--s3-skip-ssl-verify` | `false` | Skip TLS verification for private endpoints |
+| `--etcd-s3` | `false` | Enable S3 upload after taking snapshot |
+| `--etcd-s3-bucket` | — | S3 bucket name |
+| `--etcd-s3-region` | `us-east-1` | AWS region or compatible endpoint region |
+| `--etcd-s3-endpoint` | `s3.amazonaws.com` | S3 endpoint as `host[:port]`, **no** `http://` or `https://` scheme (for SeaweedFS etc.) |
+| `--etcd-s3-insecure` | `false` | Use plain HTTP instead of HTTPS (for lab endpoints without TLS) |
+| `--etcd-s3-access-key` | — | S3 access key ID |
+| `--etcd-s3-secret-key` | — | S3 secret access key |
+| `--etcd-s3-skip-ssl-verify` | `false` | Skip TLS verification (labs only; prefer `--etcd-s3-endpoint-ca`) |
+| `--etcd-s3-config-secret` | — | Name of a Kubernetes Secret holding the S3 settings and credentials, so they stay out of `config.yaml` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -146,29 +150,28 @@ By default, snapshots are saved to the local filesystem of the control-plane nod
 
 ```
 /var/lib/rancher/k3s/server/db/snapshots/
-├── etcd-snapshot-20260301-060000          # compressed snapshot
-├── etcd-snapshot-20260301-060000.metadata # JSON metadata sidecar
-└── etcd-snapshot-20260301-120000
+├── etcd-snapshot-server1-1772344800    # <name>-<node>-<unix-timestamp>
+├── etcd-snapshot-server1-1772366400
+└── .metadata/                          # hidden directory with one metadata file per snapshot
 ```
 
-Each snapshot is accompanied by a `.metadata` JSON file containing:
-- Snapshot name, timestamp, and size
-- k3s version that created the snapshot
-- Cluster token hash (for verification at restore time)
+Scheduled snapshots use the default name `etcd-snapshot`, so the files read
+`etcd-snapshot-<node>-<unix-timestamp>`; with `--name X` they read `X-<node>-<unix-timestamp>`.
+Snapshot metadata is kept in the hidden `.metadata/` directory next to the snapshots.
 
 ### S3-Compatible Storage
 
-k3s can upload snapshots directly to any S3-compatible object store (AWS S3, MinIO, Ceph RADOS GW).
+k3s can upload snapshots directly to any S3-compatible object store (AWS S3, SeaweedFS, Ceph RADOS GW). MinIO's community repository is archived, so this course uses SeaweedFS as the self-hosted example.
 
 **Inline flags (on-demand):**
 
 ```bash
 sudo k3s etcd-snapshot save \
-  --s3 \
-  --s3-bucket my-k3s-backups \
-  --s3-region us-east-1 \
-  --s3-access-key "$AWS_ACCESS_KEY_ID" \
-  --s3-secret-key "$AWS_SECRET_ACCESS_KEY"
+  --etcd-s3 \
+  --etcd-s3-bucket my-k3s-backups \
+  --etcd-s3-region us-east-1 \
+  --etcd-s3-access-key "$AWS_ACCESS_KEY_ID" \
+  --etcd-s3-secret-key "$AWS_SECRET_ACCESS_KEY"
 ```
 
 **Persistent configuration in `/etc/rancher/k3s/config.yaml`:**
@@ -180,20 +183,24 @@ etcd-s3-region: us-east-1
 etcd-s3-access-key: AKIAIOSFODNN7EXAMPLE
 etcd-s3-secret-key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 etcd-s3-folder: snapshots/prod-cluster/
-# For MinIO or other compatible endpoints:
-# etcd-s3-endpoint: https://minio.internal:9000
-# etcd-s3-skip-ssl-verify: true
+# For SeaweedFS or other compatible endpoints (host[:port], NO scheme):
+# etcd-s3-endpoint: seaweedfs-s3.internal:8333
+# etcd-s3-insecure: true            # plain HTTP; drop this line for HTTPS
+# etcd-s3-skip-ssl-verify: true     # labs only, for self-signed HTTPS
 ```
 
-**Using MinIO as a local S3-compatible target:**
+**Using SeaweedFS as a local S3-compatible target:**
 
 ```bash
-# Start MinIO (for lab/testing)
-docker run -d --name minio \
-  -p 9000:9000 -p 9001:9001 \
-  -e MINIO_ROOT_USER=minioadmin \
-  -e MINIO_ROOT_PASSWORD=minioadmin \
-  quay.io/minio/minio server /data --console-address ":9001"
+# Start a single-container SeaweedFS with its S3 gateway on port 8333 (lab/testing only)
+podman run -d --name seaweedfs \
+  -p 8333:8333 \
+  docker.io/chrislusf/seaweedfs:4.56 server -s3
+
+# Create the bucket with the AWS CLI (any credentials work until you configure an S3 identity file)
+podman run --rm --network host \
+  -e AWS_ACCESS_KEY_ID=lab -e AWS_SECRET_ACCESS_KEY=lab-secret -e AWS_DEFAULT_REGION=us-east-1 \
+  docker.io/amazon/aws-cli:2.43.3 --endpoint-url http://127.0.0.1:8333 s3 mb s3://my-k3s-backups
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -207,15 +214,19 @@ docker run -d --name minio \
 sudo k3s etcd-snapshot list
 
 # Example output:
-# Name                              Size    Created
-# etcd-snapshot-20260301-060000     2.3 MB  2026-03-01T06:00:00Z
-# etcd-snapshot-20260301-120000     2.3 MB  2026-03-01T12:00:00Z
+# Name                                Location                                                         Size     Created
+# etcd-snapshot-server1-1772344800    file:///var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800   2.3 MB   2026-03-01T06:00:00Z
+# etcd-snapshot-server1-1772366400    file:///var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772366400   2.3 MB   2026-03-01T12:00:00Z
 
 # List snapshots stored on S3 (requires S3 flags or config.yaml)
-sudo k3s etcd-snapshot list --s3
+sudo k3s etcd-snapshot ls --etcd-s3
 
-# Show raw metadata JSON for a specific snapshot
-sudo cat /var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-20260301-060000.metadata | jq .
+# Delete a snapshot by name (positional argument), or keep only the newest 5
+sudo k3s etcd-snapshot delete etcd-snapshot-server1-1772344800
+sudo k3s etcd-snapshot prune --snapshot-retention 5
+
+# Show the metadata kept for a snapshot (hidden .metadata directory)
+sudo ls /var/lib/rancher/k3s/server/db/snapshots/.metadata/
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -282,13 +293,15 @@ sudo systemctl stop k3s
 # Local snapshot:
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-20260301-060000
+  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
 
 # S3 snapshot (k3s downloads it automatically):
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=etcd-snapshot-20260301-060000 \
+  --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
   --etcd-s3 \
+  --etcd-s3-endpoint=seaweedfs-s3.internal:8333 \
+  --etcd-s3-insecure \
   --etcd-s3-bucket=my-k3s-backups \
   --etcd-s3-access-key="$AWS_ACCESS_KEY_ID" \
   --etcd-s3-secret-key="$AWS_SECRET_ACCESS_KEY"
@@ -410,7 +423,7 @@ RPO defines the maximum acceptable data loss measured in time.
 | Daily | ~24 hours | Development/staging |
 
 **Recommendation:** For production clusters, take snapshots every 1–6 hours and ship them off-node
-(S3/MinIO) immediately.
+(S3, for example SeaweedFS) immediately.
 
 ### RTO (Recovery Time Objective)
 
@@ -449,6 +462,8 @@ groups:
   - name: k3s-backup
     rules:
       - alert: K3sSnapshotTooOld
+        # Illustrative: k3s does not export this metric itself. Feed it from a textfile
+        # collector or a small exporter that reports the newest snapshot's unix timestamp.
         expr: time() - k3s_etcd_snapshot_last_created_timestamp_seconds > 43200
         for: 5m
         labels:

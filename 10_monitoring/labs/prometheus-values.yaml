@@ -1,14 +1,29 @@
 # Helm values for kube-prometheus-stack
 # Tuned for a small k3s cluster (1–5 nodes, limited resources)
 #
-# Install with:
+# Install with (chart 94.5.0 = Prometheus Operator v0.95.2):
 #   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 #   helm repo update
+#
+#   # 1. Create the namespace and the Grafana admin Secret first (no plaintext
+#   #    password in this file):
+#   kubectl create namespace monitoring
+#   kubectl -n monitoring create secret generic grafana-admin \
+#     --from-literal=admin-user=admin \
+#     --from-literal=admin-password="$(openssl rand -base64 24)"
+#   # read it back later with:
+#   #   kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
+#
+#   # 2. Install
 #   helm install kube-prometheus-stack \
 #     prometheus-community/kube-prometheus-stack \
+#     --version 94.5.0 \
 #     --namespace monitoring \
-#     --create-namespace \
 #     --values prometheus-values.yaml
+#
+# UPGRADES: Helm never upgrades CRDs from a chart's crds/ directory. Before every
+# `helm upgrade` to a new chart version, apply the CRDs for that version manually
+# (see the chart README, "Upgrading Chart") with `kubectl apply --server-side`.
 
 # ==============================================================================
 # GLOBAL DEFAULT RULES
@@ -73,18 +88,15 @@ prometheus:
         cpu: 500m
         memory: 1Gi
 
-    # ---- Service Monitor selector ----
-    # Only pick up ServiceMonitors with this label
+    # ---- Selectors: discover ServiceMonitors/PodMonitors/Probes/Rules everywhere ----
+    # By default the chart only selects objects labelled `release: <helm release>`.
+    # Setting these to false (with no explicit selector) makes Prometheus pick up
+    # every ServiceMonitor, PodMonitor, Probe and PrometheusRule in the cluster, so
+    # you do not need to hardcode the release name in labels.
     serviceMonitorSelectorNilUsesHelmValues: false
-    serviceMonitorSelector:
-      matchLabels:
-        release: kube-prometheus-stack
-
-    # ---- Rule selector ----
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
     ruleSelectorNilUsesHelmValues: false
-    ruleSelector:
-      matchLabels:
-        release: kube-prometheus-stack
 
     # ---- Additional scrape configs (optional) ----
     # additionalScrapeConfigs: []
@@ -112,8 +124,17 @@ alertmanager:
         cpu: 100m
         memory: 128Mi
 
-  # ---- Alertmanager configuration ----
-  # See also labs/alertmanager-config.yaml for a full inline config example
+    # ---- Pick up AlertmanagerConfig CRs (see labs/alertmanager-config.yaml) ----
+    alertmanagerConfigSelector: {}          # select all AlertmanagerConfig objects
+    alertmanagerConfigNamespaceSelector: {} # in all namespaces
+    alertmanagerConfigMatcherStrategy:
+      type: None   # do NOT auto-add namespace="<cr-namespace>" to routes/inhibit rules
+
+  # ---- Base Alertmanager configuration (owned by the chart) ----
+  # Routing, Slack/email receivers and inhibit rules live in the AlertmanagerConfig
+  # CR in labs/alertmanager-config.yaml. Do NOT hand-create the Secret
+  # alertmanager-kube-prometheus-stack-alertmanager: the chart renders it from the
+  # block below and would overwrite your changes on the next upgrade.
   config:
     global:
       resolve_timeout: 5m
@@ -166,8 +187,12 @@ grafana:
   enabled: true
 
   # ---- Admin credentials ----
-  adminUser: admin
-  adminPassword: "admin123"        # Change in production! Use a Secret reference instead.
+  # Credentials come from an existing Secret (create it before installing; see the
+  # header of this file). Keys below are the Secret's data keys.
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
 
   # ---- Persistent storage for dashboards, datasources, and settings ----
   persistence:

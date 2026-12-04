@@ -16,7 +16,6 @@
 - [Storage Architecture](#storage-architecture)
 - [Request Lifecycle](#request-lifecycle)
 - [HA Architecture](#ha-architecture)
-- [Data Flow Diagrams](#data-flow-diagrams)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 

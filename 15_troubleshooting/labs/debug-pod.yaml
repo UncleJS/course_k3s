@@ -3,13 +3,13 @@
 # =============================================================================
 #
 # This pod provides a persistent debug environment with common tools
-# pre-installed. It runs 'sleep infinity' so it stays alive until deleted.
+# from the nicolaka/netshoot:v0.17 image. It runs 'sleep infinity' so it stays alive until deleted.
 #
 # Usage:
 #   # Deploy the debug pod:
 #   kubectl apply -f debug-pod.yaml
 #
-#   # Wait for it to be ready (tool installation takes ~30s):
+#   # Wait for it to be ready (the image pull may take a moment):
 #   kubectl wait pod/debug-pod --for=condition=Ready --timeout=120s
 #
 #   # Open an interactive shell:
@@ -68,42 +68,24 @@ spec:
   # ---- Container ----------------------------------------------------------
   containers:
     - name: debug
-      image: debian:bookworm-slim
-      # Alternative: ubuntu:22.04 for a larger but more familiar environment
+      # A ready-made tools image: no apt-get at start-up, so no internet egress
+      # is needed and the pod is Ready in seconds. (Installing packages with
+      # apt in a Never-restart pod would fail the whole pod on any network hiccup.)
+      # If you prefer a plain OS image, use debian:trixie-slim or ubuntu:26.04,
+      # but then the node needs egress to the package mirrors.
+      image: nicolaka/netshoot:v0.17
+      command: ["sleep", "infinity"]
 
-      # Install common debugging tools on startup
-      # This runs once; the pod stays alive until deleted
-      command:
-        - /bin/bash
-        - -c
-        - |
-          set -e
-          echo "[debug-pod] Installing tools..."
-          apt-get update -qq
-          apt-get install -y --no-install-recommends \
-            curl \
-            wget \
-            netcat-openbsd \
-            dnsutils \
-            net-tools \
-            iputils-ping \
-            iproute2 \
-            traceroute \
-            tcpdump \
-            nmap \
-            jq \
-            vim \
-            less \
-            strace \
-            procps \
-            lsof \
-            htop \
-            ca-certificates \
-            openssl \
-          > /dev/null 2>&1
-          echo "[debug-pod] Tools installed. Pod is ready."
-          echo "[debug-pod] Run: kubectl exec -it debug-pod -- /bin/bash"
-          sleep infinity
+      # Unprivileged by default (passes PSA "restricted"). tcpdump/iptables need
+      # extra capabilities - use netshoot-pod.yaml for that.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
 
       # ---- Resources (lightweight — adjust as needed) -------------------
       resources:

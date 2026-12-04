@@ -14,6 +14,8 @@
   - [As Environment Variables](#as-environment-variables)
   - [As Volume Mounts](#as-volume-mounts)
 - [Encrypting Secrets at Rest in k3s](#encrypting-secrets-at-rest-in-k3s)
+  - [Enable encryption in k3s (built-in, recommended)](#enable-encryption-in-k3s-built-in-recommended)
+  - [Hand-rolled alternative: `encryption-provider-config`](#hand-rolled-alternative-encryption-provider-config)
 - [Sealed Secrets — Bitnami](#sealed-secrets--bitnami)
 - [External Secrets Operator](#external-secrets-operator)
 - [Best Practices](#best-practices)
@@ -254,7 +256,7 @@ flowchart LR
 
 ## Encrypting Secrets at Rest in k3s
 
-k3s uses SQLite (single-node) or an external etcd as its backing store. Secrets can be encrypted at rest using the Kubernetes `EncryptionConfiguration` feature.
+k3s uses SQLite (single-node) or an external etcd as its backing store. Secrets can be encrypted at rest using the Kubernetes `EncryptionConfiguration` feature, which k3s wraps in a single `secrets-encryption: true` setting.
 
 ```mermaid
 sequenceDiagram
@@ -277,7 +279,46 @@ sequenceDiagram
     API-->>K: "Secret value"
 ```
 
-### Enable encryption in k3s
+### Enable encryption in k3s (built-in, recommended)
+
+k3s has first-class support for secrets encryption at rest. It generates the AES-CBC key and the `EncryptionConfiguration` for you, stores them under `/var/lib/rancher/k3s/server/cred/`, and gives you a CLI for status and key rotation. This is the preferred approach: no hand-written config file and no extra API server flags.
+
+```bash
+# Enable on a new or existing server (add to /etc/rancher/k3s/config.yaml)
+echo 'secrets-encryption: true' | sudo tee -a /etc/rancher/k3s/config.yaml
+
+# Restart k3s; on a running cluster k3s re-encrypts existing Secrets at startup
+sudo systemctl restart k3s
+
+# Check the state
+sudo k3s secrets-encrypt status
+```
+
+Expected output (abbreviated):
+
+```text
+Encryption Status: Enabled
+Current Rotation Stage: start
+Server Encryption Hashes: All hashes match
+
+Active  Key Type  Name
+------  --------  ----
+ *      AES-CBC   aescbc-key-2026-12-04T10:21:07Z
+```
+
+```bash
+# Rotate the encryption key (k3s handles the staged rotation and re-encryption)
+sudo k3s secrets-encrypt rotate-keys
+
+# Wait until the stage returns to "reencrypt_finished"
+sudo k3s secrets-encrypt status
+```
+
+On a multi-server (HA) cluster, rotation must be coordinated across all servers; follow the staged `prepare`, `rotate` and `reencrypt` subcommands described in the k3s docs, or use `rotate-keys` and restart the servers in turn. `k3s secrets-encrypt disable` turns encryption off again.
+
+### Hand-rolled alternative: `encryption-provider-config`
+
+The raw Kubernetes flag still exists, and is useful if you need a different provider (for example `kms` or `secretbox`). For plain AES-CBC, prefer the built-in option above; do not combine the two.
 
 ```bash
 # Create the encryption configuration file
@@ -298,27 +339,20 @@ EOF
 
 # Restrict file permissions
 sudo chmod 600 /etc/k3s/encryption-config.yaml
-```
 
-```bash
-# Configure k3s to use the encryption config
-# Add to /etc/rancher/k3s/config.yaml:
+# Add to /etc/rancher/k3s/config.yaml, then restart k3s
 sudo tee -a /etc/rancher/k3s/config.yaml <<EOF
 kube-apiserver-arg:
   - "encryption-provider-config=/etc/k3s/encryption-config.yaml"
 EOF
-
-# Restart k3s
 sudo systemctl restart k3s
-```
 
-```bash
-# After restarting, re-encrypt all existing secrets
+# Re-encrypt all existing secrets
 kubectl get secrets --all-namespaces -o json | \
   kubectl replace -f -
 ```
 
-> **Key rotation:** To rotate the encryption key, add the new key at the **top** of the keys list, restart k3s, then re-encrypt all secrets. Only after re-encryption is complete should the old key be removed.
+> **Key rotation (hand-rolled config only):** To rotate the encryption key, add the new key at the **top** of the keys list, restart k3s, then re-encrypt all secrets. Only after re-encryption is complete should the old key be removed.
 
 ```yaml
 # During key rotation — new key is active (first), old key can still decrypt
@@ -337,6 +371,8 @@ providers:
 ---
 
 ## Sealed Secrets — Bitnami
+
+> **Bitnami note:** Sealed Secrets lives in the `bitnami-labs` GitHub organisation (VMware/Broadcom) and is still maintained and published from `bitnami-labs.github.io/sealed-secrets`. This is separate from the Bitnami application catalog, which moved its free versioned images to `docker.io/bitnamilegacy` (no updates) and its charts behind "Bitnami Secure Images" in 2025. Do not use `charts.bitnami.com` for new work.
 
 Sealed Secrets solve the GitOps problem: how do you store Secret manifests in Git safely? A `SealedSecret` is encrypted with a cluster-public key and can only be decrypted by the Sealed Secrets controller running in your cluster.
 
@@ -370,6 +406,7 @@ helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
 helm repo update
 helm install sealed-secrets sealed-secrets/sealed-secrets \
   --namespace kube-system \
+  --version 2.22.0 \
   --set fullnameOverride=sealed-secrets-controller
 
 # Verify
@@ -380,10 +417,10 @@ kubectl get pods -n kube-system -l app.kubernetes.io/name=sealed-secrets
 
 ```bash
 # Linux (amd64)
-KUBESEAL_VERSION=$(curl -s https://api.github.com/repos/bitnami-labs/sealed-secrets/releases/latest \
-  | jq -r .tag_name)
+# Pinned; newer releases: https://github.com/bitnami-labs/sealed-secrets/releases
+KUBESEAL_VERSION=0.41.2
 curl -Lo kubeseal.tar.gz \
-  "https://github.com/bitnami-labs/sealed-secrets/releases/download/${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION#v}-linux-amd64.tar.gz"
+  "https://github.com/bitnami-labs/sealed-secrets/releases/download/v${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION}-linux-amd64.tar.gz"
 tar xzf kubeseal.tar.gz
 sudo install -m 755 kubeseal /usr/local/bin/kubeseal
 ```
@@ -446,13 +483,14 @@ flowchart LR
 # Install ESO
 helm repo add external-secrets https://charts.external-secrets.io
 helm install external-secrets external-secrets/external-secrets \
+  --version 2.15.0 \
   --namespace external-secrets \
   --create-namespace
 ```
 
 ```yaml
 # SecretStore — how to authenticate to Vault
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: vault-backend
@@ -469,7 +507,7 @@ spec:
           role: "my-app-role"
 ---
 # ExternalSecret — what to sync
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: db-credentials
@@ -560,7 +598,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: app
-      image: busybox:1.36
+      image: busybox:1.38
       command: ["sh", "-c", "cat /etc/secrets/db-password && sleep 3600"]
       securityContext:
         allowPrivilegeEscalation: false

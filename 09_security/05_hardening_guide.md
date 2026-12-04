@@ -66,7 +66,7 @@ k3s ships with a companion [CIS Hardening Guide](https://docs.k3s.io/security/ha
 
 ```bash
 # Run kube-bench as a Job in the cluster
-kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/main/job.yaml
+kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 
 # View results
 kubectl logs job/kube-bench
@@ -74,12 +74,12 @@ kubectl logs job/kube-bench
 # Run locally against a k3s node
 # Download kube-bench binary
 curl -Lo kube-bench.tar.gz \
-  https://github.com/aquasecurity/kube-bench/releases/latest/download/kube-bench_linux_amd64.tar.gz
+  https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
 tar xzf kube-bench.tar.gz
 
 # Run with k3s profile
 sudo ./kube-bench --config-dir cfg --config cfg/config.yaml \
-  --benchmark k3s-cis-1.24    # native k3s benchmark (kube-bench v0.7+)
+  --benchmark k3s-cis-1.11    # native k3s benchmark; run `ls cfg/` for the k3s-cis-* versions your release ships
 ```
 
 ### CIS check categories
@@ -124,10 +124,14 @@ kube-apiserver-arg:
   # Disable anonymous authentication (any unauthenticated request is rejected)
   - "anonymous-auth=false"
 
-  # Restrict which admission plugins are active.
-  # (Note: EventRateLimit is intentionally omitted — it fails to start the apiserver
-  #  unless you also supply an --admission-control-config-file with its Configuration.)
-  - "enable-admission-plugins=NodeRestriction,PodSecurity,ServiceAccount"
+  # Admission control. NodeRestriction, PodSecurity and ServiceAccount are already
+  # enabled by default, so `enable-admission-plugins` does NOT restrict anything
+  # (it only ADDS plugins to the defaults; use disable-admission-plugins to remove).
+  # To set cluster-wide Pod Security Admission defaults and exemptions, supply an
+  # admission configuration file, as in the k3s CIS hardening guide.
+  # (EventRateLimit is intentionally not enabled: it needs its own Configuration
+  #  inside this same file, or the apiserver fails to start.)
+  - "admission-control-config-file=/var/lib/rancher/k3s/server/psa.yaml"
 
   # Disable profiling endpoint (reduces attack surface)
   - "profiling=false"
@@ -149,8 +153,10 @@ kube-apiserver-arg:
   - "tls-min-version=VersionTLS12"
   - "tls-cipher-suites=TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
 
-  # Encryption at rest for secrets
-  - "encryption-provider-config=/etc/k3s/encryption-config.yaml"
+  # Encryption at rest for secrets: do NOT set encryption-provider-config by hand.
+  # Use the built-in k3s option instead (see 04_secrets_management.md):
+  #   secrets-encryption: true        <- top-level key in config.yaml
+  # and manage keys with `k3s secrets-encrypt status|rotate-keys`.
 
   # Service account token security
   - "service-account-lookup=true"        # verify SA tokens against the datastore on every request
@@ -160,6 +166,8 @@ kube-apiserver-arg:
   - "request-timeout=300s"
 ```
 
+The PSA admission file referenced above (`/var/lib/rancher/k3s/server/psa.yaml`) uses the same `AdmissionConfiguration` format shown in `03_pod_security_standards.md` (defaults `enforce: baseline`, `warn`/`audit: restricted`, plus exemptions for `kube-system` and friends).
+
 ### Controller Manager Flags
 
 ```yaml
@@ -167,8 +175,8 @@ kube-controller-manager-arg:
   # Disable profiling
   - "profiling=false"
 
-  # Use secure port only
-  - "bind-address=127.0.0.1"      # listen on loopback only
+  # Listen on loopback only (k3s already defaults to 127.0.0.1; shown for explicitness)
+  - "bind-address=127.0.0.1"
 
   # Terminate and rotate service account tokens
   - "use-service-account-credentials=true"
@@ -184,7 +192,7 @@ kube-scheduler-arg:
   # Disable profiling
   - "profiling=false"
 
-  # Bind to loopback only
+  # Bind to loopback only (k3s already defaults to 127.0.0.1; shown for explicitness)
   - "bind-address=127.0.0.1"
 ```
 
@@ -557,13 +565,13 @@ sequenceDiagram
 ```bash
 # Install Trivy
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sh -s -- -b /usr/local/bin
+  sh -s -- -b /usr/local/bin v0.77.0
 
 # Scan a single image
-trivy image nginx:latest
+trivy image nginx:1.30-alpine
 
 # Scan with severity filter — fail CI if HIGH or CRITICAL found
-trivy image --exit-code 1 --severity HIGH,CRITICAL nginx:latest
+trivy image --exit-code 1 --severity HIGH,CRITICAL nginx:1.30-alpine
 
 # Scan for misconfigurations in Kubernetes manifests
 trivy config ./k8s-manifests/
@@ -592,9 +600,9 @@ jobs:
   trivy-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Scan image
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: myapp:${{ github.sha }}
           format: sarif
@@ -602,7 +610,7 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: '1'
       - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
 ```
@@ -611,9 +619,9 @@ jobs:
 
 ```dockerfile
 # Use minimal base images
-FROM gcr.io/distroless/static-debian12   # no shell, no package manager
+FROM gcr.io/distroless/static-debian13   # no shell, no package manager
 # or
-FROM alpine:3.19                          # minimal shell for debugging
+FROM alpine:3.25                          # minimal shell for debugging
 
 # Run as non-root
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
@@ -656,15 +664,18 @@ flowchart TD
 
 ### Installing Falco
 
+The commands below install Falco 0.45.2 (Helm chart `falcosecurity/falco` 9.2.2) with the modern eBPF driver, which needs no kernel headers.
+
 ```bash
 # Install via Helm
 helm repo add falcosecurity https://falcosecurity.github.io/charts
 helm repo update
 
 helm install falco falcosecurity/falco \
+  --version 9.2.2 \
   --namespace falco \
   --create-namespace \
-  --set driver.kind=ebpf \
+  --set driver.kind=modern_ebpf \
   --set falcosidekick.enabled=true \
   --set falcosidekick.config.slack.webhookurl="https://hooks.slack.com/..."
 ```
@@ -791,12 +802,12 @@ Use this checklist as a baseline before promoting a cluster to production:
 ```bash
 # Install kube-bench and run a scan
 curl -Lo kube-bench.tar.gz \
-  https://github.com/aquasecurity/kube-bench/releases/latest/download/kube-bench_linux_amd64.tar.gz
+  https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
 tar xzf kube-bench.tar.gz
 sudo install -m 755 kube-bench /usr/local/bin/
 
-# Run against k3s using the native k3s benchmark (kube-bench v0.7+)
-sudo kube-bench --benchmark k3s-cis-1.24
+# Run against k3s using the native k3s benchmark (kube-bench v0.17.0)
+sudo kube-bench --benchmark k3s-cis-1.11
 
 # Apply the hardening configuration to k3s
 # (Review each flag carefully before applying to production)
@@ -829,22 +840,23 @@ sudo systemctl restart k3s
 
 # Install Trivy and scan a common image
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sh -s -- -b /usr/local/bin
-trivy image --severity HIGH,CRITICAL nginx:latest
+  sh -s -- -b /usr/local/bin v0.77.0
+trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 
 # Install Falco (requires Helm)
 helm repo add falcosecurity https://falcosecurity.github.io/charts
 helm repo update
 helm install falco falcosecurity/falco \
+  --version 9.2.2 \
   --namespace falco \
   --create-namespace \
-  --set driver.kind=ebpf
+  --set driver.kind=modern_ebpf
 
 # Watch Falco logs for detections
 kubectl logs -n falco daemonset/falco -f
 
 # Trigger a Falco alert (terminal shell in container)
-kubectl run test-shell --image=alpine --restart=Never -- sleep 3600
+kubectl run test-shell --image=alpine:3.25 --restart=Never -- sleep 3600
 kubectl exec -it test-shell -- sh   # this triggers "Terminal shell in container"
 # Check falco logs — should show an alert
 

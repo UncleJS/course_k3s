@@ -195,7 +195,7 @@ kubectl exec -it pod-a -- wget -qO- http://my-service.default.svc.cluster.local
 
 # Run a temporary debug pod for network testing
 kubectl run -it --rm nettest \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --restart=Never -- bash
 
 # Inside netshoot:
@@ -247,7 +247,7 @@ curl -sfL https://get.k3s.io | sh -s - \
   --cluster-cidr=192.168.0.0/16   # Calico default
 
 # 2. Install Calico operator
-kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/tigera-operator.yaml
+kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml
 
 # 3. Configure Calico
 kubectl apply -f - <<'EOF'
@@ -283,14 +283,14 @@ curl -sfL https://get.k3s.io | sh -s - \
   --disable=servicelb
 
 # 2. Install Cilium CLI
-CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+CILIUM_CLI_VERSION=v0.20.3   # find newer releases at https://github.com/cilium/cilium-cli/releases
 curl -Lo /tmp/cilium-linux-amd64.tar.gz \
   "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-amd64.tar.gz"
 tar -C /usr/local/bin -xzf /tmp/cilium-linux-amd64.tar.gz
 
 # 3. Install Cilium (point the CLI at the k3s kubeconfig first)
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-cilium install --set k8sServiceHost=<NODE_IP> --set k8sServicePort=6443
+cilium install --version v1.20.5 --set k8sServiceHost=<NODE_IP> --set k8sServicePort=6443
 
 # 4. Verify
 cilium status

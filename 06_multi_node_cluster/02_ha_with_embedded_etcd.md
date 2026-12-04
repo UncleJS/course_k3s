@@ -212,8 +212,8 @@ export VIP=192.168.1.100
 export INTERFACE=eth0
 
 curl -sfL https://kube-vip.io/manifests/rbac.yaml | kubectl apply -f -
-ctr image pull ghcr.io/kube-vip/kube-vip:latest
-ctr run --rm --net-host ghcr.io/kube-vip/kube-vip:latest vip \
+ctr image pull ghcr.io/kube-vip/kube-vip:v1.3.2
+ctr run --rm --net-host ghcr.io/kube-vip/kube-vip:v1.3.2 vip \
   /kube-vip manifest pod \
   --interface $INTERFACE \
   --address $VIP \
@@ -338,7 +338,7 @@ To **replace** it, provision a new VM with the same hostname and re-join using t
 
 ## Lab
 
-This module's lab script (`labs/join-agent.sh`) includes an HA bootstrap section. For HA setup steps see the comments at the top of the script.
+There is no separate HA script: follow the server steps in this lesson (`cluster-init: true` on the first server, `server: https://<first-server>:6443` plus the shared token on the others). Use `labs/join-agent.sh` afterwards to add worker (agent) nodes.
 
 Key validation commands after setup:
 ```bash

@@ -39,18 +39,22 @@ Writing your own Helm chart lets you package your application with all its Kuber
 mychart/
 ├── Chart.yaml          # Chart metadata (name, version, description)
 ├── values.yaml         # Default configuration values
-├── charts/             # Chart dependencies (sub-charts)
-├── templates/          # Kubernetes manifest templates
-│   ├── _helpers.tpl    # Named templates and helpers
-│   ├── deployment.yaml
-│   ├── service.yaml
-│   ├── ingress.yaml
-│   ├── configmap.yaml
-│   ├── hpa.yaml
-│   ├── serviceaccount.yaml
-│   └── NOTES.txt       # Post-install instructions
-└── .helmignore         # Files to exclude when packaging
+├── .helmignore         # Files to exclude when packaging
+├── charts/             # Chart dependencies (sub-charts; created by helm dependency build)
+└── templates/          # Kubernetes manifest templates
+    ├── _helpers.tpl    # Named templates and helpers
+    ├── configmap.yaml
+    ├── deployment.yaml
+    ├── hpa.yaml        # Rendered only when autoscaling.enabled=true
+    ├── ingress.yaml    # Rendered only when ingress.enabled=true
+    ├── service.yaml
+    ├── serviceaccount.yaml
+    ├── NOTES.txt       # Post-install instructions
+    └── tests/
+        └── test-connection.yaml   # helm test hook
 ```
+
+The complete chart lives in [`labs/mychart`](labs/mychart). The `charts/` directory is not committed; Helm creates it when you add dependencies.
 
 Create a new chart skeleton:
 ```bash
@@ -65,7 +69,7 @@ helm create mychart
 
 ```yaml
 # mychart/Chart.yaml
-apiVersion: v2                # Helm 3 chart API version
+apiVersion: v2                # Chart API version (used by Helm 3 and Helm 4)
 name: mychart
 description: A sample k3s course Helm chart
 type: application             # or "library" for shared templates
@@ -74,7 +78,7 @@ type: application             # or "library" for shared templates
 version: 0.1.0
 
 # App version — the version of the application being packaged
-appVersion: "1.0.0"
+appVersion: "1.30.6"          # also the default image tag when image.tag is empty
 
 # Optional metadata
 home: https://github.com/myorg/mychart
@@ -103,13 +107,41 @@ annotations:
 replicaCount: 1
 
 image:
-  repository: nginx
-  tag: ""              # defaults to Chart.appVersion if empty
+  # Unprivileged nginx: runs as a non-root user and listens on 8080.
+  repository: nginxinc/nginx-unprivileged
+  # If tag is empty, the template falls back to Chart.appVersion (1.30.6).
+  tag: "1.30.6-alpine"
   pullPolicy: IfNotPresent
+
+# Override the chart name / the full resource name
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  # Create a ServiceAccount for the pods
+  create: true
+  # If empty and create=true, the fullname is used; if create=false, "default"
+  name: ""
+  annotations: {}
+
+# Pod-level and container-level security settings (nginx-unprivileged runs as uid 101)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 101
+  runAsGroup: 101
+  fsGroup: 101
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
 
 service:
   type: ClusterIP
-  port: 80
+  port: 80          # port exposed by the Service; forwards to the container port below
 
 ingress:
   enabled: false
@@ -133,8 +165,15 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
 
 config:
+  # Rendered into a ConfigMap and injected as the LOG_LEVEL environment variable
   logLevel: info
+  # Container port (nginx-unprivileged listens on 8080)
   appPort: 8080
+
+# Optional extra environment variables
+# extraEnv:
+#   MY_VAR: "my-value"
+#   ANOTHER_VAR: "another-value"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -162,17 +201,47 @@ spec:
       {{- include "mychart.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        # Roll the pods when the ConfigMap content changes
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
       labels:
         {{- include "mychart.selectorLabels" . | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "mychart.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
       - name: {{ .Chart.Name }}
+        securityContext:
+          {{- toYaml .Values.securityContext | nindent 10 }}
         image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         ports:
         - name: http
           containerPort: {{ .Values.config.appPort }}
           protocol: TCP
+        envFrom:
+        - configMapRef:
+            name: {{ include "mychart.fullname" . }}
+        {{- if .Values.extraEnv }}
+        env:
+        {{- range $key, $value := .Values.extraEnv }}
+        - name: {{ $key }}
+          value: {{ $value | quote }}
+        {{- end }}
+        {{- end }}
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
         resources:
           {{- toYaml .Values.resources | nindent 10 }}
 ```
@@ -229,8 +298,8 @@ The merge layer applies values in strict precedence order: chart defaults (`valu
 ```yaml
 # Examples
 {{ .Release.Name }}-{{ .Chart.Name }}          # my-nginx-mychart
-{{ .Values.image.repository }}:{{ .Values.image.tag }}  # nginx:1.25
-{{ .Chart.AppVersion }}                          # 1.0.0
+{{ .Values.image.repository }}:{{ .Values.image.tag }}  # nginxinc/nginx-unprivileged:1.30.6-alpine
+{{ .Chart.AppVersion }}                          # 1.30.6
 {{ .Release.Namespace }}                         # default
 ```
 
@@ -284,37 +353,62 @@ The merge layer applies values in strict precedence order: chart defaults (`valu
 Expand the name of the chart.
 */}}
 {{- define "mychart.name" -}}
-{{- .Chart.Name | trunc 63 | trimSuffix "-" }}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/*
-Full name: release + chart, truncated to 63 chars.
+Create a default fully qualified app name.
+Truncate at 63 chars because some Kubernetes name fields are limited to this.
 */}}
 {{- define "mychart.fullname" -}}
 {{- if .Values.fullnameOverride }}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
 {{- else }}
-{{- $name := .Chart.Name }}
+{{- $name := default .Chart.Name .Values.nameOverride }}
+{{- if contains $name .Release.Name }}
+{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}
 {{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 {{- end }}
-
-{{/*
-Common labels for all resources.
-*/}}
-{{- define "mychart.labels" -}}
-helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
-{{ include "mychart.selectorLabels" . }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
 
 {{/*
-Selector labels.
+Create chart label value: name-version.
+*/}}
+{{- define "mychart.chart" -}}
+{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Common labels applied to all resources.
+*/}}
+{{- define "mychart.labels" -}}
+helm.sh/chart: {{ include "mychart.chart" . }}
+{{ include "mychart.selectorLabels" . }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+Selector labels — used in matchLabels and pod template labels.
 */}}
 {{- define "mychart.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "mychart.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
+Name of the ServiceAccount to use.
+*/}}
+{{- define "mychart.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "mychart.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
 {{- end }}
 ```
 
@@ -379,16 +473,22 @@ Printed to stdout after `helm install`:
   http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}/
 {{- else if contains "NodePort" .Values.service.type }}
   export NODE_PORT=$(kubectl get svc {{ include "mychart.fullname" . }} \
+    --namespace {{ .Release.Namespace }} \
     -o jsonpath="{.spec.ports[0].nodePort}")
   export NODE_IP=$(kubectl get nodes \
     -o jsonpath="{.items[0].status.addresses[0].address}")
-  echo http://$NODE_IP:$NODE_PORT
+  echo "Visit: http://$NODE_IP:$NODE_PORT"
 {{- else if contains "ClusterIP" .Values.service.type }}
-  export POD_NAME=$(kubectl get pods -l "app.kubernetes.io/instance={{ .Release.Name }}" \
+  export POD_NAME=$(kubectl get pods \
+    --namespace {{ .Release.Namespace }} \
+    -l "app.kubernetes.io/name={{ include "mychart.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" \
     -o jsonpath="{.items[0].metadata.name}")
-  kubectl port-forward $POD_NAME 8080:{{ .Values.config.appPort }}
-  echo "Visit http://127.0.0.1:8080"
+  kubectl port-forward --namespace {{ .Release.Namespace }} $POD_NAME 8080:{{ .Values.config.appPort }}
+  echo "Visit: http://127.0.0.1:8080"
 {{- end }}
+
+2. Check the deployment status:
+  kubectl get all --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/instance={{ .Release.Name }}"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -400,15 +500,13 @@ Printed to stdout after `helm install`:
 ```yaml
 # Chart.yaml — declare dependencies
 dependencies:
-- name: postgresql
-  version: "12.x.x"
-  repository: https://charts.bitnami.com/bitnami
-  condition: postgresql.enabled   # only install if values.postgresql.enabled=true
-- name: redis
-  version: "17.x.x"
-  repository: https://charts.bitnami.com/bitnami
-  condition: redis.enabled
+- name: podinfo
+  version: "6.17.0"
+  repository: oci://ghcr.io/stefanprodan/charts
+  condition: podinfo.enabled      # only install if values.podinfo.enabled=true
 ```
+
+> **Note:** OCI repositories (`oci://`) are used above; classic repositories use an `https://` URL. Bitnami's public chart catalog changed in 2025 (free versioned images moved to `docker.io/bitnamilegacy` without updates, and the maintained charts and images sit behind Bitnami Secure Images), so this course does not use `charts.bitnami.com` for new work. For PostgreSQL on Kubernetes consider the CloudNativePG operator or an official image.
 
 ```bash
 # Download dependencies into charts/
@@ -430,11 +528,11 @@ Chart versioning follows semver and separates two concerns: the chart's own vers
 flowchart TD
     CY["Chart.yaml<br/>version: 0.2.0 (chart semver)<br/>appVersion: 2.1.4 (app semver)"]
 
-    DEP["dependencies:<br/>- postgresql 12.x.x<br/>- redis 17.x.x"]
+    DEP["dependencies:<br/>- podinfo 6.17.0"]
 
     CY --> DEP
     DEP -->|"helm dependency update"| LOCK["Chart.lock<br/>(pinned exact versions<br/>+ checksums)"]
-    LOCK -->|"helm dependency build"| CHARTSDIR["charts/<br/>postgresql-12.5.0.tgz<br/>redis-17.3.1.tgz"]
+    LOCK -->|"helm dependency build"| CHARTSDIR["charts/<br/>podinfo-6.17.0.tgz"]
 
     CHARTSDIR --> RENDER["helm template / install<br/>renders parent + sub-charts"]
 
@@ -521,6 +619,12 @@ helm install demo labs/mychart \
 
 # Verify
 kubectl get all -n helm-lab
+helm test demo -n helm-lab      # runs templates/tests/test-connection.yaml (busybox wget)
+
+# Try autoscaling (HPA needs the metrics-server that k3s bundles)
+helm upgrade demo labs/mychart -n helm-lab \
+  --values labs/values-override.yaml --set autoscaling.enabled=true
+kubectl get hpa -n helm-lab
 
 # Try upgrading with ingress enabled
 helm upgrade demo labs/mychart \

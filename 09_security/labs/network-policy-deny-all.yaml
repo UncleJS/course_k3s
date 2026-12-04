@@ -7,7 +7,8 @@
 #   - A simple nginx Deployment + Service (the target)
 #   - A client Deployment (busybox with curl — the tester)
 #   - deny-all NetworkPolicy that blocks all traffic in the namespace
-#   - allow-internal policy that lets the client reach nginx on port 80
+#   - allow-internal policy (ingress) that lets nginx accept traffic from the client on port 8080
+#   - allow-client-egress policy (egress) that lets the client open connections to nginx
 #   - allow-dns policy that lets all pods resolve DNS
 #
 # NOTE: Stock k3s enforces these policies out of the box (built-in NetworkPolicy
@@ -70,15 +71,25 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: nginx
-          image: nginx:1.25-alpine
+          # Unprivileged build: runs as UID 101 and listens on 8080, so it needs
+          # no NET_BIND_SERVICE capability and works with drop: ALL.
+          image: nginxinc/nginx-unprivileged:1.30-alpine
           ports:
-            - containerPort: 80
+            - containerPort: 8080
               protocol: TCP
           securityContext:
+            runAsNonRoot: true
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["NET_BIND_SERVICE"]    # needed for port 80
+          volumeMounts:
+            # nginx writes its pid file and temp dirs under /tmp
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 
 ---
 # -----------------------------------------------------------------------------
@@ -97,7 +108,7 @@ spec:
   ports:
     - protocol: TCP
       port: 80
-      targetPort: 80
+      targetPort: 8080
 
 ---
 # -----------------------------------------------------------------------------
@@ -124,7 +135,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: client
-          image: busybox:1.36
+          image: busybox:1.38
           command: ["sleep", "3600"]    # keep running for exec-based tests
           securityContext:
             allowPrivilegeEscalation: false
@@ -170,13 +181,16 @@ spec:
 # -----------------------------------------------------------------------------
 # 6. NetworkPolicy — allow-internal
 #    Allows pods labelled 'app: client' to reach pods labelled 'app: nginx'
-#    on TCP port 80.
+#    on TCP port 8080 (the container port behind nginx-svc:80).
 #
 #    This models the typical "frontend can reach backend" pattern.
 #    Nothing else can reach nginx — not the internet, not other pods.
 #
+#    NetworkPolicy matches the pod's containerPort (after Service DNAT), so
+#    the port listed here is 8080, not the Service port 80.
+#
 #    Note: This policy applies TO nginx (podSelector: app: nginx) and
-#    specifies that ingress FROM client (app: client) on port 80 is allowed.
+#    specifies that ingress FROM client (app: client) on port 8080 is allowed.
 # -----------------------------------------------------------------------------
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -198,7 +212,35 @@ spec:
               app: client
       ports:
         - protocol: TCP
-          port: 80
+          port: 8080
+
+---
+# -----------------------------------------------------------------------------
+# 6b. NetworkPolicy — allow-client-egress
+#    deny-all also blocks EGRESS, so allowing ingress on nginx is not enough:
+#    the client must be allowed to open the connection as well. Both sides of a
+#    new connection need a matching rule (egress on the source, ingress on the
+#    destination). Replies are allowed automatically (connection tracking).
+# -----------------------------------------------------------------------------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-client-egress
+  namespace: netpol-demo
+spec:
+  podSelector:
+    matchLabels:
+      app: client
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: nginx
+      ports:
+        - protocol: TCP
+          port: 8080
 
 ---
 # -----------------------------------------------------------------------------

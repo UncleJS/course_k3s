@@ -1,12 +1,33 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
+#
+# rancher-values.yaml — example Helm values for the rancher-stable/rancher
+# chart, version 2.16.0 (supports Kubernetes 1.35 - 1.37).
+#
+#   helm upgrade --install rancher rancher-stable/rancher \
+#     --namespace cattle-system --create-namespace \
+#     --version 2.16.0 -f rancher-values.yaml
+#
+# Requires cert-manager v1.21.3 for the "rancher" and "letsEncrypt" TLS sources.
+
 hostname: rancher.192.168.1.10.sslip.io
 
-# Only used for first login; change it after you log in.
-bootstrapPassword: "change-me"
+# First-login password for the 'admin' user.
+# Do NOT commit a real password here. Leave it out of this file and either:
+#   - pass it from a private values file:  -f bootstrap-values.yaml   (chmod 600)
+#   - or let install-rancher.sh read RANCHER_BOOTSTRAP_PASSWORD / generate one.
+# If no password is given, Rancher generates one and stores it in the Secret
+# cattle-system/bootstrap-secret:
+#   kubectl -n cattle-system get secret bootstrap-secret \
+#     -o go-template='{{.data.bootstrapPassword|base64decode}}{{"\n"}}'
+# Rancher asks for a new admin password at first login either way.
+# bootstrapPassword: ""
 
 # Rancher server replicas. Default in many examples is 3; 1 is fine for a small lab cluster.
 replicas: 1
 
 # TLS source for the Rancher ingress. Options: rancher, letsEncrypt, secret
+# (note the camelCase "letsEncrypt" — the chart rejects "letsencrypt").
 ingress:
   tls:
     source: rancher

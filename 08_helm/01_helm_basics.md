@@ -35,7 +35,7 @@ Helm is the package manager for Kubernetes. Instead of managing dozens of indivi
 
 ```mermaid
 graph LR
-    CR[Chart Repository hub.helm.sh artifacthub.io] -->|helm pull| LC[Local Chart]
+    CR[Chart Repository artifacthub.io] -->|helm pull| LC[Local Chart]
     LC -->|helm install| R[Release in Kubernetes]
     R -->|helm upgrade| R
     R -->|helm rollback| R
@@ -108,11 +108,10 @@ Files whose names begin with `_` (like `_helpers.tpl`) are never rendered direct
 
 ```bash
 # Method 1: Official install script (recommended)
-curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
 
-# Method 2: Manual binary install
-HELM_VERSION=$(curl -s https://api.github.com/repos/helm/helm/releases/latest \
-  | grep '"tag_name"' | cut -d'"' -f4)
+# Method 2: Manual binary install (pinned version; newer releases: https://github.com/helm/helm/releases)
+HELM_VERSION=v4.3.2
 curl -Lo helm.tar.gz \
   "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
 tar -xzf helm.tar.gz
@@ -120,8 +119,10 @@ sudo mv linux-amd64/helm /usr/local/bin/helm
 
 # Verify
 helm version
-# version.BuildInfo{Version:"v3.x.x", ...}
+# version.BuildInfo{Version:"v4.3.2", ...}
 ```
+
+> **Helm 3 vs Helm 4:** Helm 4 is the current major version. Charts with `apiVersion: v2` (everything in this course) keep working, and day-to-day commands such as `install`, `upgrade` and `rollback` look the same. The main differences are under the hood: Helm 4 applies manifests with Kubernetes server-side apply by default for new releases, and its plugin system was reworked, so check that any third-party plugins you rely on support Helm 4. Helm 3 (v3.22.x) is still patched if you need it; use the `get-helm-3` script for that. See the [Helm 4 overview](https://helm.sh/docs/overview/) for the full list of changes.
 
 Helm uses your current kubeconfig context:
 ```bash
@@ -139,8 +140,7 @@ helm list --all-namespaces
 ```bash
 # Add popular repositories
 # (the old `stable` repo at charts.helm.sh/stable is archived/deprecated — don't use it)
-helm repo add bitnami      https://charts.bitnami.com/bitnami
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+helm repo add podinfo      https://stefanprodan.github.io/podinfo
 helm repo add jetstack     https://charts.jetstack.io
 helm repo add prometheus   https://prometheus-community.github.io/helm-charts
 
@@ -151,10 +151,12 @@ helm repo update
 helm repo list
 
 # Remove a repository
-helm repo remove stable
+helm repo remove podinfo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+> **Bitnami catalog change (2025):** Bitnami used to be the go-to source for example charts (`charts.bitnami.com/bitnami`). Since 2025 the free versioned images moved to `docker.io/bitnamilegacy` and no longer receive updates, and maintained charts and images sit behind Bitnami Secure Images. This course therefore uses [podinfo](https://github.com/stefanprodan/podinfo), a small web app with a well-maintained chart, for all examples.
 
 ---
 
@@ -166,13 +168,13 @@ helm search hub nginx
 helm search hub wordpress --max-col-width=50
 
 # Search a specific repo you've added
-helm search repo bitnami/nginx
-helm search repo bitnami --versions   # show all versions
+helm search repo podinfo/podinfo
+helm search repo podinfo --versions   # show all versions
 
 # Get chart information before installing
-helm show chart bitnami/nginx
-helm show values bitnami/nginx        # show all configurable values
-helm show readme bitnami/nginx
+helm show chart podinfo/podinfo
+helm show values podinfo/podinfo        # show all configurable values
+helm show readme podinfo/podinfo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -183,28 +185,28 @@ helm show readme bitnami/nginx
 
 ```bash
 # Basic install (auto-generates release name)
-helm install my-nginx bitnami/nginx
+helm install my-podinfo podinfo/podinfo
 
 # Install in a specific namespace (create if needed)
-helm install my-nginx bitnami/nginx \
+helm install my-podinfo podinfo/podinfo \
   --namespace web \
   --create-namespace
 
 # Install a specific chart version
-helm install my-nginx bitnami/nginx \
-  --version 15.3.5
+helm install my-podinfo podinfo/podinfo \
+  --version 6.17.0
 
 # Install with custom values (via --set)
-helm install my-nginx bitnami/nginx \
+helm install my-podinfo podinfo/podinfo \
   --set service.type=NodePort \
   --set replicaCount=3
 
 # Install with a values file
-helm install my-nginx bitnami/nginx \
-  --values labs/values-override.yaml
+helm install my-podinfo podinfo/podinfo \
+  --values my-values.yaml
 
 # Dry-run (preview manifests without applying)
-helm install my-nginx bitnami/nginx \
+helm install my-podinfo podinfo/podinfo \
   --dry-run --debug | head -100
 ```
 
@@ -220,23 +222,23 @@ helm list
 helm list --all-namespaces
 
 # Show release details
-helm status my-nginx
+helm status my-podinfo
 
 # Show computed values for a release
-helm get values my-nginx
-helm get values my-nginx --all     # includes defaults
+helm get values my-podinfo
+helm get values my-podinfo --all     # includes defaults
 
 # Show rendered manifests for a release
-helm get manifest my-nginx
+helm get manifest my-podinfo
 
 # Show all info (values + manifest + hooks)
-helm get all my-nginx
+helm get all my-podinfo
 
 # Show release history
-helm history my-nginx
+helm history my-podinfo
 # REVISION   STATUS     CHART           APP VERSION
-# 1          superseded nginx-15.3.5    1.25.3
-# 2          deployed   nginx-15.4.0    1.25.4
+# 1          superseded podinfo-6.17.0    6.17.0
+# 2          deployed   podinfo-6.17.0    6.17.0
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -247,27 +249,27 @@ helm history my-nginx
 
 ```bash
 # Upgrade with new values
-helm upgrade my-nginx bitnami/nginx \
+helm upgrade my-podinfo podinfo/podinfo \
   --set replicaCount=5
 
 # Upgrade to a new chart version
-helm upgrade my-nginx bitnami/nginx \
-  --version 15.5.0
+helm upgrade my-podinfo podinfo/podinfo \
+  --version 6.17.0
 
 # Upgrade with a values file
-helm upgrade my-nginx bitnami/nginx \
-  --values labs/values-override.yaml
+helm upgrade my-podinfo podinfo/podinfo \
+  --values my-values.yaml
 
 # Upgrade, install if not present (upsert)
-helm upgrade --install my-nginx bitnami/nginx \
+helm upgrade --install my-podinfo podinfo/podinfo \
   --namespace web --create-namespace \
-  --values labs/values-override.yaml
+  --values my-values.yaml
 
 # Roll back to previous revision
-helm rollback my-nginx
+helm rollback my-podinfo
 
 # Roll back to a specific revision
-helm rollback my-nginx 1
+helm rollback my-podinfo 1
 ```
 
 ```mermaid
@@ -297,7 +299,7 @@ sequenceDiagram
     participant KA as "Kubernetes API"
     participant SEC as "Secret (release store)"
 
-    U->>H: helm install my-release bitnami/nginx --values my-values.yaml
+    U->>H: helm install my-release podinfo/podinfo --values my-values.yaml
     H->>CR: Load chart (download from repo if needed)
     H->>OV: Merge user values over chart defaults
     Note over H,OV: Merge order: chart defaults<br/>→ values file → --set flags
@@ -321,13 +323,13 @@ Helm stores each release as a Kubernetes `Secret` in the same namespace as the r
 
 ```bash
 # Uninstall (removes all Kubernetes resources)
-helm uninstall my-nginx
+helm uninstall my-podinfo
 
 # Keep history for potential rollback tracking
-helm uninstall my-nginx --keep-history
+helm uninstall my-podinfo --keep-history
 
 # Uninstall from a specific namespace
-helm uninstall my-nginx --namespace web
+helm uninstall my-podinfo --namespace web
 ```
 
 > `helm uninstall` removes all Kubernetes objects created by the chart (Deployments, Services, ConfigMaps, etc.) but does **not** delete PersistentVolumeClaims by default. Check `helm show values <chart>` for `persistence.keep` options.
@@ -350,7 +352,7 @@ User's --values file
 
 ### Inspecting Default Values
 ```bash
-helm show values bitnami/nginx > nginx-defaults.yaml
+helm show values podinfo/podinfo > podinfo-defaults.yaml
 ```
 
 ### Creating a Values Override File
@@ -360,8 +362,7 @@ replicaCount: 3
 
 service:
   type: NodePort
-  nodePorts:
-    http: 30080
+  nodePort: 30898
 
 resources:
   requests:
@@ -373,7 +374,12 @@ resources:
 
 ingress:
   enabled: true
-  hostname: myapp.example.com
+  className: traefik
+  hosts:
+    - host: myapp.example.com
+      paths:
+        - path: /
+          pathType: ImplementationSpecific
 ```
 
 ### `--set` Syntax Quick Reference
@@ -396,35 +402,40 @@ helm install app chart/name \
 ## Lab
 
 ```bash
-# Add bitnami repo
-helm repo add bitnami https://charts.bitnami.com/bitnami
+# Add the podinfo repo
+helm repo add podinfo https://stefanprodan.github.io/podinfo
 helm repo update
 
-# Inspect the nginx chart
-helm show values bitnami/nginx | head -50
+# A small values file (see "Helm Values" above for what each key does)
+cat > my-values.yaml <<'EOF'
+replicaCount: 2
+EOF
+
+# Inspect the podinfo chart
+helm show values podinfo/podinfo | head -50
 
 # Install with override values
-helm install nginx-demo bitnami/nginx \
+helm install podinfo-demo podinfo/podinfo \
   --namespace helm-demo \
   --create-namespace \
-  --values labs/values-override.yaml
+  --values my-values.yaml
 
 # Check the release
-helm status nginx-demo -n helm-demo
+helm status podinfo-demo -n helm-demo
 kubectl get all -n helm-demo
 
 # Upgrade with changed replicas
-helm upgrade nginx-demo bitnami/nginx \
+helm upgrade podinfo-demo podinfo/podinfo \
   --namespace helm-demo \
-  --values labs/values-override.yaml \
+  --values my-values.yaml \
   --set replicaCount=3
 
 # View history and rollback
-helm history nginx-demo -n helm-demo
-helm rollback nginx-demo 1 -n helm-demo
+helm history podinfo-demo -n helm-demo
+helm rollback podinfo-demo 1 -n helm-demo
 
 # Clean up
-helm uninstall nginx-demo -n helm-demo
+helm uninstall podinfo-demo -n helm-demo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

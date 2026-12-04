@@ -187,7 +187,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:alpine
+          image: nginx:1.30-alpine
           volumeMounts:
             - name: data
               mountPath: /data    # where the volume appears inside the container
@@ -494,7 +494,7 @@ metadata:
 spec:
   containers:
     - name: writer
-      image: busybox:latest
+      image: busybox:1.38
       command: ['sh', '-c', 'echo "data written at $(date)" > /data/log.txt && sleep 3600']
       volumeMounts:
         - name: storage
@@ -526,8 +526,8 @@ kubectl delete pod data-writer
 kubectl get pvc lab-data
 
 # 4. Create a new pod with the same PVC
-kubectl run data-reader --image=busybox \
-  --overrides='{"spec":{"volumes":[{"name":"d","persistentVolumeClaim":{"claimName":"lab-data"}}],"containers":[{"name":"data-reader","image":"busybox","command":["cat","/data/log.txt"],"volumeMounts":[{"name":"d","mountPath":"/data"}]}],"restartPolicy":"Never"}}' \
+kubectl run data-reader --image=busybox:1.38 \
+  --overrides='{"spec":{"volumes":[{"name":"d","persistentVolumeClaim":{"claimName":"lab-data"}}],"containers":[{"name":"data-reader","image":"busybox:1.38","command":["cat","/data/log.txt"],"volumeMounts":[{"name":"d","mountPath":"/data"}]}],"restartPolicy":"Never"}}' \
   -- cat /data/log.txt
 
 # Data is still there!

@@ -181,10 +181,10 @@ docker build -t ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA .
 # Push
 docker push ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA
 
-# Tag as latest (for the default branch)
+# Optionally add a human-friendly release tag (deploy the immutable SHA tag, not a moving one)
 docker tag ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA \
-           ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:latest
-docker push ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:latest
+           ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0
+docker push ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0
 ```
 
 ### Local registry (air-gapped / on-prem)
@@ -197,11 +197,11 @@ docker run -d \
   --restart=always \
   --name registry \
   -p 5000:5000 \
-  registry:2
+  registry:3
 
 # Push to local registry
-docker tag my-app:latest localhost:5000/my-app:latest
-docker push localhost:5000/my-app:latest
+docker tag my-app:1.0.0 localhost:5000/my-app:1.0.0
+docker push localhost:5000/my-app:1.0.0
 ```
 
 Configure k3s to trust the local registry by creating `/etc/rancher/k3s/registries.yaml`:
@@ -418,7 +418,7 @@ Store the base64 output as your `KUBECONFIG_BASE64` CI secret.
 image: ubuntu:latest
 
 # Good — pinned to a specific digest
-image: ubuntu:22.04@sha256:abc123...
+image: ubuntu:24.04@sha256:abc123...
 ```
 
 ### Verify image signatures (advanced)

@@ -128,12 +128,16 @@ rules:
       - pods/log
       - services
       - configmaps
-      - endpoints
       - events
       - persistentvolumeclaims
       - resourcequotas
       - limitranges
       - serviceaccounts
+    verbs: ["get", "list", "watch"]
+
+  # EndpointSlices replace the legacy Endpoints API (deprecated since v1.33)
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
     verbs: ["get", "list", "watch"]
 
   # Apps resources — read-only

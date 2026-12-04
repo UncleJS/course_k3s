@@ -34,6 +34,13 @@ id_rsa
 id_rsa.pub
 id_ed25519
 id_ed25519.pub
+# The name patterns above (*secret*, *credential*, *password*) would also hide
+# course material such as 09_security/04_secrets_management.md or new lab
+# manifests like */labs/*secret*.yaml. Lessons and lab manifests are example
+# content, never real secrets, so keep them visible to git.
+!*.md
+!**/labs/**/*.yaml
+!**/labs/**/*.yml
 
 # Editor and OS noise
 .DS_Store

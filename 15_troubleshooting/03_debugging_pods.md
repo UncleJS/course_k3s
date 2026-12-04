@@ -395,11 +395,11 @@ kubectl describe pod <pod-name> | grep -A10 "Events:"
 # dial tcp: lookup registry.example.com: no such host
 
 # Test registry connectivity from a node
-kubectl run net-test --rm -it --restart=Never --image=busybox:1.36 -- \
+kubectl run net-test --rm -it --restart=Never --image=busybox:1.38 -- \
   wget -qO- https://registry.example.com/v2/
 
 # Check DNS resolution for the registry
-kubectl run dns-test --rm -it --restart=Never --image=busybox:1.36 -- \
+kubectl run dns-test --rm -it --restart=Never --image=busybox:1.38 -- \
   nslookup registry.example.com
 ```
 
@@ -751,12 +751,12 @@ They share the pod's network namespace and can optionally share the process name
 ```bash
 # Add a busybox debug container sharing the target container's namespace
 kubectl debug -it <pod-name> \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   --target=<container-name>
 
 # Use netshoot for rich network debugging (curl, tcpdump, nslookup, etc.)
 kubectl debug -it <pod-name> \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --target=<container-name>
 
 # The --target flag shares the target container's process namespace
@@ -768,7 +768,7 @@ kubectl debug -it <pod-name> \
 
 ### netshoot as Debug Sidecar
 
-`nicolaka/netshoot` is a Docker image purpose-built for network debugging. It includes:
+`nicolaka/netshoot:v0.17` is a Docker image purpose-built for network debugging. It includes:
 - `curl`, `wget` — HTTP testing
 - `tcpdump` — packet capture
 - `nslookup`, `dig` — DNS debugging
@@ -779,7 +779,7 @@ kubectl debug -it <pod-name> \
 ```bash
 # Debug network connectivity from inside the pod's network namespace
 kubectl debug -it <pod-name> \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --target=<container-name>
 
 # Inside netshoot:
@@ -825,7 +825,7 @@ kubectl delete pod debug-copy
 # This mounts the host filesystem at /host
 kubectl debug node/<node-name> \
   -it \
-  --image=ubuntu:22.04
+  --image=ubuntu:26.04
 
 # Inside the debug pod, the node's filesystem is at /host:
 chroot /host
@@ -918,27 +918,27 @@ behaviour.
 ```bash
 # Interactive shell with busybox
 kubectl run debug-shell --rm -it --restart=Never \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   -- /bin/sh
 
 # DNS test (nslookup)
 kubectl run dns-test --rm -it --restart=Never \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   -- nslookup kubernetes.default.svc.cluster.local
 
 # HTTP connectivity test
 kubectl run http-test --rm -it --restart=Never \
-  --image=curlimages/curl:8.6.0 \
+  --image=curlimages/curl:8.23.0 \
   -- curl -v http://my-service.my-namespace.svc.cluster.local/healthz
 
 # Run in a specific namespace
 kubectl run debug-shell -n my-app --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- /bin/bash
 
 # Run on a specific node
 kubectl run debug-shell --rm -it --restart=Never \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   --overrides='{"spec":{"nodeSelector":{"kubernetes.io/hostname":"worker-1"}}}' \
   -- /bin/sh
 ```
@@ -998,7 +998,7 @@ To inspect the host node's files from a privileged pod:
 ```bash
 # Launch a privileged pod with the node's filesystem mounted at /host
 kubectl run node-inspector --rm -it --restart=Never \
-  --image=ubuntu:22.04 \
+  --image=ubuntu:26.04 \
   --overrides='{
     "spec": {
       "hostPID": true,
@@ -1007,7 +1007,7 @@ kubectl run node-inspector --rm -it --restart=Never \
       "nodeSelector": {"kubernetes.io/hostname": "worker-1"},
       "containers": [{
         "name": "node-inspector",
-        "image": "ubuntu:22.04",
+        "image": "ubuntu:26.04",
         "command": ["/bin/bash"],
         "stdin": true,
         "tty": true,
@@ -1053,19 +1053,19 @@ cat /var/lib/rancher/k3s/server/db/snapshots/
 ```bash
 # Default (general) profile — most common
 kubectl debug -it <pod-name> \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   --profile=general
 
 # Network admin profile — for packet capture
 kubectl debug -it <pod-name> \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --profile=netadmin \
   --target=<container-name>
 
 # Sysadmin profile for node debugging
 kubectl debug node/<node-name> \
   -it \
-  --image=ubuntu:22.04 \
+  --image=ubuntu:26.04 \
   --profile=sysadmin
 ```
 
@@ -1088,7 +1088,7 @@ kubectl exec -it my-api-xxxx -- /bin/sh
 
 # Step 4: If no shell, add an ephemeral container
 kubectl debug -it my-api-xxxx \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --target=api
 
 # Step 5: Port-forward and test locally

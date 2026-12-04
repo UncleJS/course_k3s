@@ -36,8 +36,8 @@ This sharing model enables powerful patterns: a web server container and a sidec
 ```mermaid
 graph TD
     subgraph "Pod (one IP: 10.42.0.5)"
-        C1["Container: web<br/>nginx:alpine<br/>port 80"]
-        C2["Container: log-shipper<br/>fluentbit:latest<br/>reads /var/log"]
+        C1["Container: web<br/>nginx:1.30-alpine<br/>port 80"]
+        C2["Container: log-shipper<br/>fluent-bit:4.0<br/>reads /var/log"]
         VOL["/var/log (shared volume)"]
         C1 -->|"writes logs"| VOL
         C2 -->|"reads logs"| VOL
@@ -58,7 +58,7 @@ metadata:
 spec:
   containers:
     - name: web
-      image: nginx:alpine
+      image: nginx:1.30-alpine
       ports:
         - containerPort: 80
       resources:
@@ -98,12 +98,12 @@ Init containers run **before** the main containers and must complete successfull
 spec:
   initContainers:
     - name: wait-for-db
-      image: busybox:latest
+      image: busybox:1.38
       command: ['sh', '-c',
         'until nc -z postgres-svc 5432; do echo waiting for db; sleep 2; done']
 
     - name: run-migrations
-      image: my-app:latest
+      image: my-app:1.0.0
       command: ['/app/migrate', '--up']
       env:
         - name: DB_URL
@@ -114,7 +114,7 @@ spec:
 
   containers:
     - name: app
-      image: my-app:latest
+      image: my-app:1.0.0
       # Only starts after both init containers succeed
 ```
 
@@ -144,7 +144,7 @@ Containers support lifecycle hooks that run at specific moments:
 spec:
   containers:
     - name: app
-      image: my-app:latest
+      image: my-app:1.0.0
       lifecycle:
         postStart:
           exec:
@@ -232,7 +232,7 @@ flowchart TD
 spec:
   containers:
     - name: app
-      image: my-app:latest
+      image: my-app:1.0.0
       # Startup probe: gives the app up to 5*60 = 300s to start
       startupProbe:
         httpGet:
@@ -334,7 +334,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:1.24-alpine
+          image: nginx:1.29-alpine
           ports:
             - containerPort: 80
           env:
@@ -373,7 +373,7 @@ kubectl rollout status deployment/my-app
 kubectl scale deployment my-app --replicas=5
 
 # Update image (triggers rolling update)
-kubectl set image deployment/my-app app=nginx:1.25-alpine
+kubectl set image deployment/my-app app=nginx:1.30-alpine
 
 # Rollback
 kubectl rollout undo deployment/my-app
@@ -581,7 +581,7 @@ kubectl apply -f service.yaml
 kubectl get endpoints my-app
 
 # Test from within the cluster
-kubectl run -it --rm test --image=busybox --restart=Never -- \
+kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
   wget -qO- http://my-app
 
 # Test NodePort from outside
@@ -621,7 +621,7 @@ Three ways to consume a ConfigMap in a pod:
 spec:
   containers:
     - name: app
-      image: my-app:latest
+      image: my-app:1.0.0
 
       # Method 1: Inject individual keys as env vars
       env:
@@ -773,7 +773,7 @@ kubectl delete namespace demo
 
 ```bash
 # 1. Create a simple pod
-kubectl run my-pod --image=nginx:alpine -n default
+kubectl run my-pod --image=nginx:1.30-alpine -n default
 
 # 2. Watch it go through Pending → Running
 kubectl get pods -w
@@ -795,13 +795,13 @@ kubectl get pods   # it's gone
 
 ```bash
 # 1. Create a deployment
-kubectl create deployment web --image=nginx:1.24-alpine --replicas=3
+kubectl create deployment web --image=nginx:1.29-alpine --replicas=3
 
 # 2. Watch the rollout
 kubectl rollout status deployment/web
 
 # 3. Update the image
-kubectl set image deployment/web web=nginx:1.25-alpine
+kubectl set image deployment/web web=nginx:1.30-alpine
 
 # 4. Watch the rolling update (opens a new terminal or background it)
 kubectl rollout status deployment/web -w

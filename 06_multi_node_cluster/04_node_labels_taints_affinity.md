@@ -93,7 +93,7 @@ spec:
     zone: us-east-1a
   containers:
   - name: trainer
-    image: pytorch/pytorch:latest
+    image: pytorch/pytorch:<pinned-tag>
 ```
 
 > **Limitation:** `nodeSelector` only supports exact matches. For more expressive rules, use `nodeAffinity`.
@@ -145,7 +145,7 @@ spec:
         effect: "NoSchedule"
       containers:
       - name: gpu-app
-        image: myapp:latest
+        image: myapp:1.0.0
         resources:
           limits:
             nvidia.com/gpu: "1"

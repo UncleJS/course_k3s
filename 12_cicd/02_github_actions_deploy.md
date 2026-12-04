@@ -214,42 +214,41 @@ graph TD
 
 The cleanest approach for a private k3s cluster is to run the GitHub Actions runner as a Pod using the **actions-runner-controller** (ARC).
 
-> **Which ARC?** The example below uses the legacy community ARC (`actions.summerwind.dev`, `RunnerDeployment`). GitHub's **official** ARC is now `gha-runner-scale-set`, installed from the OCI chart `oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller` and configured with `AutoscalingRunnerSet` (not `RunnerDeployment`). Prefer the official ARC for new setups; the summerwind project is community-maintained.
+> **Which ARC?** GitHub's official Actions Runner Controller (ARC) is `gha-runner-scale-set` (chart version 0.15.1), installed from OCI charts and configured with a runner scale set. The older community ARC (`actions.summerwind.dev`, `RunnerDeployment`) is legacy; do not use it for new setups.
 
 ```bash
-# Install ARC via Helm
-helm repo add actions-runner-controller \
-  https://actions-runner-controller.github.io/actions-runner-controller
-helm install arc actions-runner-controller/actions-runner-controller \
-  --namespace actions-runner-system \
+# 1. Install the ARC controller (OCI chart, pinned)
+helm install arc \
+  --namespace arc-systems \
   --create-namespace \
-  --set authSecret.create=true \
-  --set authSecret.github_token="${GITHUB_TOKEN}"
+  --version 0.15.1 \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
 
-# Create a RunnerDeployment in your org/repo
-kubectl apply -f - <<'EOF'
-apiVersion: actions.summerwind.dev/v1alpha1
-kind: RunnerDeployment
-metadata:
-  name: k3s-runner
-  namespace: actions-runner-system
-spec:
-  replicas: 2
-  template:
-    spec:
-      repository: my-org/my-repo
-      labels:
-        - self-hosted
-        - k3s
-EOF
+# 2. Create a Secret with a GitHub PAT (or use a GitHub App; see the ARC docs)
+kubectl create namespace arc-runners
+kubectl create secret generic arc-github-pat \
+  --namespace arc-runners \
+  --from-literal=github_token="${GITHUB_TOKEN}"
+
+# 3. Install a runner scale set; the release name becomes the runner label
+helm install k3s-runner \
+  --namespace arc-runners \
+  --version 0.15.1 \
+  --set githubConfigUrl="https://github.com/my-org/my-repo" \
+  --set githubConfigSecret=arc-github-pat \
+  --set minRunners=1 \
+  --set maxRunners=4 \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
 ```
+
+Find newer chart versions on the [ARC releases page](https://github.com/actions/actions-runner-controller/releases).
 
 Then in your workflow, target the self-hosted runner:
 
 ```yaml
 jobs:
   deploy:
-    runs-on: [self-hosted, k3s]
+    runs-on: k3s-runner   # the scale set's release name is the runner label
 ```
 
 The runner pod already has in-cluster access to the k3s API server — no KUBECONFIG secret needed. Use a properly scoped ServiceAccount instead (see the RBAC section in Lesson 01).
@@ -342,7 +341,7 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
 
 ```yaml
 - name: Log in to GHCR
-  uses: docker/login-action@v3
+  uses: docker/login-action@v4
   with:
     registry: ghcr.io
     username: ${{ github.actor }}
@@ -350,17 +349,16 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
 
 - name: Extract metadata for Docker
   id: meta
-  uses: docker/metadata-action@v5
+  uses: docker/metadata-action@v6
   with:
     images: ghcr.io/${{ github.repository }}
     tags: |
-      type=sha,prefix=,suffix=,format=short   # ghcr.io/org/repo:abc1234
+      type=sha,prefix=sha-,format=short   # ghcr.io/org/repo:sha-abc1234 (deploy this)
       type=ref,event=branch                    # ghcr.io/org/repo:main
       type=semver,pattern={{version}}          # ghcr.io/org/repo:1.2.3 (on tags)
-      type=raw,value=latest,enable={{is_default_branch}}
 
 - name: Build and push Docker image
-  uses: docker/build-push-action@v5
+  uses: docker/build-push-action@v7
   with:
     context: .
     push: true
@@ -400,9 +398,9 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
 
 ```yaml
 - name: Install Helm
-  uses: azure/setup-helm@v3
+  uses: azure/setup-helm@v5
   with:
-    version: v3.14.0
+    version: v4.3.2
 
 - name: Deploy with Helm
   run: |
@@ -429,10 +427,10 @@ Caching dramatically speeds up image builds (from minutes to seconds for small c
 
 ```yaml
 - name: Set up Docker Buildx
-  uses: docker/setup-buildx-action@v3
+  uses: docker/setup-buildx-action@v4
 
 - name: Build and push
-  uses: docker/build-push-action@v5
+  uses: docker/build-push-action@v7
   with:
     context: .
     push: true
@@ -445,7 +443,7 @@ Caching dramatically speeds up image builds (from minutes to seconds for small c
 
 ```yaml
 - name: Build and push with registry cache
-  uses: docker/build-push-action@v5
+  uses: docker/build-push-action@v7
   with:
     context: .
     push: true
@@ -476,7 +474,7 @@ Caching dramatically speeds up image builds (from minutes to seconds for small c
     # npm ci && npm test
 
 - name: Upload test results
-  uses: actions/upload-artifact@v4
+  uses: actions/upload-artifact@v7
   if: always()   # upload even if tests fail
   with:
     name: unit-test-results

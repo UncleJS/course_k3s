@@ -10,7 +10,7 @@
 3. [Velero Architecture](#velero-architecture)
 4. [What Does Velero Back Up?](#what-does-velero-back-up)
 5. [Installing Velero on k3s](#installing-velero-on-k3s)
-6. [Configuring Object Storage — MinIO](#configuring-object-storage--minio)
+6. [Configuring Object Storage — SeaweedFS](#configuring-object-storage--seaweedfs)
 7. [Configuring a BackupStorageLocation](#configuring-a-backupstoragelocation)
 8. [Configuring a VolumeSnapshotLocation](#configuring-a-volumesnapshotlocation)
 9. [Restic vs Kopia for PVC Backup](#restic-vs-kopia-for-pvc-backup)
@@ -99,7 +99,7 @@ flowchart LR
     KA["Kubernetes API Server"]
     NA["Node Agent DaemonSet<br/>(Restic / Kopia)"]
     PV["PersistentVolumes<br/>(host filesystem)"]
-    S3["Object Storage<br/>(S3 / MinIO)"]
+    S3["Object Storage<br/>(S3 / SeaweedFS)"]
     CRD["Custom Resources<br/>Backup · Restore · Schedule<br/>BSL · VSL"]
 
     CLI -->|"kubectl apply / velero CLI"| CRD
@@ -242,7 +242,7 @@ excludedResources:
 ### Prerequisites
 
 - `velero` CLI installed on your workstation
-- An object storage bucket (S3 / MinIO) accessible from the cluster
+- An object storage bucket (S3 / SeaweedFS) accessible from the cluster
 - `kubectl` configured to talk to the target cluster
 - Helm 3 (for Helm-based install)
 
@@ -250,67 +250,146 @@ excludedResources:
 
 ```bash
 # Linux (amd64)
-VELERO_VERSION=v1.13.2
+# Pinned; find newer releases at https://github.com/vmware-tanzu/velero/releases
+VELERO_VERSION=v1.19.0
 curl -fsSL \
   "https://github.com/vmware-tanzu/velero/releases/download/${VELERO_VERSION}/velero-${VELERO_VERSION}-linux-amd64.tar.gz" \
-  | tar xz --strip-components=1 -C /usr/local/bin velero-${VELERO_VERSION}-linux-amd64/velero
+  | tar xz --strip-components=1 velero-${VELERO_VERSION}-linux-amd64/velero
+sudo install -m 755 velero /usr/local/bin/velero
 
 velero version --client-only
 ```
 
-### Deploy MinIO First (On-Premises Object Storage)
+### Deploy SeaweedFS First (On-Premises Object Storage)
 
-For on-premises k3s clusters without cloud storage, MinIO is the recommended S3-compatible backend.
+For on-premises k3s clusters without cloud storage, SeaweedFS (Apache-2.0) is a good self-hosted S3-compatible backend. Its S3 gateway listens on port 8333.
+
+> **MinIO note:** earlier versions of this course used MinIO. The MinIO community repository is archived and no longer maintained, and the `minio/minio` and `minio/mc` images are gone from Docker Hub, so the examples now use SeaweedFS and the AWS CLI instead.
+
+The manifest below is a single-pod lab deployment. For production use the official chart (`helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm`, chart `seaweedfs` version 4.56.0) and its distributed topology.
 
 ```bash
-kubectl create namespace minio-system
+kubectl create namespace seaweedfs
 
-helm repo add minio https://charts.min.io/
-helm repo update
+# S3 identity (access key pair) for Velero. Generated here; keep them for the Velero install below.
+export S3_ACCESS_KEY=velero-access
+export S3_SECRET_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
 
-helm install minio minio/minio \
-  --namespace minio-system \
-  --set rootUser=minioadmin \
-  --set rootPassword=minioadmin \
-  --set mode=standalone \
-  --set persistence.size=50Gi
+kubectl -n seaweedfs create secret generic seaweedfs-s3-config \
+  --from-literal=s3.json="{\"identities\":[{\"name\":\"velero\",\"credentials\":[{\"accessKey\":\"${S3_ACCESS_KEY}\",\"secretKey\":\"${S3_SECRET_KEY}\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\",\"Tagging\"]}]}"
 
-# Wait for MinIO to be ready
-kubectl rollout status deployment/minio -n minio-system
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: seaweedfs-data
+  namespace: seaweedfs
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: seaweedfs
+  namespace: seaweedfs
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: seaweedfs
+  template:
+    metadata:
+      labels:
+        app: seaweedfs
+    spec:
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:4.56
+          args: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+          ports:
+            - containerPort: 8333
+              name: s3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: s3-config
+              mountPath: /etc/seaweedfs
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: seaweedfs-data
+        - name: s3-config
+          secret:
+            secretName: seaweedfs-s3-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs-s3
+  namespace: seaweedfs
+spec:
+  selector:
+    app: seaweedfs
+  ports:
+    - name: s3
+      port: 8333
+      targetPort: 8333
+EOF
 
-# Create the velero bucket using a one-off job
-kubectl run minio-setup --rm -it --restart=Never \
-  --image=minio/mc:latest \
-  --command -- sh -c \
-  "mc alias set local http://minio.minio-system:9000 minioadmin minioadmin && mc mb local/velero-backups"
+# Wait for SeaweedFS to be ready
+kubectl rollout status deployment/seaweedfs -n seaweedfs
+
+# Client credentials for one-off AWS CLI pods, kept in a Secret so the keys
+# never appear in argv or in a Pod spec
+kubectl -n seaweedfs create secret generic s3-client \
+  --from-literal=AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY}" \
+  --from-literal=AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY}" \
+  --from-literal=AWS_DEFAULT_REGION=us-east-1
+
+# Create the velero bucket with a one-off AWS CLI pod
+kubectl run s3-setup --rm -it --restart=Never -n seaweedfs \
+  --image=amazon/aws-cli:2.43.3 \
+  --overrides='{"spec":{"containers":[{"name":"s3-setup","image":"amazon/aws-cli:2.43.3","stdin":true,"tty":true,"envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
+  --command -- aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3 mb s3://velero-backups
 ```
 
 ### Install Velero via CLI (Recommended for k3s)
 
 ```bash
 # Write credentials to a temp file (delete immediately after install)
-cat > /tmp/velero-credentials <<'EOF'
+(umask 077; cat > /tmp/velero-credentials) <<EOF
 [default]
-aws_access_key_id=minioadmin
-aws_secret_access_key=minioadmin
+aws_access_key_id=${S3_ACCESS_KEY}
+aws_secret_access_key=${S3_SECRET_KEY}
 EOF
 
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --image velero/velero:v1.19.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero-backups \
+  --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
   --backup-location-config \
-    region=minio,s3ForcePathStyle=true,s3Url=http://minio.minio-system:9000 \
+    region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.seaweedfs.svc:8333 \
   --use-node-agent \
   --default-volumes-to-fs-backup
 
+# velero install stores the credentials in the Secret velero/cloud-credentials (key: cloud).
 # Remove the credentials file immediately
 rm /tmp/velero-credentials
 ```
 
 The `--use-node-agent` flag deploys the Restic/Kopia DaemonSet. The
-`--default-volumes-to-fs-backup` flag enables PVC data backup for all volumes by default.
+`--default-volumes-to-fs-backup` flag enables file-level PVC data backup for all volumes by default.
+
+> **local-path limitation:** file-level backup does **not** back up `hostPath` and `local` volumes. The k3s default `local-path` StorageClass provisions local (hostPath-style) volumes, so `defaultVolumesToFsBackup` skips them. To protect PVC data on k3s, use a CSI driver with snapshot support (for example Longhorn, see Module 05) together with Velero's CSI snapshot integration, or take application-level dumps with a `pg_dump` pre-hook (see Backup Hooks).
 
 ### Install via Helm (Infrastructure-as-Code)
 
@@ -320,39 +399,41 @@ helm repo update
 
 # Create namespace and credentials secret first
 kubectl create namespace velero
-kubectl create secret generic velero-s3-credentials \
+# Same name and key that `velero install` uses, so the lab manifests work with either path
+kubectl create secret generic cloud-credentials \
   -n velero \
   --from-literal=cloud="[default]
-aws_access_key_id=minioadmin
-aws_secret_access_key=minioadmin"
+aws_access_key_id=${S3_ACCESS_KEY}
+aws_secret_access_key=${S3_SECRET_KEY}"
 
+# Chart 12.2.5 defaults to Velero 1.18.2, so set image.tag explicitly to v1.19.0
 helm install velero vmware-tanzu/velero \
   --namespace velero \
+  --version 12.2.5 \
   --values - <<'EOF'
+image:
+  tag: v1.19.0
 configuration:
   backupStorageLocation:
     - name: default
       provider: aws
       bucket: velero-backups
+      prefix: prod-cluster
       config:
-        region: minio
+        region: us-east-1
         s3ForcePathStyle: "true"
-        s3Url: http://minio.minio-system:9000
-  volumeSnapshotLocation:
-    - name: default
-      provider: aws
-      config:
-        region: minio
+        s3Url: http://seaweedfs-s3.seaweedfs.svc:8333
+  volumeSnapshotLocation: []   # no cloud snapshots on-prem; use CSI snapshots or app-level dumps
 
 credentials:
   useSecret: true
-  existingSecret: velero-s3-credentials
+  existingSecret: cloud-credentials
 
 deployNodeAgent: true
 
 initContainers:
   - name: velero-plugin-for-aws
-    image: velero/velero-plugin-for-aws:v1.9.0
+    image: velero/velero-plugin-for-aws:v1.15.0
     volumeMounts:
       - mountPath: /target
         name: plugins
@@ -372,7 +453,7 @@ velero backup-location get
 # NAME      PROVIDER  BUCKET/PREFIX    PHASE
 # default   aws       velero-backups   Available
 
-# If phase shows "Unavailable", check MinIO connectivity:
+# If phase shows "Unavailable", check SeaweedFS connectivity:
 kubectl logs deploy/velero -n velero | grep -i "backup storage"
 ```
 
@@ -380,29 +461,27 @@ kubectl logs deploy/velero -n velero | grep -i "backup storage"
 
 ---
 
-## Configuring Object Storage — MinIO
+## Configuring Object Storage — SeaweedFS
 
-### MinIO — Local S3-Compatible Storage
+### SeaweedFS — Local S3-Compatible Storage
 
-MinIO provides a production-grade S3-compatible API for on-premises deployments. For multi-node
-production clusters, use MinIO in distributed mode or an external MinIO cluster.
+SeaweedFS provides an S3-compatible API (gateway port 8333) for on-premises deployments. The lab
+deployment above is a single pod; for multi-node production clusters use the official chart, which
+runs master, volume, filer and S3 components separately and can replicate data across volume servers.
 
 ```bash
-# Standalone MinIO (single node — suitable for dev/small clusters)
-helm install minio minio/minio \
-  --namespace minio-system \
-  --set rootUser=minioadmin \
-  --set rootPassword=minioadmin \
-  --set mode=standalone \
-  --set persistence.size=20Gi
+helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm
+helm repo update
 
-# Distributed MinIO (4 nodes — production grade)
-helm install minio minio/minio \
-  --namespace minio-system \
-  --set mode=distributed \
-  --set replicas=4 \
-  --set persistence.size=50Gi
+# Review `helm show values seaweedfs/seaweedfs --version 4.56.0` for the S3
+# authentication and replication settings before production use.
+helm install seaweedfs seaweedfs/seaweedfs \
+  --namespace seaweedfs \
+  --version 4.56.0 \
+  --set s3.enabled=true
 ```
+
+> MinIO's community repository is archived, so it is no longer a recommended choice for new clusters.
 
 ### AWS S3 Bucket (Production / Cloud)
 
@@ -447,7 +526,7 @@ A `BackupStorageLocation` (BSL) tells Velero where to store backup files — the
 manifests and metadata. You can define multiple BSLs for redundancy (primary + offsite).
 
 ```yaml
-# backupstoragelocation-minio.yaml
+# backupstoragelocation-seaweedfs.yaml
 apiVersion: velero.io/v1
 kind: BackupStorageLocation
 metadata:
@@ -459,9 +538,9 @@ spec:
     bucket: velero-backups      # Bucket name (must already exist)
     prefix: prod-cluster/       # Optional path prefix — useful when sharing a bucket
   config:
-    region: minio               # Set to "minio" for MinIO; use actual region for AWS S3
-    s3ForcePathStyle: "true"    # Required for MinIO (path-style URLs like http://host/bucket)
-    s3Url: http://minio.minio-system:9000   # Override S3 endpoint (MinIO only; omit for AWS)
+    region: us-east-1           # SeaweedFS accepts any region; use the actual region for AWS S3
+    s3ForcePathStyle: "true"    # Required for SeaweedFS (path-style URLs like http://host/bucket)
+    s3Url: http://seaweedfs-s3.seaweedfs.svc:8333   # Override S3 endpoint (omit for AWS)
   accessMode: ReadWrite         # ReadWrite = backup+restore; ReadOnly = restore-only
   # credential:                 # Optional: reference a specific Secret for credentials
   #   name: my-backup-credentials
@@ -470,7 +549,7 @@ spec:
 
 ```bash
 # Apply and verify
-kubectl apply -f backupstoragelocation-minio.yaml
+kubectl apply -f backupstoragelocation-seaweedfs.yaml
 
 velero backup-location get
 # NAME      PROVIDER  BUCKET/PREFIX                PHASE
@@ -529,9 +608,10 @@ spec:
     region: us-east-1
 ```
 
-For on-premises k3s with local-path-provisioner, CSI snapshots are typically not available. Use
-Restic/Kopia (file-level) backups instead. If you are using Longhorn or another CSI-capable storage
-driver, follow the CSI snapshot documentation for your storage provider.
+For on-premises k3s with local-path-provisioner, CSI snapshots are not available, and file-level
+(Restic/Kopia) backup cannot read `hostPath`/`local` volumes either, so local-path PVC data is not
+covered by Velero volume backup. Use Longhorn or another CSI-capable storage driver and follow its
+CSI snapshot documentation, or take application-level dumps with backup hooks.
 
 ```bash
 # Check if CSI snapshot CRDs are installed
@@ -567,7 +647,7 @@ flowchart LR
         PV["PVC Data<br/>(host filesystem path)"]
     end
     NA -->|"read files"| PV
-    NA -->|"deduplicated<br/>encrypted chunks"| S3["Object Storage<br/>(S3 / MinIO)"]
+    NA -->|"deduplicated<br/>encrypted chunks"| S3["Object Storage<br/>(S3 / SeaweedFS)"]
 ```
 
 ### Restic vs Kopia Comparison
@@ -629,7 +709,7 @@ spec:
         name: my-config
 ```
 
-Or opt out specific volumes from a cluster-wide backup:
+Or opt out specific volumes from a cluster-wide backup (annotate the **Pod**, in its pod template for Deployments):
 
 ```yaml
 metadata:
@@ -700,7 +780,7 @@ spec:
   # Hooks — run commands in pods before/after backup
   hooks:
     resources:
-      - name: database-quiesce
+      - name: postgres-dump
         includedNamespaces:
           - my-app
         labelSelector:
@@ -712,7 +792,8 @@ spec:
               command:
                 - /bin/bash
                 - -c
-                - psql -U postgres -c "CHECKPOINT;"
+                # Logical dump onto a backed-up (CSI) volume mounted at /backup
+                - pg_dump -U postgres -Fc -f /backup/app.dump "${POSTGRES_DB:-postgres}"
               onError: Fail
               timeout: 30s
         post:
@@ -739,9 +820,9 @@ Backup hooks let you quiesce databases or flush caches before the backup runs. T
 data consistency. The `pre` hook runs before the volume snapshot; `post` runs after.
 
 Common use cases:
-- **PostgreSQL**: run `CHECKPOINT` or `pg_start_backup()`
+- **PostgreSQL**: run `pg_dump` into a backed-up volume (a `CHECKPOINT` alone does not make a file-level copy consistent)
 - **MySQL/MariaDB**: run `FLUSH TABLES WITH READ LOCK`
-- **Redis**: trigger `BGSAVE`
+- **Redis**: trigger `BGSAVE` (and wait for it to finish before the backup reads the RDB file)
 
 ```yaml
 # Hook to flush Redis before backup
@@ -871,10 +952,13 @@ velero backup describe my-app-backup --details --watch
 ### Verifying Backup Contents in Object Storage
 
 ```bash
-# List what Velero wrote to the bucket (using MinIO client)
-kubectl run mc --rm -it --restart=Never --image=minio/mc:latest -- \
-  sh -c "mc alias set local http://minio.minio-system:9000 minioadmin minioadmin && \
-         mc ls local/velero-backups/prod-cluster/backups/my-app-backup/"
+# List what Velero wrote to the bucket (using the AWS CLI against SeaweedFS)
+# (uses the s3-client Secret created in the SeaweedFS section)
+kubectl run s3-ls --rm -it --restart=Never -n seaweedfs \
+  --image=amazon/aws-cli:2.43.3 \
+  --overrides='{"spec":{"containers":[{"name":"s3-ls","image":"amazon/aws-cli:2.43.3","stdin":true,"tty":true,"envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
+  --command -- aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 \
+    s3 ls s3://velero-backups/prod-cluster/backups/my-app-backup/
 
 # Expected files:
 # my-app-backup-csi-volumesnapshots.json.gz
@@ -1001,10 +1085,10 @@ spec:
 # 1. Install Velero on the new cluster, pointing to the same object store
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero-backups \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=minio,s3ForcePathStyle=true,s3Url=http://minio.new-cluster:9000 \
+  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
   --use-node-agent
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
@@ -1047,16 +1131,16 @@ flowchart LR
 ```bash
 # Step 1: Provision an isolated test cluster
 # Use the same k3s version as production to ensure compatibility
-K3S_VERSION=v1.29.2+k3s1
+K3S_VERSION=v1.37.3+k3s1
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh -
 
 # Step 2: Install Velero pointing at the production backup bucket (read-only is safe)
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero-backups \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=minio,s3ForcePathStyle=true,s3Url=http://minio.prod:9000 \
+  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.prod.example:8333 \
   --use-node-agent
 
 # Step 3: Wait for backup inventory to sync
@@ -1092,7 +1176,7 @@ sudo /usr/local/bin/k3s-uninstall.sh
 ## DR Drill Report — YYYY-MM-DD
 
 **Operator:** <name>
-**k3s version:** v1.29.x
+**k3s version:** v1.37.x
 **Backup used:** full-cluster-backup-YYYYMMDD
 **Backup age at drill time:** X hours
 
@@ -1184,10 +1268,10 @@ Daily incremental: 5 GB / 3           = ~1.7 GB
 # - Move to Glacier after 30 days
 # - Delete after 90 days
 
-# For MinIO: use bucket lifecycle rules
-kubectl run mc --rm -it --restart=Never --image=minio/mc:latest -- \
-  sh -c 'mc alias set local http://minio.minio-system:9000 minioadmin minioadmin && \
-         mc ilm add --expiry-days 90 local/velero-backups'
+# For SeaweedFS: apply a bucket lifecycle rule through the S3 API (verify support in your version)
+echo '{"Rules":[{"ID":"expire-90d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":90}}]}' > lifecycle.json
+aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
+  --bucket velero-backups --lifecycle-configuration file://lifecycle.json
 ```
 
 ### Best Practices Summary

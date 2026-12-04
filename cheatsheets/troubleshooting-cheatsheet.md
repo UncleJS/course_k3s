@@ -182,13 +182,13 @@ iostat -x 1 5
 
 ```bash
 # Launch netshoot debug pod
-kubectl run netshoot --image=nicolaka/netshoot -it --rm -- bash
+kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm -- bash
 
 # Test connectivity to service
 kubectl run curl-test --image=curlimages/curl -it --rm -- curl -v http://<service>.<ns>.svc.cluster.local
 
 # Test DNS resolution
-kubectl run dns-test --image=busybox:1.28 -it --rm -- nslookup <service>.<namespace>
+kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup <service>.<namespace>
 
 # Test NodePort from outside
 curl http://<node-ip>:<nodeport>
@@ -201,7 +201,7 @@ kubectl get endpoints <service-name>
 # Empty subsets = no matching pods!
 
 # Trace network policy issues
-kubectl run netshoot -it --rm --image=nicolaka/netshoot -- \
+kubectl run netshoot -it --rm --image=nicolaka/netshoot:v0.17 -- \
   nmap -p 8080 <service-cluster-ip>
 
 # Check kube-proxy / flannel
@@ -244,16 +244,16 @@ sudo iptables -t nat -L KUBE-SERVICES -n | grep <cluster-ip>
 
 ```bash
 # General purpose debug (netshoot)
-kubectl run debug --image=nicolaka/netshoot \
+kubectl run debug --image=nicolaka/netshoot:v0.17 \
   --restart=Never -it --rm
 
 # BusyBox minimal debug
-kubectl run debug --image=busybox:1.28 \
+kubectl run debug --image=busybox:1.38 \
   --restart=Never -it --rm -- sh
 
 # Debug in same namespace as app
 kubectl run debug -n production \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --restart=Never -it --rm
 
 # Debug with same SA as app (for RBAC testing)
@@ -262,7 +262,7 @@ kubectl run debug --image=curlimages/curl \
   --restart=Never -it --rm
 
 # Ephemeral debug container (kubectl 1.23+)
-kubectl debug -it <pod> --image=nicolaka/netshoot --target=<container>
+kubectl debug -it <pod> --image=nicolaka/netshoot:v0.17 --target=<container>
 kubectl debug -it <pod> --image=busybox --copy-to=debug-pod
 
 # Debug node (runs privileged pod on node)
@@ -275,11 +275,11 @@ kubectl debug node/<node-name> -it --image=ubuntu
 
 ```bash
 # Basic nslookup
-kubectl run dns-test --image=busybox:1.28 --restart=Never -it --rm -- \
+kubectl run dns-test --image=busybox:1.38 --restart=Never -it --rm -- \
   nslookup kubernetes.default.svc.cluster.local
 
 # Dig with full output
-kubectl run dns-test --image=nicolaka/netshoot --restart=Never -it --rm -- \
+kubectl run dns-test --image=nicolaka/netshoot:v0.17 --restart=Never -it --rm -- \
   dig +search kubernetes.default
 
 # Test service DNS patterns

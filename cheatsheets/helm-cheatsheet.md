@@ -28,14 +28,14 @@
 
 ```bash
 # Script install (Linux/macOS)
-curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
 
-# Specific version
-curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | DESIRED_VERSION=v3.14.0 bash
+# Specific version (newer releases: https://github.com/helm/helm/releases)
+curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
 
 # Binary download
-wget https://get.helm.sh/helm-v3.14.0-linux-amd64.tar.gz
-tar xzf helm-v3.14.0-linux-amd64.tar.gz
+wget https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
+tar xzf helm-v4.3.2-linux-amd64.tar.gz
 sudo mv linux-amd64/helm /usr/local/bin/helm
 
 # Package managers
@@ -61,8 +61,7 @@ helm version
 
 ```bash
 # Common repos (the old `stable` repo is archived/deprecated — omitted)
-helm repo add bitnami https://charts.bitnami.com/bitnami
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+helm repo add podinfo https://stefanprodan.github.io/podinfo
 helm repo add cert-manager https://charts.jetstack.io
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo add grafana https://grafana.github.io/helm-charts
@@ -79,7 +78,7 @@ helm repo add flux2 https://fluxcd-community.github.io/helm-charts
 |---------|-------------|
 | `helm search repo <keyword>` | Search configured repos |
 | `helm search hub <keyword>` | Search Artifact Hub |
-| `helm search repo nginx --versions` | List all available versions |
+| `helm search repo podinfo --versions` | List all available versions |
 | `helm show chart <repo>/<chart>` | Show chart metadata |
 | `helm show values <repo>/<chart>` | Show default values |
 | `helm show readme <repo>/<chart>` | Show README |
@@ -92,19 +91,19 @@ helm repo add flux2 https://fluxcd-community.github.io/helm-charts
 ```bash
 # Basic install
 helm install <release> <chart>
-helm install my-nginx bitnami/nginx
+helm install my-podinfo podinfo/podinfo
 
 # Install in namespace (creates ns if it doesn't exist)
-helm install my-nginx bitnami/nginx -n ingress --create-namespace
+helm install my-podinfo podinfo/podinfo -n demo --create-namespace
 
 # Install specific version
-helm install my-nginx bitnami/nginx --version 15.3.0
+helm install my-podinfo podinfo/podinfo --version 6.17.0
 
 # Install with values file
-helm install my-nginx bitnami/nginx -f values.yaml
+helm install my-podinfo podinfo/podinfo -f values.yaml
 
 # Install with --set overrides
-helm install my-nginx bitnami/nginx \
+helm install my-podinfo podinfo/podinfo \
   --set replicaCount=2 \
   --set service.type=ClusterIP
 
@@ -112,13 +111,13 @@ helm install my-nginx bitnami/nginx \
 helm install my-app ./my-chart/
 
 # Dry run (server-side validation)
-helm install my-nginx bitnami/nginx --dry-run --debug
+helm install my-podinfo podinfo/podinfo --dry-run --debug
 
 # Wait until all pods are ready
-helm install my-nginx bitnami/nginx --wait --timeout=5m
+helm install my-podinfo podinfo/podinfo --wait --timeout=5m
 
 # Atomic (rollback on failure)
-helm install my-nginx bitnami/nginx --atomic --timeout=5m
+helm install my-podinfo podinfo/podinfo --atomic --timeout=5m
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -128,25 +127,25 @@ helm install my-nginx bitnami/nginx --atomic --timeout=5m
 ```bash
 # Basic upgrade
 helm upgrade <release> <chart>
-helm upgrade my-nginx bitnami/nginx
+helm upgrade my-podinfo podinfo/podinfo
 
 # Upgrade or install (upsert)
-helm upgrade --install my-nginx bitnami/nginx
+helm upgrade --install my-podinfo podinfo/podinfo
 
 # Upgrade with values file
-helm upgrade my-nginx bitnami/nginx -f values.yaml
+helm upgrade my-podinfo podinfo/podinfo -f values.yaml
 
 # Upgrade with specific version
-helm upgrade my-nginx bitnami/nginx --version 15.4.0
+helm upgrade my-podinfo podinfo/podinfo --version 6.17.0
 
 # Reuse existing values + override
-helm upgrade my-nginx bitnami/nginx --reuse-values --set replicaCount=3
+helm upgrade my-podinfo podinfo/podinfo --reuse-values --set replicaCount=3
 
 # Force resource replacement
-helm upgrade my-nginx bitnami/nginx --force
+helm upgrade my-podinfo podinfo/podinfo --force-replace   # named --force in Helm 3
 
 # Cleanup failed upgrade resources
-helm upgrade my-nginx bitnami/nginx --cleanup-on-fail
+helm upgrade my-podinfo podinfo/podinfo --cleanup-on-fail
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -156,16 +155,16 @@ helm upgrade my-nginx bitnami/nginx --cleanup-on-fail
 ```bash
 # Rollback to previous revision
 helm rollback <release>
-helm rollback my-nginx
+helm rollback my-podinfo
 
 # Rollback to specific revision
-helm rollback my-nginx 3
+helm rollback my-podinfo 3
 
 # Rollback with wait
-helm rollback my-nginx --wait
+helm rollback my-podinfo --wait
 
 # View history before rollback
-helm history my-nginx
+helm history my-podinfo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -175,13 +174,13 @@ helm history my-nginx
 ```bash
 # Uninstall release (removes all resources)
 helm uninstall <release>
-helm uninstall my-nginx
+helm uninstall my-podinfo
 
 # Keep history for rollback
-helm uninstall my-nginx --keep-history
+helm uninstall my-podinfo --keep-history
 
 # Uninstall from specific namespace
-helm uninstall my-nginx -n ingress
+helm uninstall my-podinfo -n ingress
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -304,11 +303,12 @@ metadata:
 spec:
   repo: https://charts.jetstack.io
   chart: cert-manager
-  version: v1.14.0
+  version: v1.21.3
   targetNamespace: cert-manager
   createNamespace: true
   valuesContent: |-
-    installCRDs: true
+    crds:
+      enabled: true
     replicaCount: 1
 ```
 

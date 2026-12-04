@@ -1,218 +1,245 @@
-# Alertmanager configuration and custom PrometheusRules for k3s
+# Alertmanager routing (AlertmanagerConfig CR) and custom PrometheusRules for k3s
 # Apply with: kubectl apply -f alertmanager-config.yaml
 #
 # This file contains:
-#   1. A Secret with the full Alertmanager configuration (Slack + email)
+#   0. Placeholder Secrets for the Slack webhook and SMTP password
+#   1. An AlertmanagerConfig (monitoring.coreos.com/v1beta1) with the routing tree,
+#      receivers (Slack + email) and inhibit rules
 #   2. A PrometheusRule with custom alert rules for common k3s failure scenarios
+#
+# WHY AN AlertmanagerConfig CR AND NOT A Secret?
+# The kube-prometheus-stack chart OWNS the Secret named
+#   alertmanager-kube-prometheus-stack-alertmanager
+# and regenerates it from `alertmanager.config` in the Helm values on every
+# upgrade, so a hand-applied Secret with that name would be overwritten (or fight
+# with Helm). The Prometheus Operator instead MERGES any AlertmanagerConfig it
+# selects into the final configuration, so this file and the chart values
+# (labs/prometheus-values.yaml) coexist.
+#
+# PREREQUISITES in labs/prometheus-values.yaml (already set there):
+#   alertmanager.alertmanagerSpec.alertmanagerConfigSelector: {}           # select all
+#   alertmanager.alertmanagerSpec.alertmanagerConfigMatcherStrategy.type: None
+# Without the "None" strategy the operator injects `namespace="monitoring"` into
+# every route and inhibit rule of this CR, so only alerts from the monitoring
+# namespace would be routed.
+#
+# API VERSION: AlertmanagerConfig is served as v1alpha1 and v1beta1 by
+# prometheus-operator v0.95 (shipped with kube-prometheus-stack 94.5.0).
+# v1beta1 is used here; v1alpha1 remains served for older manifests.
 
 # ==============================================================================
-# 1. ALERTMANAGER CONFIG SECRET
+# 0. PLACEHOLDER SECRETS (replace the values; do not commit real credentials)
 # ==============================================================================
-# The Prometheus Operator reads this Secret and mounts it into the Alertmanager pod.
-# The Secret name MUST follow the pattern:
-#   alertmanager-<prometheus-release-name>-alertmanager
-#
-# If you installed with: helm install kube-prometheus-stack ...
-# Then the secret name is: alertmanager-kube-prometheus-stack-alertmanager
+# Better: create them imperatively and delete this block:
+#   kubectl -n monitoring create secret generic alertmanager-slack \
+#     --from-literal=webhook-url='https://hooks.slack.com/services/T.../B.../...'
+#   kubectl -n monitoring create secret generic alertmanager-smtp \
+#     --from-literal=password='<smtp-password>'
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: alertmanager-kube-prometheus-stack-alertmanager
+  name: alertmanager-slack
   namespace: monitoring
 type: Opaque
 stringData:
-  alertmanager.yaml: |
-    # ==================================================================
-    # GLOBAL DEFAULTS
-    # ==================================================================
-    global:
-      # Default time to wait before declaring an alert resolved
-      resolve_timeout: 5m
+  webhook-url: "https://hooks.slack.com/services/TXXXXXXXX/BXXXXXXXX/XXXXXXXXXXXXXXXXXXXXXXXX"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: alertmanager-smtp
+  namespace: monitoring
+type: Opaque
+stringData:
+  password: "SMTP_PASSWORD_PLACEHOLDER"
 
-      # Slack webhook URL — replace with your actual Incoming Webhook URL
-      # Create one at: https://api.slack.com/messaging/webhooks
-      slack_api_url: "https://hooks.slack.com/services/TXXXXXXXX/BXXXXXXXX/XXXXXXXXXXXXXXXXXXXXXXXX"
+# ==============================================================================
+# 1. ALERTMANAGERCONFIG
+# ==============================================================================
+---
+apiVersion: monitoring.coreos.com/v1beta1
+kind: AlertmanagerConfig
+metadata:
+  name: k3s-routing
+  namespace: monitoring
+spec:
+  # ------------------------------------------------------------------
+  # ROUTING TREE
+  # ------------------------------------------------------------------
+  route:
+    # Default receiver for this config — catches alerts not matched by child routes
+    receiver: slack-warnings
 
-      # SMTP settings for email notifications
-      smtp_smarthost: "smtp.example.com:587"
-      smtp_from: "alertmanager@example.com"
-      smtp_auth_username: "alertmanager@example.com"
-      smtp_auth_password: "SMTP_PASSWORD_PLACEHOLDER"
-      smtp_require_tls: true
+    # Group alerts with the same namespace, alertname and severity into one
+    # notification to reduce spam
+    groupBy: [namespace, alertname, severity]
+    groupWait: 30s          # collect related alerts before the first notification
+    groupInterval: 5m       # wait before notifying about new alerts in a group
+    repeatInterval: 4h      # re-send while still firing
 
-    # ==================================================================
-    # TEMPLATES (optional — for rich Slack messages)
-    # ==================================================================
-    templates:
-      - /etc/alertmanager/config/*.tmpl
+    routes:
+      # Watchdog alert — always fires as a heartbeat; discard it
+      - matchers:
+          - name: alertname
+            value: Watchdog
+            matchType: "="
+        receiver: "null"
 
-    # ==================================================================
-    # ROUTING TREE
-    # ==================================================================
-    route:
-      # Default receiver — catches alerts not matched by child routes
-      receiver: slack-warnings
+      # Critical alerts -> Slack #alerts-critical AND email.
+      # `continue: true` lets the alert fall through to the next route too.
+      - matchers:
+          - name: severity
+            value: critical
+            matchType: "="
+        receiver: slack-critical
+        groupWait: 10s          # respond faster to critical alerts
+        repeatInterval: 1h      # remind every hour while critical
+        continue: true
 
-      # Group alerts with the same namespace, alertname, and severity into
-      # a single notification to reduce spam
-      group_by: [namespace, alertname, severity]
+      # Critical alerts -> email in addition to Slack
+      - matchers:
+          - name: severity
+            value: critical
+            matchType: "="
+        receiver: email-critical
 
-      # Wait 30s after first alert in a group before sending (collect related alerts)
-      group_wait: 30s
+      # Warning alerts -> Slack #alerts (also the default, listed for clarity)
+      - matchers:
+          - name: severity
+            value: warning
+            matchType: "="
+        receiver: slack-warnings
 
-      # Wait 5m before sending a new notification for an ongoing group
-      group_interval: 5m
+  # ------------------------------------------------------------------
+  # RECEIVERS
+  # ------------------------------------------------------------------
+  receivers:
+    # Discard receiver — used for Watchdog and other noise
+    - name: "null"
 
-      # Re-send notification every 4h if alert is still firing
-      repeat_interval: 4h
+    # Slack — #alerts channel (warnings)
+    - name: slack-warnings
+      slackConfigs:
+        - apiURL:
+            name: alertmanager-slack
+            key: webhook-url
+          channel: "#alerts"
+          username: "Alertmanager"
+          iconEmoji: ":warning:"
+          sendResolved: true
+          title: |
+            [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}]
+            {{ .CommonLabels.alertname }} — {{ .CommonLabels.namespace }}
+          text: |
+            {{ range .Alerts }}
+            *Summary:* {{ .Annotations.summary }}
+            *Severity:* {{ .Labels.severity }}
+            *Namespace:* {{ .Labels.namespace }}
+            {{ if .Annotations.description }}*Details:* {{ .Annotations.description }}{{ end }}
+            {{ if .Annotations.runbook }}*Runbook:* {{ .Annotations.runbook }}{{ end }}
+            ---
+            {{ end }}
 
-      routes:
-        # ----------------------------------------------------------------
-        # Watchdog alert — always fires as a heartbeat; discard it
-        # ----------------------------------------------------------------
-        - matchers:
-            - alertname = "Watchdog"
-          receiver: "null"
+    # Slack — #alerts-critical channel (critical only)
+    - name: slack-critical
+      slackConfigs:
+        - apiURL:
+            name: alertmanager-slack
+            key: webhook-url
+          channel: "#alerts-critical"
+          username: "Alertmanager"
+          iconEmoji: ":fire:"
+          sendResolved: true
+          title: |
+            :fire: [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}]
+            {{ .CommonLabels.alertname }} — {{ .CommonLabels.namespace }}
+          text: |
+            {{ range .Alerts }}
+            *Summary:* {{ .Annotations.summary }}
+            *Severity:* :red_circle: {{ .Labels.severity | toUpper }}
+            *Namespace:* {{ .Labels.namespace }}
+            *Pod:* {{ .Labels.pod }}
+            {{ if .Annotations.description }}*Details:* {{ .Annotations.description }}{{ end }}
+            {{ if .Annotations.runbook }}*Runbook:* <{{ .Annotations.runbook }}|Click here>{{ end }}
+            ---
+            {{ end }}
 
-        # ----------------------------------------------------------------
-        # Critical alerts → Slack #alerts-critical AND email
-        # continue: true means the alert also falls through to next routes
-        # ----------------------------------------------------------------
-        - matchers:
-            - severity = "critical"
-          receiver: slack-critical
-          group_wait: 10s           # respond faster to critical alerts
-          repeat_interval: 1h       # remind every hour while critical
-          continue: true            # also match next routes
+    # Email — critical alerts only
+    - name: email-critical
+      emailConfigs:
+        - to: "oncall@example.com"
+          from: "alertmanager@example.com"
+          smarthost: "smtp.example.com:587"
+          authUsername: "alertmanager@example.com"
+          authPassword:
+            name: alertmanager-smtp
+            key: password
+          requireTLS: true
+          sendResolved: true
+          html: |
+            <h2 style="color:{{ if eq .Status "firing" }}red{{ else }}green{{ end }}">
+              [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}
+            </h2>
+            <p><b>Namespace:</b> {{ .CommonLabels.namespace }}</p>
+            {{ range .Alerts }}
+            <hr/>
+            <p><b>Summary:</b> {{ .Annotations.summary }}</p>
+            <p><b>Description:</b> {{ .Annotations.description }}</p>
+            {{ if .Annotations.runbook }}
+            <p><a href="{{ .Annotations.runbook }}">View Runbook</a></p>
+            {{ end }}
+            {{ end }}
+          headers:
+            - key: Subject
+              value: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} in {{ .CommonLabels.namespace }}'
 
-        # ----------------------------------------------------------------
-        # Critical alerts → email in addition to Slack
-        # (only matches because continue: true on the route above)
-        # ----------------------------------------------------------------
-        - matchers:
-            - severity = "critical"
-          receiver: email-critical
+  # ------------------------------------------------------------------
+  # INHIBITION RULES
+  # ------------------------------------------------------------------
+  inhibitRules:
+    # Suppress WARNING alerts when a CRITICAL alert fires for the same
+    # namespace and alertname — avoids double notification
+    - sourceMatch:
+        - name: severity
+          value: critical
+          matchType: "="
+      targetMatch:
+        - name: severity
+          value: warning
+          matchType: "="
+      equal: [namespace, alertname]
 
-        # ----------------------------------------------------------------
-        # Warning alerts → Slack #alerts channel (already the default,
-        # but listed explicitly for clarity)
-        # ----------------------------------------------------------------
-        - matchers:
-            - severity = "warning"
-          receiver: slack-warnings
-
-    # ==================================================================
-    # RECEIVERS
-    # ==================================================================
-    receivers:
-      # Discard receiver — used for Watchdog and other noise alerts
-      - name: "null"
-
-      # ------------------------------------------------------------------
-      # Slack — #alerts channel (warnings)
-      # ------------------------------------------------------------------
-      - name: slack-warnings
-        slack_configs:
-          - channel: "#alerts"
-            username: "Alertmanager"
-            icon_emoji: ":warning:"
-            send_resolved: true
-            title: |
-              [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}]
-              {{ .CommonLabels.alertname }} — {{ .CommonLabels.namespace }}
-            text: |
-              {{ range .Alerts }}
-              *Summary:* {{ .Annotations.summary }}
-              *Severity:* {{ .Labels.severity }}
-              *Namespace:* {{ .Labels.namespace }}
-              {{ if .Annotations.description }}*Details:* {{ .Annotations.description }}{{ end }}
-              {{ if .Annotations.runbook }}*Runbook:* {{ .Annotations.runbook }}{{ end }}
-              ---
-              {{ end }}
-
-      # ------------------------------------------------------------------
-      # Slack — #alerts-critical channel (critical only)
-      # ------------------------------------------------------------------
-      - name: slack-critical
-        slack_configs:
-          - channel: "#alerts-critical"
-            username: "Alertmanager"
-            icon_emoji: ":fire:"
-            send_resolved: true
-            title: |
-              :fire: [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}]
-              {{ .CommonLabels.alertname }} — {{ .CommonLabels.namespace }}
-            text: |
-              {{ range .Alerts }}
-              *Summary:* {{ .Annotations.summary }}
-              *Severity:* :red_circle: {{ .Labels.severity | toUpper }}
-              *Namespace:* {{ .Labels.namespace }}
-              *Pod:* {{ .Labels.pod }}
-              {{ if .Annotations.description }}*Details:* {{ .Annotations.description }}{{ end }}
-              {{ if .Annotations.runbook }}*Runbook:* <{{ .Annotations.runbook }}|Click here>{{ end }}
-              ---
-              {{ end }}
-
-      # ------------------------------------------------------------------
-      # Email — critical alerts only
-      # ------------------------------------------------------------------
-      - name: email-critical
-        email_configs:
-          - to: "oncall@example.com"
-            send_resolved: true
-            html: |
-              <h2 style="color:{{ if eq .Status "firing" }}red{{ else }}green{{ end }}">
-                [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}
-              </h2>
-              <p><b>Namespace:</b> {{ .CommonLabels.namespace }}</p>
-              {{ range .Alerts }}
-              <hr/>
-              <p><b>Summary:</b> {{ .Annotations.summary }}</p>
-              <p><b>Description:</b> {{ .Annotations.description }}</p>
-              {{ if .Annotations.runbook }}
-              <p><a href="{{ .Annotations.runbook }}">View Runbook</a></p>
-              {{ end }}
-              {{ end }}
-            headers:
-              Subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} in {{ .CommonLabels.namespace }}'
-
-    # ==================================================================
-    # INHIBITION RULES
-    # ==================================================================
-    inhibit_rules:
-      # Suppress WARNING alerts when a CRITICAL alert fires for the same
-      # namespace and alertname — avoids double notification
-      - source_matchers:
-          - severity = "critical"
-        target_matchers:
-          - severity = "warning"
-        equal:
-          - namespace
-          - alertname
-
-      # Suppress pod-level alerts when the node is down
-      # (the node failure is the root cause, not the pods)
-      - source_matchers:
-          - alertname = "NodeDown"
-        target_matchers:
-          - alertname =~ "PodCrashLooping|ContainerOOMKilled|DeploymentNotAvailable"
-        equal:
-          - node
+    # Suppress pod-level alerts when their node is NotReady (the node failure is
+    # the root cause). KubeNodeNotReady comes from the kube-prometheus-stack default
+    # rules and carries a `node` label; the pod alerts below add `node` through a
+    # join with kube_pod_info, so `equal: [node]` works.
+    - sourceMatch:
+        - name: alertname
+          value: KubeNodeNotReady
+          matchType: "="
+      targetMatch:
+        - name: alertname
+          value: "PodCrashLooping|PodNotReady"
+          matchType: "=~"
+      equal: [node]
 
 ---
 # ==============================================================================
 # 2. CUSTOM PROMETHEUSRULE
 # ==============================================================================
-# The Prometheus Operator picks this up automatically because of the
-# "release: kube-prometheus-stack" label matching the ruleSelector.
+# With `ruleSelectorNilUsesHelmValues: false` (set in prometheus-values.yaml) the
+# Prometheus Operator picks up every PrometheusRule in the cluster. If you keep the
+# chart default instead (ruleSelectorNilUsesHelmValues: true), only rules carrying
+# the label `release: <helm release name>` are selected, which is why the label
+# below is kept.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: k3s-custom-rules
   namespace: monitoring
   labels:
-    # This label MUST match the Prometheus ruleSelector
+    # Matches the chart's default ruleSelector (release name); harmless otherwise
     release: kube-prometheus-stack
     app: kube-prometheus-stack
 spec:
@@ -316,8 +343,11 @@ spec:
     - name: pod.alerts
       rules:
         - alert: PodCrashLooping
+          # The join with kube_pod_info adds the `node` label, which the
+          # KubeNodeNotReady inhibit rule uses (equal: [node]).
           expr: |
-            rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 3
+            (rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 3)
+            * on (namespace, pod) group_left (node) kube_pod_info
           for: 5m
           labels:
             severity: critical
@@ -330,7 +360,8 @@ spec:
 
         - alert: PodNotReady
           expr: |
-            kube_pod_status_ready{condition="false", namespace!="kube-system"} == 1
+            (kube_pod_status_ready{condition="false", namespace!="kube-system"} == 1)
+            * on (namespace, pod) group_left (node) kube_pod_info
           for: 10m
           labels:
             severity: warning

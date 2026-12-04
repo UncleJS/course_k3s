@@ -7,7 +7,7 @@
 #
 # This file contains:
 #   1. AppProject — defines allowed sources and destinations for a team
-#   2. Application — deploys nginx via Helm chart with automated sync
+#   2. Application — deploys podinfo via Helm chart with automated sync
 
 # ==============================================================================
 # 1. APPPROJECT — scopes what an Application can access
@@ -19,38 +19,42 @@
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: nginx-project
+  name: podinfo-project
   namespace: argocd
   # Finalizer prevents accidental deletion of a project with Applications
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  description: "Project for nginx demo applications"
+  description: "Project for podinfo demo applications"
 
   # ---- Allowed Git/Helm source repositories ----
   # Only Applications in this project can use these repos as sources
   sourceRepos:
-    - "https://helm.nginx.com/stable"       # nginx Helm repo
-    - "https://github.com/PLACEHOLDER_ORG/*" # any repo in your GitHub org
-    - "https://charts.helm.sh/stable"        # stable Helm charts
+    - "https://stefanprodan.github.io/podinfo"  # podinfo Helm repo
+    - "https://github.com/PLACEHOLDER_ORG/*"    # any repo in your GitHub org
 
   # ---- Allowed destination clusters and namespaces ----
   # '*' matches all namespaces; use specific namespaces in production
   destinations:
     - namespace: default
       server: https://kubernetes.default.svc
-    - namespace: nginx
+    - namespace: podinfo
       server: https://kubernetes.default.svc
-    - namespace: nginx-*            # wildcard namespace matching
+    - namespace: podinfo-*          # wildcard namespace matching
       server: https://kubernetes.default.svc
 
   # ---- Cluster resource allow list ----
   # Restricts which cluster-scoped resources Applications in this project can manage
+  # podinfo itself only creates namespaced resources, but CreateNamespace=true
+  # (see syncOptions below) needs the Namespace kind. Anything not listed here is
+  # denied for cluster-scoped kinds.
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace            # allow creating namespaces
-    - group: "networking.k8s.io"
-      kind: IngressClass
+  # LAB ONLY: to allow every cluster-scoped kind instead, replace the list above with
+  #   - group: "*"
+  #     kind: "*"
+  # Do not do that in production; it lets the project manage ClusterRoles, CRDs, etc.
 
   # ---- Namespace resource allow/deny lists ----
   # By default all namespace-scoped resources are allowed
@@ -65,8 +69,8 @@ spec:
     - name: developer
       description: "Read-only access to sync status"
       policies:
-        - p, proj:nginx-project:developer, applications, get, nginx-project/*, allow
-        - p, proj:nginx-project:developer, applications, sync, nginx-project/*, allow
+        - p, proj:podinfo-project:developer, applications, get, podinfo-project/*, allow
+        - p, proj:podinfo-project:developer, applications, sync, podinfo-project/*, allow
       groups:
         - your-github-org:developers  # maps to a GitHub org team (with Dex SSO)
 
@@ -82,12 +86,12 @@ spec:
 
 ---
 # ==============================================================================
-# 2. APPLICATION — deploys nginx via Helm with automated sync
+# 2. APPLICATION — deploys podinfo via Helm with automated sync
 # ==============================================================================
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: nginx-helm-demo
+  name: podinfo-helm-demo
   namespace: argocd
   # Cascade deletion: when this Application is deleted, ArgoCD deletes all
   # managed resources in the cluster. Remove this finalizer to retain resources.
@@ -95,46 +99,40 @@ metadata:
     - resources-finalizer.argocd.argoproj.io
   # Optional labels for organizing applications in the UI
   labels:
-    app.kubernetes.io/name: nginx-helm-demo
+    app.kubernetes.io/name: podinfo-helm-demo
     environment: demo
     team: platform
 spec:
   # ---- Project this application belongs to ----
-  project: nginx-project
+  project: podinfo-project
 
   # ---- Source: where to get the application manifests / chart ----
   source:
     # Helm chart repository URL
-    repoURL: https://helm.nginx.com/stable
+    repoURL: https://stefanprodan.github.io/podinfo
     # Chart name
-    chart: nginx-ingress
-    # Chart version constraint — tracks latest patch release within 0.x
-    targetRevision: "0.x"
+    chart: podinfo
+    # Pinned chart version. Argo CD also accepts constraints such as "6.x".
+    targetRevision: 6.17.0
 
     # ---- Helm-specific configuration ----
     helm:
       # Release name (defaults to Application name if not set)
-      releaseName: nginx-demo
+      releaseName: podinfo-demo
 
       # Values passed to the chart (equivalent to --set or -f values.yaml)
       values: |
-        controller:
-          replicaCount: 1
-          image:
-            pullPolicy: IfNotPresent
-          resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              cpu: 200m
-              memory: 128Mi
-          service:
-            type: ClusterIP
-          config:
-            entries:
-              proxy-connect-timeout: "10s"
-              proxy-read-timeout: "60s"
+        replicaCount: 1
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        service:
+          type: ClusterIP
+          port: 9898
 
       # Alternatively, reference a values file in a Git repo:
       # valueFiles:
@@ -153,7 +151,7 @@ spec:
   destination:
     # In-cluster deployment (the cluster ArgoCD is running in)
     server: https://kubernetes.default.svc
-    namespace: default
+    namespace: podinfo
     # For external clusters, use the cluster URL registered with ArgoCD:
     # server: https://production-cluster.example.com:6443
 
@@ -204,7 +202,7 @@ spec:
   # ---- Ignore differences ----
   # Prevents ArgoCD from marking the app OutOfSync for expected runtime changes
   ignoreDifferences:
-    # HPA manages replicas at runtime — ignore spec.replicas
+    # An HPA (if you enable one) manages replicas at runtime — ignore spec.replicas
     - group: apps
       kind: Deployment
       jsonPointers:
@@ -218,6 +216,6 @@ spec:
   # ---- Info links shown in the ArgoCD UI ----
   info:
     - name: Grafana Dashboard
-      value: https://grafana.example.com/d/nginx-dashboard
+      value: https://grafana.example.com/d/podinfo-dashboard
     - name: Runbook
-      value: https://wiki.example.com/runbooks/nginx
+      value: https://wiki.example.com/runbooks/podinfo

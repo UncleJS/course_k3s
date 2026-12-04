@@ -8,7 +8,7 @@
 # This file contains three Flux resources:
 #   1. GitRepository — source for your own application repo
 #   2. Kustomization — deploys from clusters/my-cluster/ path in that repo
-#   3. HelmRepository + HelmRelease — deploys nginx via Helm (self-contained example)
+#   3. HelmRepository + HelmRelease — deploys podinfo via Helm (self-contained example)
 
 # ==============================================================================
 # 1. GITREPOSITORY — points to your application Git repository
@@ -120,14 +120,14 @@ spec:
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
-  name: nginx-stable
+  name: podinfo
   namespace: flux-system
 spec:
   # ---- How often to check for new chart versions ----
   interval: 1h
 
   # ---- Helm repository URL ----
-  url: https://helm.nginx.com/stable
+  url: https://stefanprodan.github.io/podinfo
 
   # ---- For OCI-based Helm repos (e.g., GHCR) ----
   # type: oci
@@ -142,7 +142,7 @@ spec:
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: nginx
+  name: podinfo
   namespace: default
 spec:
   # ---- How often to reconcile the Helm release ----
@@ -152,40 +152,40 @@ spec:
   chart:
     spec:
       # Chart name within the HelmRepository
-      chart: nginx-ingress
+      chart: podinfo
       # Semantic version constraint — tracks latest matching version
-      version: ">=0.18.0 <1.0.0"
+      version: ">=6.17.0 <7.0.0"
       sourceRef:
         kind: HelmRepository
-        name: nginx-stable
+        name: podinfo
         namespace: flux-system
       # How often to check for new chart versions
       interval: 1h
 
   # ---- Helm values (equivalent to values.yaml passed to helm install) ----
   values:
-    controller:
-      replicaCount: 1         # single replica for dev/small clusters
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 200m
-          memory: 128Mi
-      service:
-        type: ClusterIP       # change to LoadBalancer or NodePort for external access
+    replicaCount: 1           # single replica for dev/small clusters
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+    service:
+      type: ClusterIP         # change to LoadBalancer or NodePort for external access
+      port: 9898
 
   # ---- Values from a Secret or ConfigMap ----
   # These are merged with the inline values above (inline takes precedence)
   # valuesFrom:
   #   - kind: Secret
-  #     name: nginx-helm-secrets
+  #     name: podinfo-helm-secrets
   #     valuesKey: values.yaml
 
   # ---- Install behaviour ----
   install:
-    createNamespace: true     # create the target namespace if it doesn't exist
+    createNamespace: true     # create the target namespace if it doesn't exist if it doesn't exist
     remediation:
       retries: 3              # retry failed installs up to 3 times before giving up
 

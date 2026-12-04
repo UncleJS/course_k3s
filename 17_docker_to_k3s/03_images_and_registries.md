@@ -96,13 +96,13 @@ Multi-stage Dockerfiles are the standard approach to producing small, production
 
 ```dockerfile
 # Stage 1: build dependencies (cached unless package files change)
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --only=production
 
 # Stage 2: build the app (cached unless source changes)
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -110,7 +110,7 @@ COPY . .
 RUN npm run build
 
 # Stage 3: minimal runtime image
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
@@ -161,8 +161,8 @@ flowchart LR
 BuildKit's `--mount=type=cache` dramatically speeds up repeated builds by caching package manager directories between builds. This is especially important in CI pipelines.
 
 ```dockerfile
-# syntax=docker/dockerfile:1.5
-FROM node:20-alpine AS builder
+# syntax=docker/dockerfile:1
+FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 
@@ -176,7 +176,7 @@ RUN npm run build
 
 ```dockerfile
 # Python example
-FROM python:3.12-slim AS builder
+FROM python:3.14-slim AS builder
 WORKDIR /app
 COPY requirements.txt .
 
@@ -189,10 +189,10 @@ COPY . .
 ```bash
 # Enable BuildKit for older Docker versions
 export DOCKER_BUILDKIT=1
-docker build -t myapp:latest .
+docker build -t myapp:1.0.0 .
 
 # With docker buildx (always uses BuildKit)
-docker buildx build -t myapp:latest .
+docker buildx build -t myapp:1.0.0 .
 ```
 
 > **vs Podman/Buildah:** Podman also supports `--mount=type=cache` in Containerfiles. The syntax is identical — this is an OCI spec feature. See Module 16 Lesson 03 for Podman-specific cache details.
@@ -250,20 +250,20 @@ jobs:
       packages: write   # needed to push to GHCR
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -310,7 +310,7 @@ imagePullSecrets:
 
 ```dockerfile
 # FROM scratch — pure static binary (Go example)
-FROM golang:1.22-alpine AS builder
+FROM golang:1.27-alpine AS builder
 WORKDIR /app
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o taskr-web .
@@ -324,13 +324,13 @@ ENTRYPOINT ["/taskr-web"]
 
 ```dockerfile
 # distroless — Node.js app with no shell
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --only=production
 COPY . .
 
-FROM gcr.io/distroless/nodejs20-debian12
+FROM gcr.io/distroless/nodejs24-debian13
 WORKDIR /app
 COPY --from=builder /app .
 EXPOSE 3000
@@ -375,7 +375,7 @@ flowchart TD
 docker buildx build \
   --cache-from type=gha \
   --cache-to type=gha,mode=max \
-  -t ghcr.io/myorg/taskr-web:latest \
+  -t ghcr.io/myorg/taskr-web:1.0.0 \
   --push .
 
 # Registry-based cache (works in any CI)
@@ -399,19 +399,19 @@ docker buildx build \
 ```bash
 # Docker Hub
 docker login                                    # prompts for credentials
-docker tag taskr-web:latest myuser/taskr-web:1.2.3
+docker tag taskr-web:1.0.0 myuser/taskr-web:1.2.3
 docker push myuser/taskr-web:1.2.3
 
 # GHCR
 echo $GITHUB_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
-docker tag taskr-web:latest ghcr.io/myorg/taskr-web:1.2.3
+docker tag taskr-web:1.0.0 ghcr.io/myorg/taskr-web:1.2.3
 docker push ghcr.io/myorg/taskr-web:1.2.3
 
 # AWS ECR
 aws ecr get-login-password --region us-east-1 \
   | docker login --username AWS --password-stdin \
     123456789.dkr.ecr.us-east-1.amazonaws.com
-docker tag taskr-web:latest \
+docker tag taskr-web:1.0.0 \
   123456789.dkr.ecr.us-east-1.amazonaws.com/taskr-web:1.2.3
 docker push \
   123456789.dkr.ecr.us-east-1.amazonaws.com/taskr-web:1.2.3
@@ -430,7 +430,7 @@ docker push \
 ```bash
 # Install cosign
 brew install cosign   # macOS
-# or: go install github.com/sigstore/cosign/v2/cmd/cosign@latest
+# or: go install github.com/sigstore/cosign/v3/cmd/cosign@v3.1.6
 
 # Keyless signing (in CI with OIDC — GitHub Actions, etc.)
 cosign sign ghcr.io/myorg/taskr-web:1.2.3
@@ -478,7 +478,7 @@ spec:
 
 ```bash
 # Scan a local image before pushing
-trivy image taskr-web:latest
+trivy image taskr-web:1.0.0
 
 # Scan a remote image
 trivy image ghcr.io/myorg/taskr-web:1.2.3
@@ -493,7 +493,7 @@ trivy image --exit-code 1 --severity CRITICAL ghcr.io/myorg/taskr-web:1.2.3
 ```yaml
 # GitHub Actions integration
 - name: Scan image with Trivy
-  uses: aquasecurity/trivy-action@master
+  uses: aquasecurity/trivy-action@v0.36.0
   with:
     image-ref: ghcr.io/myorg/taskr-web:${{ github.ref_name }}
     format: sarif
@@ -561,7 +561,7 @@ Docker "Official Images" (e.g., `nginx`, `postgres`, `node`) are maintained by D
 
 ```bash
 # Check Docker Hub image provenance
-docker trust inspect --pretty docker.io/library/node:20-alpine
+docker trust inspect --pretty docker.io/library/node:26-alpine
 
 # View image build attestations (BuildKit provenance)
 docker buildx imagetools inspect --format \
@@ -640,7 +640,7 @@ Mutable tags (`:latest`, `:main`) combined with `imagePullPolicy: IfNotPresent` 
 spec:
   containers:
     - name: web
-      image: ghcr.io/myorg/taskr-web:latest
+      image: ghcr.io/myorg/taskr-web:1.0.0
       imagePullPolicy: IfNotPresent   # default for non-latest tags; explicit here for clarity
 
 # ✅ Good — immutable tag forces fresh pull on new rollout
@@ -707,14 +707,14 @@ For nodes without internet access, pre-load images into the k3s containerd store
 # On a machine WITH internet access:
 # 1. Pull the images with Docker
 docker pull ghcr.io/myorg/taskr-web:1.2.3
-docker pull postgres:16-alpine
-docker pull redis:7-alpine
+docker pull postgres:18-alpine
+docker pull redis:8-alpine
 
 # 2. Save all images to a single archive
 docker save \
   ghcr.io/myorg/taskr-web:1.2.3 \
-  postgres:16-alpine \
-  redis:7-alpine \
+  postgres:18-alpine \
+  redis:8-alpine \
   -o taskr-images.tar
 
 # 3. Transfer to the air-gapped node
@@ -805,14 +805,14 @@ brew install trivy    # macOS
 mkdir -p ~/lab-taskr-web && cd ~/lab-taskr-web
 
 cat > Dockerfile <<'EOF'
-# syntax=docker/dockerfile:1.5
-FROM node:20-alpine AS deps
+# syntax=docker/dockerfile:1
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --only=production
 
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -820,7 +820,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 RUN npm run build 2>/dev/null || echo "No build step"
 
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules

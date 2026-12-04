@@ -240,10 +240,10 @@ kubectl create namespace argocd
 ### Install
 
 ```bash
-# --version pins the chart (use a concrete version like 6.7.11 in production)
+# --version pins the chart: argo-cd chart 10.20.4 = Argo CD v3.6.4
 helm install argocd argo/argo-cd \
   --namespace argocd \
-  --version '6.7.*' \
+  --version 10.20.4 \
   --set server.service.type=NodePort \
   --set server.service.nodePortHttp=30080 \
   --set server.service.nodePortHttps=30443
@@ -265,8 +265,10 @@ server:
     limits:
       cpu: 500m
       memory: 256Mi
-  extraArgs:
-    - --insecure   # disable TLS termination at argocd-server (let Traefik handle it)
+
+configs:
+  params:
+    server.insecure: true   # serve plain HTTP from argocd-server (let Traefik terminate TLS)
 
 repoServer:
   resources:
@@ -308,6 +310,7 @@ redis:
 ```bash
 helm install argocd argo/argo-cd \
   --namespace argocd \
+  --version 10.20.4 \
   --values argocd-values.yaml
 ```
 
@@ -366,7 +369,7 @@ spec:
     certResolver: letsencrypt
 ```
 
-> Set `server.extraArgs: ["--insecure"]` when TLS is terminated at the ingress layer.
+> Set `configs.params."server.insecure": true` (the `--insecure` flag) when TLS is terminated at the ingress layer.
 
 ### Standard Kubernetes Ingress
 
@@ -380,7 +383,6 @@ metadata:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    nginx.ingress.kubernetes.io/ssl-passthrough: "true"   # if using nginx
 spec:
   ingressClassName: traefik
   tls:
@@ -488,13 +490,12 @@ spec:
 
   # Alternative: Helm chart source
   # source:
-  #   repoURL: https://charts.nginx.com/stable
-  #   chart: nginx-ingress
-  #   targetRevision: "0.18.x"
+  #   repoURL: https://stefanprodan.github.io/podinfo
+  #   chart: podinfo
+  #   targetRevision: 6.17.0
   #   helm:
   #     values: |
-  #       controller:
-  #         replicaCount: 2
+  #       replicaCount: 2
 
   # ---- Destination: where to deploy ----
   destination:
@@ -616,8 +617,8 @@ Custom health checks can be written in Lua.
 ### Install the CLI
 
 ```bash
-# Linux
-curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+# Linux (pinned to v3.6.4; newer releases: https://github.com/argoproj/argo-cd/releases)
+curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/download/v3.6.4/argocd-linux-amd64
 chmod +x argocd
 sudo mv argocd /usr/local/bin/
 
@@ -643,6 +644,7 @@ argocd logout argocd.example.com
 ```bash
 # List all applications
 argocd app list
+kubectl get pods -n podinfo   # podinfo listens on 9898
 
 # Get detailed status of an app
 argocd app get nginx-demo
@@ -730,10 +732,11 @@ argocd login localhost:8080 \
 kubectl apply -f labs/argocd-application.yaml
 
 # 6. Watch sync
-argocd app get nginx-helm-demo --watch
+argocd app get podinfo-helm-demo --watch
 
 # 7. Check health
 argocd app list
+kubectl get pods -n podinfo   # podinfo listens on 9898
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

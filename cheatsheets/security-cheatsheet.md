@@ -260,7 +260,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: app
-      image: myapp:latest
+      image: myapp:1.0.0
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -318,12 +318,12 @@ spec:
 
 ```bash
 # Install kubeseal CLI
-wget https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.26.0/kubeseal-0.26.0-linux-amd64.tar.gz
+wget https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
 tar xzf kubeseal-*.tar.gz && sudo mv kubeseal /usr/local/bin/
 
 # Install controller (Helm)
 helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
-helm install sealed-secrets sealed-secrets/sealed-secrets -n kube-system
+helm install sealed-secrets sealed-secrets/sealed-secrets --version 2.22.0 -n kube-system
 
 # Seal a secret
 kubectl create secret generic db-creds \
@@ -356,15 +356,15 @@ kubectl create secret generic db-creds --dry-run=client -o yaml \
 
 ```bash
 # Install Trivy
-wget https://github.com/aquasecurity/trivy/releases/download/v0.50.0/trivy_0.50.0_Linux-64bit.tar.gz
+wget https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
 tar xzf trivy_*.tar.gz && sudo mv trivy /usr/local/bin/
 
 # Scan image
-trivy image nginx:latest
-trivy image --severity HIGH,CRITICAL nginx:latest
+trivy image nginx:1.30-alpine
+trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 
 # Scan with SBOM output
-trivy image --format cyclonedx nginx:latest
+trivy image --format cyclonedx nginx:1.30-alpine
 
 # Scan Kubernetes cluster
 trivy k8s --report summary cluster
@@ -378,7 +378,7 @@ IMAGE=$(kubectl get pod <name> -o jsonpath='{.spec.containers[0].image}')
 trivy image $IMAGE
 
 # CI pipeline scan (fail on HIGH+)
-trivy image --exit-code 1 --severity HIGH,CRITICAL myapp:latest
+trivy image --exit-code 1 --severity HIGH,CRITICAL myapp:1.0.0
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -387,11 +387,14 @@ trivy image --exit-code 1 --severity HIGH,CRITICAL myapp:latest
 
 ```bash
 # Run kube-bench as pod
-kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/main/job.yaml
+kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 kubectl logs job/kube-bench
 
+# k3s: use the native k3s benchmark (binary install)
+sudo kube-bench --benchmark k3s-cis-1.11
+
 # Run specific checks
-kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/main/job-master.yaml
+kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job-master.yaml
 kubectl logs job/kube-bench-master
 
 # Run locally (must be on cluster node)

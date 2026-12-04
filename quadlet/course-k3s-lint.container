@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
+# Why no .build unit: a .build unit needs an absolute build-context path, and
+# these units are copied to ~/.config/containers/systemd/, away from the repo.
+# scripts/build.sh runs "podman build" from the repo root instead; this unit
+# only runs the already-built image (Pull=never).
+[Unit]
+Description=k3s course validation (shellcheck, yamllint, kubeconform, helm, markdown)
+
+[Container]
+Image=localhost/course-k3s-lint:latest
+Pull=never
+ContainerName=course-k3s-lint
+Label=io.unclejs.repo=course_k3s
+Volume=course-k3s-lint-cache.volume:/cache
+
+[Service]
+Type=oneshot
+RemainAfterExit=no

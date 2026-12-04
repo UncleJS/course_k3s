@@ -244,7 +244,7 @@ Flux's `HelmRelease` CRD provides full lifecycle management for Helm charts with
 ### Full HelmRelease example
 
 ```yaml
-apiVersion: helm.toolkit.fluxcd.io/v2beta2
+apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: kube-prometheus-stack
@@ -255,7 +255,7 @@ spec:
   chart:
     spec:
       chart: kube-prometheus-stack
-      version: ">=58.0.0 <60.0.0"   # semantic version constraint
+      version: ">=94.0.0 <95.0.0"   # semantic version constraint (chart 94.5.0 at time of writing)
       sourceRef:
         kind: HelmRepository
         name: prometheus-community
@@ -266,7 +266,8 @@ spec:
   # 1. Inline values (highest precedence)
   values:
     grafana:
-      adminPassword: "${GRAFANA_PASSWORD}"   # from valuesFrom Secret
+      admin:
+        existingSecret: grafana-admin-credentials   # Secret created by Sealed Secrets (see below)
 
   # 2. ValuesFrom — reference a Secret or ConfigMap
   valuesFrom:
@@ -301,7 +302,7 @@ spec:
 ### HelmRepository source
 
 ```yaml
-apiVersion: source.toolkit.fluxcd.io/v1beta2
+apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
   name: prometheus-community
@@ -362,7 +363,7 @@ sequenceDiagram
 ```
 apps/my-app/
 ├── base/
-│   ├── deployment.yaml       ← image: my-app:latest (placeholder)
+│   ├── deployment.yaml       ← image: my-app:0.0.0 (placeholder, overridden per overlay)
 │   ├── service.yaml
 │   └── kustomization.yaml
 └── overlays/
@@ -474,7 +475,7 @@ flowchart TD
 
 ```yaml
 # 1. ImageRepository — tells the reflector what registry to scan
-apiVersion: image.toolkit.fluxcd.io/v1beta2
+apiVersion: image.toolkit.fluxcd.io/v1
 kind: ImageRepository
 metadata:
   name: my-app
@@ -485,7 +486,7 @@ spec:
 
 ---
 # 2. ImagePolicy — which tag should be used
-apiVersion: image.toolkit.fluxcd.io/v1beta2
+apiVersion: image.toolkit.fluxcd.io/v1
 kind: ImagePolicy
 metadata:
   name: my-app
@@ -499,7 +500,7 @@ spec:
 
 ---
 # 3. ImageUpdateAutomation — commits the tag to Git
-apiVersion: image.toolkit.fluxcd.io/v1beta1
+apiVersion: image.toolkit.fluxcd.io/v1
 kind: ImageUpdateAutomation
 metadata:
   name: my-app
@@ -542,7 +543,7 @@ The `# {"$imagepolicy": "..."}` comment is a machine-readable marker. The image-
 
 ## Secrets in GitOps with Sealed Secrets
 
-Storing plaintext secrets in Git is a critical security risk. **Sealed Secrets** (by Bitnami/Broadcom) encrypts secrets with a cluster-bound key so they are safe to commit.
+Storing plaintext secrets in Git is a critical security risk. **Sealed Secrets** (from the bitnami-labs project, VMware/Broadcom) encrypts secrets with a cluster-bound key so they are safe to commit.
 
 ### How Sealed Secrets works
 
@@ -562,17 +563,17 @@ flowchart LR
 helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
 helm install sealed-secrets sealed-secrets/sealed-secrets \
   --namespace kube-system \
+  --version 2.22.0 \
   --set fullnameOverride=sealed-secrets-controller
 ```
 
 ### Install kubeseal CLI
 
 ```bash
-# Linux
-curl -sSL https://github.com/bitnami-labs/sealed-secrets/releases/latest/download/kubeseal-linux-amd64 \
-  -o kubeseal
-chmod +x kubeseal
-sudo mv kubeseal /usr/local/bin/
+# Linux (pinned; newer releases: https://github.com/bitnami-labs/sealed-secrets/releases)
+curl -sSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz \
+  | tar xz kubeseal
+sudo install -m 755 kubeseal /usr/local/bin/kubeseal
 ```
 
 ### Create a Sealed Secret
@@ -611,6 +612,7 @@ metadata:
   namespace: monitoring
 spec:
   encryptedData:
+    admin-user: AgBx2kLQ... (encrypted blob)
     admin-password: AgBy8hCE... (encrypted blob)
   template:
     metadata:
@@ -620,13 +622,19 @@ spec:
 ```
 
 ```yaml
-# HelmRelease references the decrypted Secret
+# HelmRelease references the decrypted Secret. The kube-prometheus-stack chart can read
+# the admin credentials from it directly (the Secret needs admin-user and admin-password keys):
 spec:
-  valuesFrom:
-    - kind: Secret
-      name: grafana-admin-credentials
-      valuesKey: admin-password
-      targetPath: grafana.adminPassword
+  values:
+    grafana:
+      admin:
+        existingSecret: grafana-admin-credentials
+# Alternative for charts without an existingSecret option: valuesFrom with targetPath
+#   valuesFrom:
+#     - kind: Secret
+#       name: grafana-admin-credentials
+#       valuesKey: admin-password
+#       targetPath: grafana.adminPassword
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

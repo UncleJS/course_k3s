@@ -156,8 +156,8 @@ sudo cat /etc/cni/net.d/*.conflist | grep -i type
 
 # Quick test: apply a deny-all policy and verify it is enforced
 kubectl create namespace netpol-test
-kubectl run server --image=nginx:alpine -n netpol-test
-kubectl run client --image=busybox:1.36 -n netpol-test -- sleep 3600
+kubectl run server --image=nginx:1.30-alpine -n netpol-test
+kubectl run client --image=busybox:1.38 -n netpol-test -- sleep 3600
 kubectl wait --for=condition=ready pod/server -n netpol-test
 
 # Before policy: should succeed
@@ -1025,7 +1025,7 @@ cilium policy get
 
 # 5. Test actual connectivity from a controlled source pod
 kubectl run test-client \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   --namespace=source-namespace \
   --rm -it \
   -- wget -qO- --timeout=3 http://target-service.target-namespace:8080
@@ -1107,100 +1107,35 @@ flowchart TD
 # Stock k3s qualifies (built-in controller). Only fails if installed
 # with --disable-network-policy or a CNI lacking a policy engine.
 
-# Apply all demo resources
+# Apply all demo resources. The manifest creates nginx (unprivileged, port 8080),
+# a busybox client, and the policies deny-all, allow-dns, allow-internal
+# (ingress to nginx) and allow-client-egress (egress from the client).
 kubectl apply -f labs/network-policy-deny-all.yaml
 
-# Verify the nginx pod is running
+# Verify the pods are running
 kubectl get pods -n netpol-demo
 
-# Test 1: client pod can reach nginx (should succeed before deny-all)
+# Test 1: DNS works (allow-dns is active)
+kubectl exec -n netpol-demo deploy/client -- nslookup nginx-svc
+
+# Test 2: client can reach nginx (allow-client-egress + allow-internal)
 kubectl exec -n netpol-demo deploy/client -- \
-  curl -s --max-time 3 http://nginx-svc
+  wget -qO- --timeout=3 http://nginx-svc   # should return the nginx welcome page
 
-# Test 2: after applying deny-all, client cannot reach nginx
-kubectl apply -f - <<EOF
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: deny-all-test
-  namespace: netpol-demo
-spec:
-  podSelector: {}
-  policyTypes: [Ingress, Egress]
-EOF
-
+# Test 3: client cannot reach the internet (deny-all blocks other egress)
 kubectl exec -n netpol-demo deploy/client -- \
-  curl -s --max-time 3 http://nginx-svc   # should timeout
+  wget -qO- --timeout=3 http://example.com   # should time out
 
-# Test 3: verify DNS is also blocked (expected with egress deny-all)
+# Test 4: remove the egress allow rule and watch Test 2 fail
+# (both ends of a new connection need a matching rule)
+kubectl delete networkpolicy allow-client-egress -n netpol-demo
 kubectl exec -n netpol-demo deploy/client -- \
-  nslookup nginx-svc   # should fail
+  wget -qO- --timeout=3 http://nginx-svc   # should time out
 
-# Test 4: apply allow-dns + allow-internal, client can reach nginx again
-kubectl apply -f - <<EOF
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-dns
-  namespace: netpol-demo
-spec:
-  podSelector: {}
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-internal
-  namespace: netpol-demo
-spec:
-  podSelector:
-    matchLabels:
-      app: nginx
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app: client
-      ports:
-        - protocol: TCP
-          port: 80
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-client-egress
-  namespace: netpol-demo
-spec:
-  podSelector:
-    matchLabels:
-      app: client
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: nginx
-      ports:
-        - protocol: TCP
-          port: 80
-EOF
-
+# Re-apply to restore access
+kubectl apply -f labs/network-policy-deny-all.yaml
 kubectl exec -n netpol-demo deploy/client -- \
-  curl -s --max-time 3 http://nginx-svc   # should succeed
+  wget -qO- --timeout=3 http://nginx-svc   # works again
 
 # List all policies in effect
 kubectl get networkpolicy -n netpol-demo
