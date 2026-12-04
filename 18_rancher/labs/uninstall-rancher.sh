@@ -8,6 +8,17 @@
 
 set -euo pipefail
 
+# sudo's secure_path on RHEL/Fedora/Rocky omits /usr/local/bin, where k3s puts
+# its kubectl symlink and get-helm installs helm. Add it so bare kubectl/helm
+# resolve under sudo, and fall back to the kubectl built into k3s.
+case ":${PATH}:" in
+  *:/usr/local/bin:*) ;;
+  *) PATH="${PATH}:/usr/local/bin"; export PATH ;;
+esac
+if ! command -v kubectl &>/dev/null && command -v k3s &>/dev/null; then
+  kubectl() { k3s kubectl "$@"; }
+fi
+
 # ──────────────────────────────────────────────
 #  Defaults
 # ──────────────────────────────────────────────
