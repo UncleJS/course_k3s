@@ -28,7 +28,7 @@
 
 ## Overview
 
-Developers migrating from Docker to k3s bring ingrained habits from years of `docker run`, `docker-compose up`, and Docker Desktop usage. Many of those habits work perfectly fine in Docker but silently break, cause security issues, or need a completely different solution in Kubernetes. This lesson catalogs the most common Docker-specific gotchas — not bugs, but **design decisions in Docker that don't translate to k3s** — and shows the correct k3s equivalent for each.
+Developers migrating from Docker to k3s bring ingrained habits from years of `docker run`, `docker compose up`, and Docker Desktop usage. Many of those habits work perfectly fine in Docker but silently break, cause security issues, or need a completely different solution in Kubernetes. This lesson catalogs the most common Docker-specific gotchas — not bugs, but **design decisions in Docker that don't translate to k3s** — and shows the correct k3s equivalent for each.
 
 ```mermaid
 mindmap
@@ -149,7 +149,7 @@ A very common Docker pattern mounts the Docker socket into a container to allow 
 # docker-compose.yml — DANGEROUS PATTERN
 services:
   ci-runner:
-    image: docker:dind
+    image: docker:29-dind
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock   # ← gives root on host
 ```
@@ -169,10 +169,12 @@ flowchart TD
 
 | Use case | Docker pattern | k3s alternative |
 |---|---|---|
-| Build images in CI | DinD / socket mount | Kaniko, Buildah in Pod, or external CI |
+| Build images in CI | DinD / socket mount | Rootless BuildKit, Buildah in a Pod, or external CI (Kaniko is archived) |
 | Run Docker commands in pipelines | `docker` CLI in container | `kubectl` + k3s Jobs / Tekton |
 | Collect container logs | Socket mount + Docker API | Kubernetes API + Fluentd / Loki |
 | Container metrics | `docker stats` | Metrics Server + Prometheus |
+
+> **Kaniko is archived.** Google archived `GoogleContainerTools/kaniko` in 2025 (last release v1.24.0); a fork is maintained by Chainguard. For new pipelines prefer rootless BuildKit (`moby/buildkit:rootless`) or Buildah in a Job, and treat the Kaniko examples below as a pattern, not a recommendation.
 
 ```yaml
 # Kaniko — build images in k3s without Docker daemon
@@ -187,10 +189,10 @@ spec:
       restartPolicy: Never
       containers:
         - name: kaniko
-          image: gcr.io/kaniko-project/executor:latest
+          image: gcr.io/kaniko-project/executor:v1.24.0
           args:
             - "--context=git://github.com/myorg/taskr"
-            - "--destination=ghcr.io/myorg/taskr-web:latest"
+            - "--destination=ghcr.io/myorg/taskr-web:1.0.0"
             - "--cache=true"
           volumeMounts:
             - name: kaniko-secret
@@ -282,12 +284,12 @@ spec:
 
 ## Compose v1 vs v2 Differences
 
-Docker Compose v1 (`docker-compose`, Python-based) and v2 (`docker compose`, Go-based plugin) have subtle differences that matter when using tools like Kompose to convert to Kubernetes manifests.
+Docker Compose v1 (`docker-compose`, Python-based) reached end of life in 2023. Its successor v2 (`docker compose`, Go-based plugin) is now at v5 and is what you get with Docker Engine 29. The two have subtle differences that matter when using tools like Kompose to convert to Kubernetes manifests.
 
-| Feature | Compose v1 | Compose v2 | k3s impact |
+| Feature | Feature | Compose v1 | Compose v2+ | k3s impact |
 |---|---|---|---|
-| Binary | `docker-compose` | `docker compose` | Kompose targets both; check your CI uses the right one |
-| `version:` field | Required (`"3.8"`) | Optional / ignored | `version:` is deprecated in v2; Kompose may warn |
+| Binary | `docker-compose` (EOL) | `docker compose` (v2 through v5) | Kompose targets both; check your CI uses the right one |
+| `version:` field | Required (`"3.8"`) | Obsolete — ignored with a warning | Drop the key; Compose v2 and current v5 follow the Compose Specification, which has no version |
 | `deploy:` block | Swarm-only (ignored locally) | Swarm-only | Kompose converts `deploy.replicas` → `replicas` |
 | `links:` field | Creates network alias | Deprecated | Use DNS service names in k3s; `links:` has no k8s equivalent |
 | `depends_on:` conditions | v2+ only | Fully supported | Translates to init containers in k3s |
@@ -444,7 +446,7 @@ RUN --mount=type=secret,id=api_key \
 # Pass the secret at build time (not stored in image)
 docker buildx build \
   --secret id=api_key,src=./api_key.txt \
-  -t taskr-web:latest .
+  -t taskr-web:1.0.0 .
 ```
 
 ```dockerfile
@@ -489,7 +491,7 @@ spec:
   initContainers:
     # Wait for PostgreSQL to be ready
     - name: wait-for-postgres
-      image: postgres:16-alpine
+      image: postgres:18-alpine
       command:
         - sh
         - -c
@@ -508,7 +510,7 @@ spec:
 
     # Wait for Redis to be ready
     - name: wait-for-redis
-      image: redis:7-alpine
+      image: redis:8-alpine
       command:
         - sh
         - -c
@@ -550,11 +552,11 @@ sequenceDiagram
 Multi-stage Dockerfiles paired with k3s security contexts unlock a hardened runtime with minimal effort.
 
 ```dockerfile
-# syntax=docker/dockerfile:1.5
+# syntax=docker/dockerfile:1
 # =====================================================
 # Stage 1: Install dependencies (cached separately)
 # =====================================================
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 # Only copy package files — changes here invalidate npm ci cache
 COPY package*.json ./
@@ -564,7 +566,7 @@ RUN --mount=type=cache,target=/root/.npm \
 # =====================================================
 # Stage 2: Build (only needed if there's a compile step)
 # =====================================================
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -575,7 +577,7 @@ RUN npm run build
 # =====================================================
 # Stage 3: Minimal runtime
 # =====================================================
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 # Create a non-root user
 RUN addgroup -g 1001 appgroup && \
     adduser -u 1001 -G appgroup -s /bin/sh -D appuser
@@ -646,12 +648,14 @@ flowchart TD
     style E fill:#14532d,color:#86efac
 ```
 
+> **Kaniko is archived.** Upstream stopped releasing after v1.24.0 (2025); a Chainguard-maintained fork exists. Rootless BuildKit or Buildah are the safer long-term choices for in-cluster builds.
+
 ```yaml
 # ❌ DinD — avoid in production
 spec:
   containers:
     - name: build
-      image: docker:dind
+      image: docker:29-dind
       securityContext:
         privileged: true   # ← security violation
 
@@ -667,7 +671,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: kaniko
-          image: gcr.io/kaniko-project/executor:latest
+          image: gcr.io/kaniko-project/executor:v1.24.0
           args:
             - "--context=git://github.com/myorg/taskr#refs/heads/main"
             - "--destination=ghcr.io/myorg/taskr-web:$(BUILD_TAG)"
@@ -772,8 +776,8 @@ Docker volumes use paths on the host or named volumes managed by Docker. k3s use
 
 | Docker volume | k3s equivalent | Notes |
 |---|---|---|
-| `./data:/var/lib/postgresql/data` (bind mount) | `hostPath` volume | Dangerous in multi-node; data is node-local |
-| `pgdata:/var/lib/postgresql/data` (named volume) | PersistentVolumeClaim | Recommended — managed by StorageClass |
+| `./data:/var/lib/postgresql` (bind mount) | `hostPath` volume | Dangerous in multi-node; data is node-local |
+| `pgdata:/var/lib/postgresql` (named volume) | PersistentVolumeClaim | Recommended — managed by StorageClass |
 | `tmpfs:/tmp` | `emptyDir: {medium: Memory}` | In-memory, cleared on Pod restart |
 | `/run/secrets/mysecret` (Docker secret) | Secret mounted as file | Nearly identical in k3s |
 
@@ -855,7 +859,7 @@ HOST_PID=$!
 
 # Step 2: Try to reach it from a Pod using host.docker.internal (will fail)
 kubectl run net-test --rm -it --restart=Never \
-  --image=curlimages/curl:latest \
+  --image=curlimages/curl:8.23.0 \
   -- curl -s http://host.docker.internal:9090 || true
 # Expected: curl: Could not resolve host
 
@@ -892,7 +896,7 @@ EOF
 # Step 5: Try again using the Service name
 kubectl run net-test --rm -it --restart=Never \
   -n lab-gotchas \
-  --image=curlimages/curl:latest \
+  --image=curlimages/curl:8.23.0 \
   -- curl -s http://host-http:9090
 # Expected: directory listing from python HTTP server
 
@@ -920,7 +924,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           env:
             - name: POSTGRES_PASSWORD
               value: "lab123"
@@ -956,7 +960,7 @@ spec:
     spec:
       initContainers:
         - name: wait-for-postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           command:
             - sh
             - -c
@@ -967,7 +971,7 @@ spec:
               done
       containers:
         - name: web
-          image: nginx:alpine
+          image: nginx:1.30-alpine
           ports:
             - containerPort: 80
 EOF
@@ -985,7 +989,7 @@ kubectl delete namespace lab-gotchas
 ```bash
 # Review this hypothetical Dockerfile — find the security issues
 cat <<'EOF'
-FROM node:20
+FROM node:26
 WORKDIR /app
 
 # Security issue 1: what's wrong with this ARG?

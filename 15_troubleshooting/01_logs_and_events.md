@@ -688,16 +688,16 @@ for k3s.
 
 ### How Loki Works
 
-Loki stores logs as compressed chunks in object storage (local filesystem, S3, or MinIO). Unlike
+Loki stores logs as compressed chunks in object storage (local filesystem, S3, or an S3-compatible store such as SeaweedFS). Unlike
 Elasticsearch, Loki does not index log content — it indexes only metadata labels. This makes it
 dramatically cheaper to run while still enabling powerful log queries via LogQL.
 
 **Components:**
-- **Promtail** — DaemonSet agent that reads `/var/log/pods/` and ships to Loki
+- **Grafana Alloy** — DaemonSet agent that collects pod logs and ships them to Loki (it replaces Promtail, which is end-of-life)
 - **Loki** — Log storage and query engine
 - **Grafana** — Visualisation and search UI (or use `logcli` from the command line)
 
-### Installing Loki + Promtail on k3s
+### Installing Loki + Alloy on k3s
 
 ```bash
 helm repo add grafana https://grafana.github.io/helm-charts
@@ -705,17 +705,22 @@ helm repo update
 
 # Install Loki (single-node, filesystem storage — suitable for small clusters)
 helm install loki grafana/loki \
+  --version 7.7.0 \
   --namespace monitoring \
   --create-namespace \
   --set loki.commonConfig.replication_factor=1 \
   --set loki.storage.type=filesystem \
   --set singleBinary.replicas=1
 
-# Install Promtail (log agent DaemonSet)
-helm install promtail grafana/promtail \
+# Install Grafana Alloy (log agent DaemonSet, app v1.22.0).
+# The pipeline lives in alloy-values.yaml, shown in the next section.
+helm install alloy grafana/alloy \
+  --version 1.16.0 \
   --namespace monitoring \
-  --set config.lokiAddress=http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push
+  -f alloy-values.yaml
 ```
+
+> **Note:** Promtail reached end-of-life; Grafana Alloy is the supported collector. Alloy is configured with its own River-style syntax instead of Promtail's YAML. The Loki chart settings above vary between chart majors, so check `helm show values grafana/loki --version 7.7.0` if an option is rejected.
 
 ### Querying Logs with LogQL
 
@@ -724,9 +729,10 @@ helm install promtail grafana/promtail \
 kubectl port-forward svc/loki -n monitoring 3100:3100 &
 
 # Install logcli
-LOKI_VERSION=v2.9.4
-curl -fsSL "https://github.com/grafana/loki/releases/download/${LOKI_VERSION}/logcli-linux-amd64.zip" | \
-  gunzip > /usr/local/bin/logcli && chmod +x /usr/local/bin/logcli
+LOKI_VERSION=v3.7.11   # newer: https://github.com/grafana/loki/releases
+curl -fsSL -o /tmp/logcli.zip \
+  "https://github.com/grafana/loki/releases/download/${LOKI_VERSION}/logcli-linux-amd64.zip"
+unzip -o /tmp/logcli.zip -d /tmp && sudo install /tmp/logcli-linux-amd64 /usr/local/bin/logcli
 
 export LOKI_ADDR=http://localhost:3100
 
@@ -743,23 +749,58 @@ logcli query '{namespace="my-app"} | json | level="error"' --since=1h
 logcli query 'sum by(namespace) (rate({job="containerd"}[5m]))'
 ```
 
-### Promtail Configuration for k3s
+### Alloy Configuration for k3s
 
-Promtail automatically discovers pod logs on k3s nodes using its built-in Kubernetes service
-discovery:
+Alloy discovers pods through the Kubernetes API and reads their logs, so it needs no host
+file mounts. Put this in `alloy-values.yaml`:
 
 ```yaml
-# Custom Promtail config (values for Helm chart)
-config:
-  snippets:
-    pipelineStages:
-      - cri: {}             # Parse CRI-format log lines (containerd)
-      - json:               # Parse JSON log messages
-          expressions:
-            level: level
-            msg: msg
-      - labels:
-          level:            # Add 'level' as a Loki label for fast filtering
+# alloy-values.yaml (values for the grafana/alloy chart)
+controller:
+  type: daemonset          # one collector per node
+alloy:
+  configMap:
+    content: |
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app"]
+          target_label  = "app"
+        }
+      }
+
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.pods.receiver]
+      }
+
+      loki.process "pods" {
+        stage.json {
+          expressions = { level = "level" }   # parse JSON log lines
+        }
+        stage.labels {
+          values = { level = "" }             # add 'level' as a Loki label
+        }
+        forward_to = [loki.write.default.receiver]
+      }
+
+      loki.write "default" {
+        endpoint {
+          url = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
+        }
+      }
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -781,7 +822,7 @@ are lost on the node.
 
 | Stack | Components | Notes |
 |---|---|---|
-| **Grafana Loki** | Promtail (agent) + Loki (storage) + Grafana (UI) | Lightweight; recommended for k3s |
+| **Grafana Loki** | Grafana Alloy (agent) + Loki (storage) + Grafana (UI) | Lightweight; recommended for k3s |
 | **EFK** | Fluentd/Fluent Bit + Elasticsearch + Kibana | Heavier; powerful querying |
 | **ELK** | Logstash + Elasticsearch + Kibana | Traditional; resource-intensive |
 
@@ -789,6 +830,7 @@ are lost on the node.
 
 ```bash
 helm repo add fluent https://fluent.github.io/helm-charts
+# Chart repo: https://github.com/fluent/helm-charts (pin a version with --version)
 helm install fluent-bit fluent/fluent-bit \
   --namespace logging \
   --create-namespace

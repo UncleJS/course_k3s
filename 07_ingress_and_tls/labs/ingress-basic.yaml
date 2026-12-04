@@ -13,8 +13,14 @@
 #   kubectl apply -f ingress-basic.yaml
 #
 # Test (replace NODE_IP with your server's IP):
-#   curl -H "Host: demo.example.com" http://<NODE_IP>/
-#   curl -H "Host: demo.example.com" http://<NODE_IP>/api/
+#   Ingress:       curl -H "Host: demo.example.com" http://<NODE_IP>/
+#                  curl -H "Host: demo.example.com" http://<NODE_IP>/api/
+#   IngressRoute:  curl -H "Host: route.example.com" http://<NODE_IP>/
+#                  curl -I -H "Host: route.example.com" http://<NODE_IP>/   # secure-headers applied
+#
+# The Ingress and the IngressRoute use different hosts on purpose: two routers
+# claiming the same host and path would compete and the result would be ambiguous.
+# This lab is HTTP-only; for the HTTP->HTTPS redirect middleware see ingressroute-tls.yaml.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── Namespace ─────────────────────────────────────────────────────────────────
@@ -41,7 +47,7 @@ spec:
     spec:
       containers:
       - name: echo
-        image: ealen/echo-server:latest
+        image: ealen/echo-server:0.9.2
         ports:
         - containerPort: 80
         env:
@@ -68,17 +74,6 @@ spec:
   - port: 80
     targetPort: 80
 ---
-# ── Middleware: HTTPS redirect ────────────────────────────────────────────────
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: https-redirect
-  namespace: ingress-demo
-spec:
-  redirectScheme:
-    scheme: https
-    permanent: true
----
 # ── Middleware: Security headers ──────────────────────────────────────────────
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -91,7 +86,6 @@ spec:
     stsSeconds: 31536000
     stsIncludeSubdomains: true
     contentTypeNosniff: true
-    browserXssFilter: true
     referrerPolicy: "strict-origin-when-cross-origin"
     customResponseHeaders:
       X-Frame-Options: DENY
@@ -137,7 +131,7 @@ spec:
   - web
   routes:
   # API path — higher priority
-  - match: Host(`demo.example.com`) && PathPrefix(`/api`)
+  - match: Host(`route.example.com`) && PathPrefix(`/api`)
     kind: Rule
     priority: 20
     services:
@@ -145,7 +139,7 @@ spec:
       port: 80
 
   # Root path — catch-all
-  - match: Host(`demo.example.com`)
+  - match: Host(`route.example.com`)
     kind: Rule
     priority: 10
     middlewares:

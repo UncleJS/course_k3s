@@ -16,7 +16,7 @@
 - [The Traefik Dashboard](#the-traefik-dashboard)
 - [Traefik Configuration in k3s](#traefik-configuration-in-k3s)
 - [Disabling Traefik](#disabling-traefik)
-- [Replacing Traefik with NGINX Ingress](#replacing-traefik-with-nginx-ingress)
+- [Replacing Traefik: Gateway API and Other Controllers](#replacing-traefik-gateway-api-and-other-controllers)
 - [Lab](#lab)
 
 ---
@@ -50,7 +50,7 @@ Without an Ingress controller, you'd need a separate `LoadBalancer` or `NodePort
 
 ## Traefik in k3s
 
-k3s bundles **Traefik v3** (the default since k3s ~v1.29; older releases shipped Traefik v2) as a **HelmChart** resource. This means:
+k3s bundles **Traefik v3** (the default since k3s v1.32, bundled as v3.7.x in k3s v1.37; k3s v1.31 and older shipped Traefik v2) as a **HelmChart** resource. This means:
 - Traefik is installed and managed by a built-in Helm controller
 - Configuration is done via the `HelmChartConfig` CRD
 - It runs in the `kube-system` namespace
@@ -285,23 +285,31 @@ disable:
 
 ---
 
-## Replacing Traefik with NGINX Ingress
+## Replacing Traefik: Gateway API and Other Controllers
+
+> **ingress-nginx is retired.** The `kubernetes/ingress-nginx` project was archived in 2026 and gets no further releases or security fixes. Do not install it on a new cluster. This lesson used to show it as the replacement; it no longer does.
+
+In most cases you do not need to replace Traefik at all. If you want the newer **Gateway API** (`Gateway`, `HTTPRoute`) instead of `Ingress`, the bundled Traefik can serve it. Install the Gateway API CRDs first (see the [Gateway API docs](https://gateway-api.sigs.k8s.io/guides/)), then enable the provider with a `HelmChartConfig`:
+
+```yaml
+# /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesGateway:
+        enabled: true
+```
+
+If you really want a different controller (for example another Gateway API implementation), disable Traefik first and install the replacement separately:
 
 ```bash
-# Step 1: Disable Traefik
-echo "disable: [traefik]" >> /etc/rancher/k3s/config.yaml
+echo "disable: [traefik]" | sudo tee -a /etc/rancher/k3s/config.yaml
 sudo systemctl restart k3s
-
-# Step 2: Install NGINX Ingress Controller via Helm
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
-helm install ingress-nginx ingress-nginx/ingress-nginx \
-  --namespace ingress-nginx \
-  --create-namespace \
-  --set controller.service.type=NodePort
-
-# Step 3: Verify
-kubectl get pods -n ingress-nginx
-kubectl get svc -n ingress-nginx
 ```
 
 > The rest of this module assumes Traefik is in use (the k3s default).
@@ -323,7 +331,8 @@ kubectl get ingress
 kubectl get ingressroute   # Traefik CRD
 
 # Test (replace with your node IP)
-curl -H "Host: demo.example.com" http://<NODE_IP>/
+curl -H "Host: demo.example.com" http://<NODE_IP>/          # Ingress
+curl -H "Host: route.example.com" http://<NODE_IP>/         # IngressRoute
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

@@ -3,7 +3,7 @@
 > A comprehensive, hands-on course covering everything you need to install, operate, secure, monitor, and maintain k3s clusters in production.
 
 [![CC BY-NC-SA 4.0](https://licensebuttons.net/l/by-nc-sa/4.0/88x31.png)](LICENSE.md)
-[![k3s](https://img.shields.io/badge/k3s-v1.29%2B-brightgreen)](https://k3s.io)
+[![k3s](https://img.shields.io/badge/k3s-v1.35%2B-brightgreen)](https://k3s.io)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-compatible-blue)](https://kubernetes.io)
 
 ---
@@ -54,6 +54,7 @@
 | File | Description |
 |---|---|
 | [GLOSSARY.md](GLOSSARY.md) | Alphabetical dictionary of 70+ Kubernetes, k3s, and ecosystem terms |
+| [Validating the Course Files](#validating-the-course-files) | Lint every lab script, manifest, chart and lesson in a rootless Podman container |
 
 ---
 
@@ -428,12 +429,49 @@ flowchart TD
 
 | Requirement | Detail |
 |---|---|
-| OS | Linux (Ubuntu 22.04+ / Debian 12+ / RHEL 9+ / Fedora 38+) |
+| OS | Linux (Ubuntu 22.04/24.04/26.04, Debian 12/13, RHEL/Rocky/Alma 9/10, Fedora (current), SLES/openSUSE 15.x/16, Raspberry Pi OS) |
 | RAM | 512 MB minimum, 2 GB recommended for single-node |
 | CPU | 1 core minimum, 2+ recommended |
 | Disk | 5 GB minimum |
 | Network | Internet access for initial install (air-gap install covered in Module 02) |
 | Tools | `curl`, `bash`, optional: `git`, `helm`, `flux`, `argocd` CLI |
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
+
+---
+
+## Validating the Course Files
+
+For maintainers: every lab file can be checked in a throwaway container, without installing any tools on your machine. The checks run in rootless Podman, managed by a Quadlet unit.
+
+| Check | Tool |
+|---|---|
+| Shell scripts (`*.sh`) | `bash -n` + `shellcheck` |
+| YAML style and syntax | `yamllint` |
+| Kubernetes manifests (incl. CRDs from the CRD catalog) | `kubeconform -strict` |
+| Helm chart `08_helm/labs/mychart` | `helm lint` + `helm template` (Helm 4) |
+| Compose files | structure check (no obsolete `version:` key, valid services/volumes) |
+| Markdown | TOC anchors, relative links, back-to-TOC links, no ASCII diagrams |
+
+| Script | Does |
+|---|---|
+| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the image, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
+| `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout |
+| `scripts/start.sh` | Runs the lint job once and prints its report; exits non-zero on any failure |
+| `scripts/stop.sh` | Stops the lint unit if it is running |
+| `scripts/restart.sh` | `stop.sh` then `start.sh` |
+| `scripts/uninstall.sh` | Removes the unit's containers, the image and build cache. `--purge` also deletes the cache volume, `--remove-quadlets` also removes the units |
+
+```bash
+scripts/install.sh      # once
+scripts/build.sh        # after editing course files (they are copied into the image)
+scripts/start.sh        # run all checks
+
+# remove everything again
+scripts/uninstall.sh --purge --remove-quadlets
+```
+
+Every script accepts `-h`/`--help`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 

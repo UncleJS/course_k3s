@@ -74,7 +74,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: nginx:1.25.3
+          image: nginx:1.30-alpine
 ```
 
 ### 2. Versioned and Immutable

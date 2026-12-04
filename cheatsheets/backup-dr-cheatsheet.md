@@ -23,31 +23,28 @@
 ### On-Demand Snapshots
 
 ```bash
-# Create snapshot (default name: on-demand-<hostname>-<timestamp>)
+# Create snapshot (default name: on-demand-<node>-<unix-timestamp>; --name X gives X-<node>-<unix-timestamp>)
 k3s etcd-snapshot save
 
 # Create with custom name
-k3s etcd-snapshot save --name pre-upgrade-v1.28
+k3s etcd-snapshot save --name pre-upgrade-v1.36
 
 # Create and save to specific directory
 k3s etcd-snapshot save \
   --name pre-upgrade \
   --dir /opt/k3s-snapshots/
 
-# List snapshots
-k3s etcd-snapshot list
-
-# List as JSON
-k3s etcd-snapshot list --output json | python3 -m json.tool
+# List snapshots (alias: ls)
+k3s etcd-snapshot ls
 
 # Prune old snapshots
 k3s etcd-snapshot prune --snapshot-retention 5
 
-# Delete specific snapshot
-k3s etcd-snapshot delete --name <snapshot-name>
+# Delete specific snapshot(s): names are positional arguments
+k3s etcd-snapshot delete <snapshot-name> [<snapshot-name>...]
 
-# Delete all snapshots matching prefix
-k3s etcd-snapshot delete --name "on-demand-" --snapshot-retention 0
+# Keep only the newest 5 snapshots whose name starts with a prefix
+k3s etcd-snapshot prune --name on-demand --snapshot-retention 5
 ```
 
 ### Restore from Snapshot
@@ -92,9 +89,11 @@ EOF
 
 # Save snapshot to S3
 k3s etcd-snapshot save --name pre-upgrade --etcd-s3
+# S3-compatible store (SeaweedFS): endpoint is host[:port] WITHOUT a scheme
+#   --etcd-s3-endpoint seaweedfs-s3.example:8333 --etcd-s3-insecure   (insecure = plain HTTP)
 
 # List S3 snapshots
-k3s etcd-snapshot list --etcd-s3
+k3s etcd-snapshot ls --etcd-s3
 
 # Restore from S3
 sudo systemctl stop k3s
@@ -168,28 +167,29 @@ sudo systemctl start k3s
 ### Install
 
 ```bash
-# Download Velero CLI
-wget https://github.com/vmware-tanzu/velero/releases/download/v1.13.0/velero-v1.13.0-linux-amd64.tar.gz
+# Download Velero CLI (pinned; newer: https://github.com/vmware-tanzu/velero/releases)
+wget https://github.com/vmware-tanzu/velero/releases/download/v1.19.0/velero-v1.19.0-linux-amd64.tar.gz
 tar xzf velero-*.tar.gz
 sudo mv velero-*/velero /usr/local/bin/
 
 # Install Velero to cluster (with AWS S3)
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --image velero/velero:v1.19.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket my-velero-backups \
   --backup-location-config region=us-east-1 \
   --snapshot-location-config region=us-east-1 \
   --secret-file ./credentials-velero
 
-# Install with MinIO (S3-compatible)
+# Install with SeaweedFS (S3-compatible; MinIO is archived)
 velero install \
   --provider aws \
-  --plugins velero/velero-plugin-for-aws:v1.9.0 \
+  --image velero/velero:v1.19.0 \
+  --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero \
   --backup-location-config \
-    region=minio,s3ForcePathStyle=true,s3Url=http://minio.minio-system.svc:9000 \
-  --snapshot-location-config region=minio \
+    region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.seaweedfs.svc:8333 \
   --secret-file ./credentials-velero
 
 # Check installation

@@ -68,7 +68,7 @@ flowchart TD
 ```bash
 # Quick DNS test — should return the cluster IP of the kubernetes service
 kubectl run dns-test --rm -it --restart=Never \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   -- nslookup kubernetes.default.svc.cluster.local
 
 # Expected output:
@@ -82,17 +82,17 @@ kubectl run dns-test --rm -it --restart=Never \
 
 ```bash
 kubectl run dns-test --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- dig kubernetes.default.svc.cluster.local
 
 # Short answer only
 kubectl run dns-test --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- dig +short kubernetes.default.svc.cluster.local
 
 # Full DNS trace (to see which server responds)
 kubectl run dns-test --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- dig +trace kubernetes.default.svc.cluster.local
 
 # Test from inside an existing pod
@@ -131,13 +131,13 @@ curl localhost:9153/metrics | grep coredns_dns_requests_total
 
 ### netshoot — All-in-one Network Debug Image
 
-`nicolaka/netshoot` includes: `curl`, `wget`, `nmap`, `tcpdump`, `iperf3`, `dig`, `netstat`, `ss`,
+`nicolaka/netshoot:v0.17` includes: `curl`, `wget`, `nmap`, `tcpdump`, `iperf3`, `dig`, `netstat`, `ss`,
 `traceroute`, `mtr`, `ping`, `iptables`, `conntrack`, and many more.
 
 ```bash
 # One-shot interactive session
 kubectl run netshoot --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- /bin/bash
 
 # Test HTTP connectivity to a service
@@ -168,7 +168,7 @@ netstat -an | grep ESTABLISHED
 
 ```bash
 kubectl run busybox-test --rm -it --restart=Never \
-  --image=busybox:1.36 \
+  --image=busybox:1.38 \
   -- /bin/sh
 
 # Inside busybox:
@@ -495,18 +495,18 @@ kubectl rollout restart deployment/coredns -n kube-system
 ```bash
 # Run a latency test between pods
 kubectl run latency-test --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- mtr --report --report-cycles=10 <pod-ip>
 
 # Run iperf3 bandwidth test
 # First, start iperf3 server in a pod:
 kubectl run iperf-server --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- iperf3 -s
 
 # From another pod, run the client:
 kubectl run iperf-client --rm -it --restart=Never \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   -- iperf3 -c <iperf-server-pod-ip> -t 10
 
 # Typical intra-node bandwidth: 5–10 Gbps

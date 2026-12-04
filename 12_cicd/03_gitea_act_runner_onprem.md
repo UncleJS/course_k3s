@@ -82,6 +82,8 @@ flowchart TD
 
 ## Installing Gitea with Helm on k3s
 
+> **Versions:** this lesson uses the Gitea Helm chart 12.7.0 (Gitea 28.4.0). Gitea moved to a new version scheme (28.x), so older tutorials that mention 1.2x are the same product. The runner is now `gitea/runner` (source: gitea.com/gitea/runner, binary `gitea-runner`, tested here with 6.1.0); the old `gitea/act_runner` image is deprecated. Check dl.gitea.com/charts and Docker Hub for newer versions.
+
 ### Add the Helm repository
 
 ```bash
@@ -158,7 +160,7 @@ resources:
 helm install gitea gitea-charts/gitea \
   --namespace gitea \
   --values gitea-values.yaml \
-  --version 10.x.x
+  --version 12.7.0
 ```
 
 ### Verify
@@ -210,8 +212,8 @@ Act Runner is Gitea's native CI runner. It:
 |---|---|
 | `on: push`, `on: pull_request` | Full |
 | `runs-on: ubuntu-latest` | Maps to a local Docker image |
-| `uses: actions/checkout@v4` | Supported (uses local copy or fetches from GitHub) |
-| `uses: docker/build-push-action@v5` | Supported |
+| `uses: actions/checkout@v7` | Supported (uses local copy or fetches from GitHub) |
+| `uses: docker/build-push-action@v7` | Supported |
 | `jobs.<job>.needs` | Full |
 | `jobs.<job>.environment` | Partial (no approval gates) |
 | `concurrency` | Supported |
@@ -304,7 +306,7 @@ spec:
         app: act-runner
     spec:
       # k3s nodes run containerd, NOT Docker — there is no /var/run/docker.sock to mount.
-      # act_runner's `docker://` job labels need a Docker daemon, so we run one as a
+      # The runner's `docker://` job labels need a Docker daemon, so we run one as a
       # privileged docker:dind sidecar and point the runner at it over TCP.
       # (For a daemonless alternative, build with Kaniko or rootless Buildah in the workflow.)
       volumes:
@@ -319,18 +321,18 @@ spec:
           emptyDir: {}
       containers:
         - name: act-runner
-          image: gitea/act_runner:latest
+          image: gitea/runner:6.1.0
           command:
             - sh
             - -c
             - |
-              act_runner register \
+              gitea-runner register \
                 --no-interactive \
                 --instance http://gitea-http.gitea.svc.cluster.local:3000 \
                 --token ${GITEA_RUNNER_REGISTRATION_TOKEN} \
                 --name k3s-runner \
-                --labels ubuntu-latest:docker://node:20-bullseye,ubuntu-22.04:docker://node:20-bullseye \
-              && act_runner daemon --config /config/config.yaml
+                --labels ubuntu-latest:docker://node:26-trixie,ubuntu-24.04:docker://node:26-trixie \
+              && gitea-runner daemon --config /config/config.yaml
           env:
             - name: GITEA_RUNNER_REGISTRATION_TOKEN
               valueFrom:
@@ -358,7 +360,7 @@ spec:
 
         # Docker-in-Docker sidecar — the Docker daemon the runner builds against.
         - name: dind
-          image: docker:24-dind
+          image: docker:29-dind
           securityContext:
             privileged: true            # dind requires a privileged container
           env:
@@ -402,7 +404,7 @@ jobs:
     runs-on: ubuntu-latest   # maps to the label you set in the runner
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build image
         run: docker build -t registry.example.com/my-app:${{ gitea.sha }} .
@@ -433,7 +435,7 @@ One of Gitea's strongest advantages is operating in fully air-gapped networks.
 
 ### Pre-pulling action images
 
-In an air-gapped environment, `uses: actions/checkout@v4` would fail because it tries to pull from GitHub. Solutions:
+In an air-gapped environment, `uses: actions/checkout@v7` would fail because it tries to pull from GitHub. Solutions:
 
 #### Option 1: Mirror actions to Gitea
 
@@ -456,7 +458,7 @@ Then reference local actions:
 
 ```yaml
 steps:
-  - uses: actions/checkout@v4    # Gitea resolves this against its local mirror
+  - uses: actions/checkout@v7    # Gitea resolves this against its local mirror
 ```
 
 Configure Gitea to use the local mirror:
@@ -512,15 +514,15 @@ Pull required Docker images while you have internet access:
 
 ```bash
 # On runner nodes
-docker pull node:20-bullseye     # for ubuntu-latest label
-docker pull golang:1.22-alpine   # for Go builds
-docker pull python:3.12-slim     # for Python builds
-docker pull docker:24-dind       # for Docker-in-Docker if needed
+docker pull node:26-trixie       # for ubuntu-latest label
+docker pull golang:1.27-alpine   # for Go builds
+docker pull python:3.14-slim     # for Python builds
+docker pull docker:29-dind       # for Docker-in-Docker if needed
 
 # Save to tar for truly offline transfer
-docker save node:20-bullseye | gzip > node-20-bullseye.tar.gz
+docker save node:26-trixie | gzip > node-26-trixie.tar.gz
 # Transfer to air-gapped system
-# docker load < node-20-bullseye.tar.gz
+# docker load < node-26-trixie.tar.gz
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -536,6 +538,7 @@ helm repo update
 kubectl create namespace gitea
 helm install gitea gitea-charts/gitea \
   --namespace gitea \
+  --version 12.7.0 \
   --set gitea.admin.username=gitea-admin \
   --set gitea.admin.password=admin123 \
   --set service.http.type=NodePort \

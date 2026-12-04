@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
+#
 # uninstall-rancher.sh — Remove Rancher from a k3s cluster
 # Module 18 · Lab | Course: Mastering k3s
 # Licensed under CC BY-NC-SA 4.0 — https://creativecommons.org/licenses/by-nc-sa/4.0/
@@ -34,6 +37,70 @@ run() {
   fi
 }
 
+# List CRDs that belong to Rancher / Fleet.
+#
+# Careful: k3s itself ships CRDs in *.cattle.io groups:
+#   helm.cattle.io     HelmChart, HelmChartConfig — k3s deploys Traefik and
+#                      other packaged components through these
+#   k3s.cattle.io      Addon, ETCDSnapshotFile — k3s's own bookkeeping
+#                      (CoreDNS, local-storage, metrics-server are Addons)
+# and upgrade.cattle.io (system-upgrade-controller Plans) is often installed
+# on its own. Deleting those breaks the cluster (Traefik/CoreDNS addons
+# disappear), so a plain '\.cattle\.io$' filter is NOT safe.
+list_rancher_crds() {
+  kubectl --kubeconfig "$KUBECONFIG_PATH" get crds \
+    --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null \
+    | grep -E '\.cattle\.io$|\.rancher\.io$' \
+    | grep -Ev '\.(helm|k3s|upgrade)\.cattle\.io$' || true
+}
+
+# List Rancher's admission webhook configurations as "<kind>/<name>"
+# (e.g. validatingwebhookconfiguration/rancher.cattle.io). Matches names that
+# contain "rancher" or "cattle".
+list_rancher_webhooks() {
+  local kind
+  for kind in validatingwebhookconfiguration mutatingwebhookconfiguration; do
+    kubectl --kubeconfig "$KUBECONFIG_PATH" get "$kind" \
+      --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null \
+      | grep -E 'rancher|cattle' \
+      | sed "s|^|${kind}/|" || true
+  done
+}
+
+# Delete the given CRDs without blocking on each one, then wait (bounded) for
+# all of them to disappear. A timeout is only a warning: CRDs with leftover
+# custom resources can hang on finalizers until rancher-cleanup runs.
+delete_crds() {
+  local -a crds=()
+  local crd
+  while IFS= read -r crd; do
+    [[ -n "$crd" ]] && crds+=("$crd")
+  done <<< "$1"
+  [[ "${#crds[@]}" -eq 0 ]] && return 0
+
+  log "Deleting ${#crds[@]} CRD(s) ..."
+  run kubectl --kubeconfig "$KUBECONFIG_PATH" delete crd "${crds[@]}" \
+    --ignore-not-found --wait=false || warn "Some CRD deletions failed."
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    return 0
+  fi
+  local -a refs=()
+  for crd in "${crds[@]}"; do refs+=("crd/${crd}"); done
+  if kubectl --kubeconfig "$KUBECONFIG_PATH" wait --for=delete "${refs[@]}" \
+       --timeout=120s &>/dev/null; then
+    return 0
+  fi
+  warn "Some CRDs were still terminating after 120s (stuck finalizers?):"
+  for crd in "${crds[@]}"; do
+    if kubectl --kubeconfig "$KUBECONFIG_PATH" get crd "$crd" &>/dev/null; then
+      warn "  $crd"
+    fi
+  done
+  warn "Run rancher-cleanup (see below) to remove them."
+  return 1
+}
+
 # ──────────────────────────────────────────────
 #  Usage
 # ──────────────────────────────────────────────
@@ -51,15 +118,22 @@ Options:
 
 What this script removes:
   - Helm release 'rancher' from namespace cattle-system
+  - Rancher's Validating/MutatingWebhookConfigurations (names containing
+    "rancher" or "cattle", e.g. rancher.cattle.io)
   - Namespace cattle-system (and all resources within it)
   - Lingering cattle-* and fleet-* namespaces (with confirmation)
   - Rancher-related CRDs (optional, prompted)
   - cert-manager Helm release + namespace (if --remove-cert-manager)
 
 What this script does NOT remove:
-  - k3s itself
+  - k3s itself, or k3s's own CRDs (helm.cattle.io, k3s.cattle.io) and
+    system-upgrade-controller CRDs (upgrade.cattle.io)
   - Helm binary
   - Other workloads on the cluster
+  - Every Rancher leftover (cluster roles, bindings, finalizers, ...).
+    Run Rancher's official rancher-cleanup job BEFORE reusing the cluster
+    (e.g. reinstalling Rancher or importing it elsewhere):
+      https://github.com/rancher/rancher-cleanup
 
 Example:
   sudo ./uninstall-rancher.sh
@@ -146,6 +220,32 @@ uninstall_rancher_helm() {
 }
 
 # ──────────────────────────────────────────────
+#  Delete Rancher admission webhooks
+# ──────────────────────────────────────────────
+# rancher-webhook registers webhooks with failurePolicy=Fail. Once its pods
+# and service are gone, the API server can no longer call them, and every
+# matching request (namespaces, RBAC, secrets, ...) is rejected. Remove the
+# configurations right after the Helm release so the cluster keeps working.
+cleanup_webhooks() {
+  local webhooks
+  webhooks=$(list_rancher_webhooks)
+  if [[ -z "$webhooks" ]]; then
+    log "No Rancher webhook configurations found."
+    return
+  fi
+  local wh
+  while IFS= read -r wh; do
+    [[ -z "$wh" ]] && continue
+    log "Deleting $wh"
+    run kubectl --kubeconfig "$KUBECONFIG_PATH" delete "$wh" --ignore-not-found || \
+      warn "Failed to delete $wh"
+  done <<< "$webhooks"
+  if [[ "$DRY_RUN" == "false" ]]; then
+    green "Rancher webhook configurations: removed"
+  fi
+}
+
+# ──────────────────────────────────────────────
 #  Delete cattle-system namespace
 # ──────────────────────────────────────────────
 delete_cattle_system() {
@@ -225,9 +325,7 @@ cleanup_extra_namespaces() {
 # ──────────────────────────────────────────────
 cleanup_crds() {
   local rancher_crds
-  rancher_crds=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get crds \
-    --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null \
-    | grep -E '\.cattle\.io$|\.fleet\.cattle\.io$|\.rancher\.io$' || true)
+  rancher_crds=$(list_rancher_crds)
 
   if [[ -z "$rancher_crds" ]]; then
     log "No Rancher/Fleet CRDs found."
@@ -240,11 +338,7 @@ cleanup_crds() {
 
   if [[ "$FORCE" == "true" || "$DRY_RUN" == "true" ]]; then
     log "Removing Rancher CRDs ..."
-    while IFS= read -r crd; do
-      [[ -z "$crd" ]] && continue
-      run kubectl --kubeconfig "$KUBECONFIG_PATH" delete crd "$crd" --ignore-not-found
-    done <<< "$rancher_crds"
-    if [[ "$DRY_RUN" == "false" ]]; then
+    if delete_crds "$rancher_crds" && [[ "$DRY_RUN" == "false" ]]; then
       green "Rancher CRDs: removed"
     fi
   else
@@ -252,13 +346,9 @@ cleanup_crds() {
     local answer
     read -r answer
     if [[ "$answer" == "YES" ]]; then
-      while IFS= read -r crd; do
-        [[ -z "$crd" ]] && continue
-        log "Deleting CRD: $crd"
-        kubectl --kubeconfig "$KUBECONFIG_PATH" delete crd "$crd" --ignore-not-found || \
-          warn "Failed to delete CRD: $crd"
-      done <<< "$rancher_crds"
-      green "Rancher CRDs: removed"
+      if delete_crds "$rancher_crds"; then
+        green "Rancher CRDs: removed"
+      fi
     else
       warn "Skipped CRD removal. Some Rancher resources may persist."
     fi
@@ -311,11 +401,7 @@ uninstall_cert_manager() {
 
   if [[ -n "$cm_crds" ]]; then
     log "Removing cert-manager CRDs ..."
-    while IFS= read -r crd; do
-      [[ -z "$crd" ]] && continue
-      run kubectl --kubeconfig "$KUBECONFIG_PATH" delete crd "$crd" --ignore-not-found
-    done <<< "$cm_crds"
-    if [[ "$DRY_RUN" == "false" ]]; then
+    if delete_crds "$cm_crds" && [[ "$DRY_RUN" == "false" ]]; then
       green "cert-manager CRDs: removed"
     fi
   fi
@@ -348,9 +434,7 @@ post_uninstall_audit() {
 
   # Check for leftover Rancher CRDs
   local leftover_crds
-  leftover_crds=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get crds \
-    --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null \
-    | grep -E '\.cattle\.io$|\.fleet\.cattle\.io$|\.rancher\.io$' || true)
+  leftover_crds=$(list_rancher_crds)
 
   if [[ -n "$leftover_crds" ]]; then
     local crd_count
@@ -358,6 +442,16 @@ post_uninstall_audit() {
     warn "${crd_count} Rancher CRD(s) still present on the cluster."
     warn "Run with --force to remove them, or delete manually."
     issues=$((issues + crd_count))
+  fi
+
+  # Check for leftover Rancher webhooks (failurePolicy=Fail breaks the cluster)
+  local leftover_wh
+  leftover_wh=$(list_rancher_webhooks)
+  if [[ -n "$leftover_wh" ]]; then
+    while IFS= read -r wh; do
+      warn "Leftover webhook configuration: $wh"
+      issues=$((issues + 1))
+    done <<< "$leftover_wh"
   fi
 
   # Check cattle-system is gone
@@ -373,6 +467,11 @@ post_uninstall_audit() {
   else
     warn "Audit found ${issues} issue(s). Review warnings above."
   fi
+  warn "This script removes the common pieces only. Rancher leaves RBAC,"
+  warn "finalizers and other objects behind. Run Rancher's official"
+  warn "rancher-cleanup job BEFORE reusing this cluster (reinstalling Rancher,"
+  warn "importing it into another Rancher, or running other workloads):"
+  warn "  https://github.com/rancher/rancher-cleanup"
   echo "════════════════════════════════════════════════"
 }
 
@@ -401,6 +500,7 @@ main() {
 
   echo "--- Uninstalling Rancher ---"
   uninstall_rancher_helm
+  cleanup_webhooks
   delete_cattle_system
   cleanup_extra_namespaces
   cleanup_crds

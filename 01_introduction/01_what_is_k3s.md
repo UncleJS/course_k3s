@@ -118,8 +118,10 @@ timeline
     2023 : Widely adopted for edge and IoT
     2024 : Stable v1.28/v1.29 releases
          : First-class support for ARM SBCs
-    2025 : v1.30/v1.31 with improved HA
-         : Enhanced SELinux and rootless support
+    2025 : v1.32 makes Traefik v3 the bundled default
+         : Embedded registry mirror (Spegel) and improved HA
+    2026 : v1.34 to v1.37 releases
+         : Containerd 2.x and Gateway API support in bundled Traefik
 ```
 
 The name **k3s** is a play on **k8s**: "Kubernetes" is abbreviated k8s because there are 8 letters between the `k` and the `s`. The team wanted something "half the size" of a full k8s, so they called it k3s. Notably, k3s has **no long-form spelling** — unlike k8s, it does not stand for a longer word; the project deliberately left it without an expansion.
@@ -301,25 +303,27 @@ k3s tracks upstream Kubernetes releases very closely — typically publishing a 
 
 | Kubernetes Release | k3s Equivalent | Notes |
 |-------------------|---------------|-------|
-| v1.30.x | v1.30.x+k3s1, +k3s2, … | Patch releases follow upstream patches |
-| v1.29.x | v1.29.x+k3s1, +k3s2, … | Minor versions supported for ~14 months |
-| v1.28.x | v1.28.x+k3s1, +k3s2, … | Follows upstream EOL dates |
+| v1.37.x | v1.37.x+k3s1, +k3s2, … | Current (v1.37.3+k3s1 at the time of writing); patch releases follow upstream patches |
+| v1.36.x | v1.36.x+k3s1, +k3s2, … | Supported |
+| v1.35.x | v1.35.x+k3s1, +k3s2, … | Supported |
+| v1.34.x | v1.34.x+k3s1, +k3s2, … | Supported; follows upstream EOL dates |
+| v1.33.x and older | | End of life, no more patches |
 
 ### Version String Anatomy
 
 ```
-v1.30.3+k3s1
+v1.37.3+k3s1
 │  │ │   └── k3s patch number (k3s-specific fixes on top of k8s patch)
 │  │ └────── Kubernetes patch version
 │  └──────── Kubernetes minor version
 └─────────── Kubernetes major version
 ```
 
-The `+k3s1` suffix increments when the k3s team needs to release fixes or bundled component updates on top of a given Kubernetes patch without changing the Kubernetes version. For example, `v1.30.3+k3s2` would include the same Kubernetes 1.30.3 but with an updated Traefik or Flannel version, or a k3s-specific bug fix.
+The `+k3s1` suffix increments when the k3s team needs to release fixes or bundled component updates on top of a given Kubernetes patch without changing the Kubernetes version. For example, `v1.37.3+k3s2` would include the same Kubernetes 1.37.3 but with an updated Traefik or Flannel version, or a k3s-specific bug fix.
 
 ### Support Policy
 
-k3s supports the same number of minor versions as upstream Kubernetes: the **three most recent minor versions** receive patch updates. Older versions are not actively patched. For security-sensitive environments, stay within one minor version of the current stable release.
+k3s follows the upstream Kubernetes support window: only the **most recent minor versions** receive patch updates (at the time of writing v1.34 to v1.37). Older versions are not actively patched. For security-sensitive environments, stay within one minor version of the current stable release.
 
 ### Channels
 
@@ -328,11 +332,11 @@ k3s supports the same number of minor versions as upstream Kubernetes: the **thr
 | `stable` | Latest stable release (default) |
 | `latest` | Most recent release, may include RC builds |
 | `testing` | Pre-release/RC builds |
-| `v1.30` | Pin to a specific minor version's latest patch |
+| `v1.37` | Pin to a specific minor version's latest patch |
 
 ```bash
 # Install from a specific channel
-curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=v1.30 sh -
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=v1.37 sh -
 
 # Check current k3s version
 k3s --version

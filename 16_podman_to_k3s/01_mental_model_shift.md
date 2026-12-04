@@ -27,7 +27,7 @@
 
 ## Overview
 
-If you've been running containers with Podman (rootless or rootful), you already understand images, containers, volumes, and networking. Moving to k3s is not starting from scratch — it's a shift in *where decisions are made* and *who enforces them*. This module bridges that gap.
+If you've been running containers with Podman (rootless or rootful), you already understand images, containers, volumes, and networking. The examples here assume a current Podman (6.2 at the time of writing; 5.8 is still maintained). Moving to k3s is not starting from scratch — it's a shift in *where decisions are made* and *who enforces them*. This module bridges that gap.
 
 ```mermaid
 graph LR
@@ -140,10 +140,10 @@ If a pod crashes at step 7, the ReplicaSet controller sees that `actualReplicas 
 ```bash
 # ── Run a container ───────────────────────────────────────────────────────────
 # Podman
-podman run -d --name web -p 8080:80 nginx:alpine
+podman run -d --name web -p 8080:80 nginx:1.30-alpine
 
 # k3s equivalent (imperative shortcut — use YAML in production)
-kubectl run web --image=nginx:alpine --port=80
+kubectl run web --image=nginx:1.30-alpine --port=80
 kubectl expose pod web --type=NodePort --port=80 --target-port=80
 
 # ── List running containers / pods ────────────────────────────────────────────
@@ -182,9 +182,9 @@ podman inspect web --format '{{.NetworkSettings.IPAddress}}'
 kubectl get pod web -o jsonpath='{.status.podIP}'
 
 # ── Pull an image ─────────────────────────────────────────────────────────────
-podman pull nginx:alpine
+podman pull nginx:1.30-alpine
 # k3s pre-pulls on first deployment; or pre-load with:
-sudo k3s ctr images pull docker.io/library/nginx:alpine
+sudo k3s ctr images pull docker.io/library/nginx:1.30-alpine
 
 # ── Resource usage ────────────────────────────────────────────────────────────
 podman stats
@@ -356,7 +356,7 @@ Description=My Web App
 After=network-online.target
 
 [Container]
-Image=docker.io/myorg/myapp:latest
+Image=docker.io/myorg/myapp:1.0.0
 PublishPort=8080:8080
 Environment=APP_ENV=production
 Volume=myapp-data.volume:/data
@@ -387,7 +387,7 @@ spec:
     spec:
       containers:
       - name: web
-        image: docker.io/myorg/myapp:latest
+        image: docker.io/myorg/myapp:1.0.0
         ports:
         - containerPort: 8080
         env:
@@ -546,7 +546,7 @@ data:
 spec:
   containers:
   - name: app
-    image: myapp:latest
+    image: myapp:1.0.0
     # All keys become env vars
     envFrom:
     - configMapRef:

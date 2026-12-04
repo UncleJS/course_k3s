@@ -2,14 +2,15 @@
 # Module 08 · Lab — Helm Values Override
 #
 # Use with: helm install demo labs/mychart --values labs/values-override.yaml
-# Or with:  helm install nginx-demo bitnami/nginx --values labs/values-override.yaml
+# These keys match labs/mychart/values.yaml only; they are not a drop-in override for
+# other charts (every chart defines its own values schema).
 # ─────────────────────────────────────────────────────────────────────────────
 
 replicaCount: 2
 
 image:
-  repository: nginx
-  tag: "alpine"
+  repository: nginxinc/nginx-unprivileged
+  tag: "1.30-alpine"
   pullPolicy: IfNotPresent
 
 service:
@@ -39,4 +40,4 @@ autoscaling:
 
 config:
   logLevel: info
-  appPort: 80
+  appPort: 8080

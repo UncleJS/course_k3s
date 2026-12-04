@@ -115,7 +115,7 @@ The `kube-prometheus-stack` chart (formerly `prometheus-operator`) is maintained
 
 ### Prerequisites
 
-- Helm 3 installed (`helm version`)
+- Helm 4 installed (`helm version`; Helm 3.22.x also works)
 - A running k3s cluster (Module 02)
 - At least 2 GB RAM available across nodes (see [Resource Considerations](#resource-considerations-for-k3s))
 
@@ -132,14 +132,24 @@ helm repo update
 kubectl create namespace monitoring
 ```
 
-### Step 3 — Install with custom values
+### Step 3 — Create the Grafana admin Secret and install
+
+The lab values file reads the Grafana admin credentials from an existing Secret (`grafana.admin.existingSecret`), so no password is stored in Git or in the values file. Create the Secret first:
+
+```bash
+kubectl -n monitoring create secret generic grafana-admin \
+  --from-literal=admin-user=admin \
+  --from-literal=admin-password="$(openssl rand -base64 24)"
+```
+
+Then install the chart:
 
 ```bash
 helm install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --values 10_monitoring/labs/prometheus-values.yaml \
-  --version 58.1.3   # pin to a known good version
+  --version 94.5.0   # pin to a known good version (Prometheus Operator v0.95.2)
 ```
 
 > **k3s-specific note:** a single-server k3s uses **SQLite (kine)** as its datastore by default, so there is no etcd to scrape; embedded etcd is only present in HA mode (`--cluster-init` / 3+ servers), and even then it uses TLS certificates at a non-standard path that kube-prometheus-stack does not expect. Either way, disable etcd monitoring in your values file (covered in the lab) or you will see persistent scrape errors.
@@ -174,10 +184,10 @@ helm upgrade kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --values 10_monitoring/labs/prometheus-values.yaml \
-  --reuse-values
+  --version 94.5.0
 ```
 
-> **Warning:** Major version upgrades of this chart sometimes change CRD versions. Always read the chart's CHANGELOG before upgrading.
+> **Warning — CRD upgrades are manual.** Helm installs the Prometheus Operator CRDs on the first `helm install` but never upgrades them. Before upgrading to a new chart version, apply that version's CRDs yourself (the chart README has the exact `kubectl apply --server-side` commands for each release), and read the chart's upgrade notes: major chart versions regularly bump the operator and change CRD schemas. Prefer re-passing your values file over `--reuse-values`, which keeps stale defaults from the old chart version.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -295,7 +305,7 @@ spec:
 
 ### Label matching
 
-The `Prometheus` custom resource has a `serviceMonitorSelector` field. A ServiceMonitor is only picked up if its labels match this selector. The default installation uses:
+The `Prometheus` custom resource has a `serviceMonitorSelector` field. A ServiceMonitor is only picked up if its labels match this selector. With the chart defaults the selector is the Helm release label:
 
 ```yaml
 serviceMonitorSelector:
@@ -303,7 +313,7 @@ serviceMonitorSelector:
     release: kube-prometheus-stack
 ```
 
-Always add `release: kube-prometheus-stack` to your ServiceMonitor labels.
+so with default values you must add `release: kube-prometheus-stack` to your ServiceMonitor, PodMonitor and PrometheusRule labels (the examples above do). The lab values file instead sets `serviceMonitorSelectorNilUsesHelmValues: false` (and the matching `podMonitor`, `probe` and `rule` options), which makes Prometheus select **all** such objects in the cluster regardless of labels; the label is then harmless but no longer required.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -510,12 +520,16 @@ Use the values file at `labs/prometheus-values.yaml` to install kube-prometheus-
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 
-# 2. Create namespace
+# 2. Create namespace and the Grafana admin Secret
 kubectl create namespace monitoring
+kubectl -n monitoring create secret generic grafana-admin \
+  --from-literal=admin-user=admin \
+  --from-literal=admin-password="$(openssl rand -base64 24)"
 
 # 3. Install
 helm install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
+  --version 94.5.0 \
   --namespace monitoring \
   --values labs/prometheus-values.yaml
 

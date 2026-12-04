@@ -192,29 +192,19 @@ spec:
   # Authentication (for private repos)
   clientSecretName: git-credentials # Secret with username/password or SSH key
 
-  # Helm options (apply to all paths using Helm)
-  helm:
-    releaseName: my-release
-    values:
-      replicaCount: 2
-
-  # Targets — which clusters to deploy to
+  # Targets — which clusters to deploy to (selection only)
   targets:
     - name: production
       clusterSelector:
         matchLabels:
           env: production
-      helm:
-        values:
-          replicaCount: 3           # Override values per-target
     - name: staging
       clusterSelector:
         matchLabels:
           env: staging
-      helm:
-        values:
-          replicaCount: 1
 ```
+
+> **Where Helm options live.** The `GitRepo` spec only decides *what to fetch* and *which clusters to target*. It has no `helm:` block and its `targets` entries take no `helm:` overrides. Helm release name, values and per-cluster overrides belong in a `fleet.yaml` file inside the Git repo (`helm:` plus `targetCustomizations:`), shown in [Fleet with Helm Charts](#fleet-with-helm-charts).
 
 ### Bundle
 
@@ -354,25 +344,18 @@ targets:
       matchLabels:
         env: production
         region: us-west
-    helm:
-      values:
-        replica: 5
   - name: prod-eu
     clusterSelector:
       matchLabels:
         env: production
         region: eu-central
-    helm:
-      values:
-        replica: 3
   - name: staging-default
     clusterSelector:
       matchLabels:
         env: staging
-    helm:
-      values:
-        replica: 1
 ```
+
+Targets in the GitRepo only select clusters. To give each target different Helm values, use `targetCustomizations` in the bundle's `fleet.yaml`, matching the same labels (see below).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -390,8 +373,8 @@ graph TD
   Q1 -->|"Multiple environments with different values"| MULTI["Use multiple targets entries"]
 
   MULTI --> MQ{"Need per-target<br/>Helm value overrides?"}
-  MQ -->|"Yes"| HV["Add helm.values per target"]
-  MQ -->|"No"| NS["Use shared values in spec.helm"]
+  MQ -->|"Yes"| HV["Add targetCustomizations in fleet.yaml"]
+  MQ -->|"No"| NS["Use shared values in fleet.yaml helm.values"]
 
   LBL --> LC{"Labels already<br/>on clusters?"}
   LC -->|"Yes"| APPLY["Apply GitRepo — targeting is live"]
@@ -414,7 +397,7 @@ If your repo contains a Helm chart directory (with `Chart.yaml`), Fleet detects 
 ```
 repo/
   apps/
-    nginx-chart/
+    podinfo-chart/
       Chart.yaml
       values.yaml
       templates/
@@ -423,18 +406,24 @@ repo/
 ```
 
 ```yaml
+# GitRepo: selection only
 spec:
   repo: https://github.com/myorg/myrepo
   paths:
-    - apps/nginx-chart
-  helm:
-    releaseName: nginx
-    values:
-      image:
-        tag: "1.25"
+    - apps/podinfo-chart
   targets:
     - name: all
       clusterSelector: {}
+```
+
+```yaml
+# apps/podinfo-chart/fleet.yaml (lives in the Git repo)
+defaultNamespace: podinfo
+helm:
+  releaseName: podinfo
+  values:
+    image:
+      tag: "6.17.0"
 ```
 
 ### Pattern 2: External Helm Repo Reference
@@ -456,18 +445,24 @@ defaultNamespace: cert-manager
 helm:
   repo: https://charts.jetstack.io
   chart: cert-manager
-  version: v1.14.5
+  version: v1.21.3
   releaseName: cert-manager
   values:
-    installCRDs: true
+    crds:
+      enabled: true
 ```
 
 ### Per-Cluster Values Overlays
 
-Use `valuesFiles` or `values` overrides in the `targets` section to apply different values per cluster or per environment:
+Use `targetCustomizations` in `fleet.yaml` to apply different Helm values per cluster or environment. Each entry has a `name`, a cluster selector and its own `helm:` overrides:
 
 ```yaml
-targets:
+# fleet.yaml
+helm:
+  chart: ./
+  values:
+    replicaCount: 2
+targetCustomizations:
   - name: production
     clusterSelector:
       matchLabels:
@@ -488,7 +483,7 @@ targets:
         replicaCount: 1
 ```
 
-Fleet merges `valuesFiles` (from Git) with `values` (inline in GitRepo spec). Inline `values` take precedence over `valuesFiles`.
+Fleet merges the `valuesFiles` (from Git) with inline `values`; inline `values` take precedence. Base `helm.values` apply to every cluster, and the first matching customization overrides them.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -658,7 +653,7 @@ Fleet is powerful for its intended use case but has real limitations to be aware
 | GitRepo in `fleet-local` not reaching downstream clusters | `fleet-local` namespace targets only the local management cluster | Move GitRepo to `fleet-default` namespace |
 | Cluster labels missing — no clusters receive the bundle | clusterSelector has no matching clusters | Add labels to cluster objects: `kubectl label clusters.fleet.cattle.io <name> env=production -n fleet-default` |
 | Bundle stuck in `WaitApplied` | fleet-agent on downstream cluster is not running | Check `cattle-fleet-system` namespace on downstream cluster |
-| Helm release name collision | Two GitRepos deploy to same namespace with same release name | Set unique `helm.releaseName` per GitRepo or use different target namespaces |
+| Helm release name collision | Two GitRepos deploy to same namespace with same release name | Set a unique `helm.releaseName` in each bundle's `fleet.yaml` or use different target namespaces |
 | Private Git repo auth fails | `clientSecretName` missing or has wrong key names | Secret must have `username` and `password` keys (HTTPS) or `ssh-privatekey` (SSH) |
 | Resources not updated after Git push | Poll interval has not elapsed yet | Wait for next poll cycle or force re-sync via Rancher UI → GitRepo → Force Update |
 | `fleet.yaml` ignored | Placed in wrong directory relative to the `path` | `fleet.yaml` must be in the same directory as the content it configures |

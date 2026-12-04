@@ -27,23 +27,31 @@
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 
+# Grafana admin credentials from a Secret (no plaintext password)
+kubectl create namespace monitoring
+kubectl -n monitoring create secret generic grafana-admin \
+  --from-literal=admin-user=admin --from-literal=admin-password="$(openssl rand -base64 24)"
+
 # Install kube-prometheus-stack (Prometheus + Grafana + Alertmanager + node-exporter)
 helm install prometheus prometheus-community/kube-prometheus-stack \
+  --version 94.5.0 \
   --namespace monitoring \
-  --create-namespace \
-  --set grafana.adminPassword=admin \
+  --set grafana.admin.existingSecret=grafana-admin \
+  --set grafana.admin.userKey=admin-user \
+  --set grafana.admin.passwordKey=admin-password \
   --set prometheus.prometheusSpec.retention=30d \
   --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.storageClassName=longhorn \
   --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage=50Gi
 
 # Install with values file
 helm install prometheus prometheus-community/kube-prometheus-stack \
-  -n monitoring --create-namespace \
+  --version 94.5.0 -n monitoring --create-namespace \
   -f prometheus-values.yaml
 
-# Upgrade
+# Upgrade (CRDs are NOT upgraded by Helm: apply the new chart version's CRDs
+# with `kubectl apply --server-side` first, see the chart README)
 helm upgrade prometheus prometheus-community/kube-prometheus-stack \
-  -n monitoring -f prometheus-values.yaml
+  --version 94.5.0 -n monitoring -f prometheus-values.yaml
 
 # Check CRDs installed
 kubectl get crd | grep monitoring.coreos.com
@@ -196,7 +204,7 @@ metadata:
   name: app-alerts
   namespace: monitoring
   labels:
-    release: prometheus   # must match Prometheus selector
+    release: prometheus   # must match the Prometheus ruleSelector (chart default)
 spec:
   groups:
     - name: app.rules
@@ -234,7 +242,7 @@ spec:
 
 ```yaml
 # alertmanager-config.yaml
-apiVersion: monitoring.coreos.com/v1alpha1
+apiVersion: monitoring.coreos.com/v1beta1   # v1alpha1 is also still served
 kind: AlertmanagerConfig
 metadata:
   name: app-alerts
@@ -252,6 +260,7 @@ spec:
       - matchers:
           - name: severity
             value: critical
+            matchType: '='
         receiver: 'pagerduty'
 
   receivers:
@@ -283,7 +292,8 @@ spec:
             key: password
           sendResolved: true
           headers:
-            subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            - key: Subject
+              value: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

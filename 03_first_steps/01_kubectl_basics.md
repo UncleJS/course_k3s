@@ -57,7 +57,7 @@ sequenceDiagram
 
 k3s bundles kubectl — you can always use `k3s kubectl` as a fallback even if the standalone binary isn't installed. The bundled version matches the k3s server version, which avoids API skew problems when working with newer CRDs.
 
-> **Why does version matching matter?** The kubectl client/server version skew policy allows ±1 minor version. If your client is v1.27 and the server is v1.29, some fields will silently be omitted or misinterpreted. Always install a kubectl binary within one minor version of your cluster.
+> **Why does version matching matter?** The kubectl client/server version skew policy allows ±1 minor version. If your client is v1.34 and the server is v1.37, some fields will silently be omitted or misinterpreted. Always install a kubectl binary within one minor version of your cluster.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -293,7 +293,7 @@ flowchart TD
         CH -->|Yes| UPD["Update only changed fields"]
     end
     subgraph "Imperative (create)"
-        CMD["kubectl create deployment nginx<br/>--image=nginx:alpine"] --> CHI{Already exists?}
+        CMD["kubectl create deployment nginx<br/>--image=nginx:1.30-alpine"] --> CHI{Already exists?}
         CHI -->|Yes| ERR["Error: already exists"]
         CHI -->|No| CRI["Create it"]
     end
@@ -306,7 +306,7 @@ kubectl apply -f ./manifests/           # apply entire directory
 kubectl apply -f https://example.com/app.yaml  # apply from URL (be careful with URLs you don't control)
 
 # --- create: imperative ---
-kubectl create deployment nginx --image=nginx:alpine
+kubectl create deployment nginx --image=nginx:1.30-alpine
 kubectl create service clusterip my-svc --tcp=80:80
 kubectl create configmap my-config --from-literal=key=value
 kubectl create secret generic my-secret --from-literal=password=supersecret
@@ -317,7 +317,7 @@ kubectl apply -f deployment.yaml --dry-run=client   # local validation only
 kubectl apply -f deployment.yaml --dry-run=server   # validated against cluster API (better)
 
 # --- Generate YAML from imperative command (great for scaffolding) ---
-kubectl create deployment nginx --image=nginx:alpine --dry-run=client -o yaml > nginx-deploy.yaml
+kubectl create deployment nginx --image=nginx:1.30-alpine --dry-run=client -o yaml > nginx-deploy.yaml
 kubectl create service clusterip my-svc --tcp=80:80 --dry-run=client -o yaml > svc.yaml
 ```
 
@@ -367,7 +367,7 @@ kubectl patch deployment my-deploy --type=json \
 
 ```bash
 # Update container image (triggers rolling update)
-kubectl set image deployment/my-deploy container=nginx:1.25
+kubectl set image deployment/my-deploy container=nginx:1.30
 
 # Set environment variables
 kubectl set env deployment/my-deploy ENV_VAR=value DB_HOST=10.0.0.5
@@ -508,10 +508,10 @@ kubectl exec -it my-pod -c sidecar -- /bin/sh
 
 # Run a temporary debug container (Kubernetes 1.23+, k3s v1.23+)
 # Creates an ephemeral container attached to the target pod
-kubectl debug my-pod -it --image=busybox --target=my-container
+kubectl debug my-pod -it --image=busybox:1.38 --target=my-container
 
 # Debug a crashed pod by copying it and overriding the entrypoint
-kubectl debug my-pod -it --copy-to=debug-pod --image=busybox -- sh
+kubectl debug my-pod -it --copy-to=debug-pod --image=busybox:1.38 -- sh
 ```
 
 > **Alpine images:** Many production images use Alpine Linux to minimise size. They ship with `/bin/sh` (BusyBox ash) rather than `/bin/bash`. If `bash` fails, try `sh`. If `sh` also fails, use `kubectl debug` with a more capable image like `nicolaka/netshoot` or `busybox`.
@@ -711,7 +711,7 @@ kns() { kubectl config set-context --current --namespace="$1"; }
   OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
   ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/arm.*$/arm/')" &&
   KREW="krew-${OS}_${ARCH}" &&
-  curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
+  curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/${KREW}.tar.gz" &&
   tar zxvf "${KREW}.tar.gz" &&
   ./"${KREW}" install krew
 )
@@ -771,7 +771,7 @@ kubectl get svc -n kube-system kube-dns -o jsonpath='{.spec.clusterIP}'
 kubectl create namespace lab-01
 
 # 2. Deploy nginx
-kubectl create deployment nginx --image=nginx:alpine -n lab-01
+kubectl create deployment nginx --image=nginx:1.30-alpine -n lab-01
 
 # 3. Expose it
 kubectl expose deployment nginx --port=80 -n lab-01

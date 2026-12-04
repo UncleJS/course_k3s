@@ -1,0 +1,11 @@
+# Patterns to ignore when building packages (same syntax as .gitignore).
+.DS_Store
+.git/
+.gitignore
+.vscode/
+.idea/
+*.swp
+*.bak
+*.tmp
+*.orig
+*~

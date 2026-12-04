@@ -75,7 +75,7 @@ spec:
 
       containers:
       - name: affinity-demo
-        image: nginx:alpine
+        image: nginx:1.30-alpine
         ports:
         - containerPort: 80
         resources:
@@ -123,5 +123,5 @@ spec:
 #     dedicated: gpu
 #   containers:
 #   - name: workload
-#     image: busybox
+#     image: busybox:1.38
 #     command: ["sleep", "3600"]

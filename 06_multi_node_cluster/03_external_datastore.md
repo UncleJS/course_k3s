@@ -204,7 +204,7 @@ tls-san:
 
 # Disable components you don't need (reduces memory usage)
 disable:
-  - traefik      # if using NGINX or external ingress
+  - traefik      # if using another ingress or Gateway API controller
 ```
 
 ```bash

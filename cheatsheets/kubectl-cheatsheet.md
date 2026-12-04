@@ -101,8 +101,8 @@
 | `kubectl exec -it <pod> -- bash` | Interactive shell |
 | `kubectl exec -it <pod> -c <container> -- sh` | Shell in specific container |
 | `kubectl exec <pod> -- env` | Non-interactive command |
-| `kubectl run debug --image=nicolaka/netshoot -it --rm` | Ephemeral debug pod |
-| `kubectl run debug --image=busybox -it --rm -- sh` | BusyBox debug shell |
+| `kubectl run debug --image=nicolaka/netshoot:v0.17 -it --rm` | Ephemeral debug pod |
+| `kubectl run debug --image=busybox:1.38 -it --rm -- sh` | BusyBox debug shell |
 
 ### Delete
 

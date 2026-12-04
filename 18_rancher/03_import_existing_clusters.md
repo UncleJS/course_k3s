@@ -237,7 +237,7 @@ The Rancher hostname must resolve from **inside** the downstream cluster's pods.
 
 Test DNS from inside the cluster:
 ```bash
-kubectl run dnstest --image=busybox:1.36 --rm -it --restart=Never -- \
+kubectl run dnstest --image=busybox:1.38 --rm -it --restart=Never -- \
   nslookup rancher.example.com
 ```
 
@@ -435,7 +435,7 @@ Symptom: `dial tcp: lookup rancher.example.com: no such host` or connection time
 
 ```bash
 # Test DNS resolution from inside the cluster
-kubectl run dnstest --image=busybox:1.36 --rm -it --restart=Never -- \
+kubectl run dnstest --image=busybox:1.38 --rm -it --restart=Never -- \
   nslookup rancher.example.com
 
 # Check CoreDNS health
@@ -615,10 +615,12 @@ Fleet is automatically deployed to imported clusters by Rancher. You can now cre
 For repeatable imports across many clusters:
 
 ```bash
+# The API token is read from the environment (or a hidden prompt), never from argv
+export RANCHER_TOKEN='token-xxxx:yyyyyyyy'
+
 # Dry-run first
 ./labs/rancher-import-cluster.sh \
   --rancher-url https://rancher.example.com \
-  --api-token token-xxxx:yyyyyyyy \
   --cluster-name my-downstream-k3s \
   --kubeconfig /path/to/downstream-kubeconfig.yaml \
   --dry-run
@@ -626,12 +628,11 @@ For repeatable imports across many clusters:
 # Live run
 ./labs/rancher-import-cluster.sh \
   --rancher-url https://rancher.example.com \
-  --api-token token-xxxx:yyyyyyyy \
   --cluster-name my-downstream-k3s \
   --kubeconfig /path/to/downstream-kubeconfig.yaml
 ```
 
-The script performs preflight checks, calls the Rancher API, applies the manifest, and polls until the cluster reaches `Active` state (5-minute timeout).
+Add `--insecure` only in labs where Rancher uses a self-signed certificate. The script performs preflight checks, calls the Rancher API, applies the manifest, and polls until the cluster reaches `Active` state (5-minute timeout).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

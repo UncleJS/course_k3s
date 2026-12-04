@@ -125,12 +125,12 @@ The `HelmChart` CRD is the k3s-native way to install and manage Helm charts decl
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
-  name: my-nginx
+  name: my-podinfo
   namespace: kube-system    # MUST be kube-system — controller only watches here
 spec:
-  repo: https://charts.bitnami.com/bitnami
-  chart: nginx
-  version: "15.3.5"         # Pin to a specific version; omit for latest
+  repo: https://stefanprodan.github.io/podinfo
+  chart: podinfo
+  version: "6.17.0"         # Pin to a specific version; omit for latest
   targetNamespace: web       # Namespace where the release is installed
   createNamespace: true      # Create targetNamespace if it doesn't exist
   valuesContent: |-
@@ -168,7 +168,7 @@ spec:
 kubectl get jobs -n kube-system -w
 
 # Follow Job logs in real time
-JOB=$(kubectl get jobs -n kube-system -o name | grep helm-install-my-nginx)
+JOB=$(kubectl get jobs -n kube-system -o name | grep helm-install-my-podinfo)
 kubectl logs -n kube-system $JOB -f
 
 # Once complete, verify in target namespace
@@ -180,7 +180,7 @@ kubectl get all -n web
 Just edit the `HelmChart` resource and apply. The controller detects the diff and runs `helm upgrade`:
 
 ```bash
-kubectl edit helmchart my-nginx -n kube-system
+kubectl edit helmchart my-podinfo -n kube-system
 # Change version or valuesContent — controller upgrades automatically
 ```
 
@@ -298,7 +298,7 @@ metadata:
 spec:
   repo: https://prometheus-community.github.io/helm-charts
   chart: kube-prometheus-stack
-  version: "58.0.0"
+  version: "94.5.0"
   targetNamespace: monitoring
   createNamespace: true
   valuesContent: |-
@@ -415,6 +415,7 @@ kubectl create namespace monitoring
 # --wait blocks until all pods are Ready; --timeout gives k3s on low-power hardware extra time
 helm install prometheus prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
+  --version 94.5.0 \
   --values values-prometheus.yaml \
   --wait \
   --timeout 10m
@@ -460,7 +461,7 @@ helm upgrade prometheus prometheus-community/kube-prometheus-stack \
 # Upgrade to a new chart version
 helm upgrade prometheus prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
-  --version 59.0.0 \
+  --version 94.5.0 \
   --values values-prometheus.yaml \
   --wait
 
@@ -652,9 +653,9 @@ metadata:
   name: my-app
 spec:
   source:
-    repoURL: https://charts.bitnami.com/bitnami
-    chart: nginx
-    targetRevision: "15.3.5"
+    repoURL: https://stefanprodan.github.io/podinfo
+    chart: podinfo
+    targetRevision: "6.17.0"
     helm:
       values: |
         replicaCount: 3
@@ -739,8 +740,7 @@ helm get values traefik -n kube-system
 **CRD conflicts after upgrade:**
 ```bash
 # Helm doesn't update CRDs by default
-helm upgrade myapp repo/chart --install --set installCRDs=true
-# Or manually apply CRDs before upgrading:
+# Apply the chart's CRDs manually before upgrading:
 helm show crds repo/chart | kubectl apply -f -
 ```
 
@@ -750,15 +750,17 @@ helm show crds repo/chart | kubectl apply -f -
 
 ## Lab
 
+> **Bitnami catalog change (2025):** earlier editions of this lesson used `charts.bitnami.com/bitnami`. Bitnami's free versioned images moved to `docker.io/bitnamilegacy` (no updates) and maintained charts and images are now behind Bitnami Secure Images, so the examples use [podinfo](https://github.com/stefanprodan/podinfo) instead.
+
 This lab deploys an application using all three methods (Helm CLI, HelmChart CRD, and `/server/manifests/`), then demonstrates the upgrade and rollback flow.
 
 ```bash
 # ── Method 1: Helm CLI ──────────────────────────────────────────────
-helm repo add bitnami https://charts.bitnami.com/bitnami
+helm repo add podinfo https://stefanprodan.github.io/podinfo
 helm repo update
 
-# Install nginx with custom values
-helm install helm-demo bitnami/nginx \
+# Install podinfo with custom values
+helm install helm-demo podinfo/podinfo \
   --namespace helm-demo \
   --create-namespace \
   --set replicaCount=1 \
@@ -769,7 +771,7 @@ kubectl get all -n helm-demo
 helm list -n helm-demo
 
 # Upgrade: increase replicas
-helm upgrade helm-demo bitnami/nginx \
+helm upgrade helm-demo podinfo/podinfo \
   --namespace helm-demo \
   --set replicaCount=3 \
   --set service.type=NodePort \
@@ -784,12 +786,12 @@ kubectl apply -f - <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
-  name: crd-demo-nginx
+  name: crd-demo-podinfo
   namespace: kube-system
 spec:
-  repo: https://charts.bitnami.com/bitnami
-  chart: nginx
-  version: "15.3.5"
+  repo: https://stefanprodan.github.io/podinfo
+  chart: podinfo
+  version: "6.17.0"
   targetNamespace: crd-demo
   createNamespace: true
   valuesContent: |-
@@ -807,12 +809,12 @@ sudo tee /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
-  name: manifest-demo-nginx
+  name: manifest-demo-podinfo
   namespace: kube-system
 spec:
-  repo: https://charts.bitnami.com/bitnami
-  chart: nginx
-  version: "15.3.5"
+  repo: https://stefanprodan.github.io/podinfo
+  chart: podinfo
+  version: "6.17.0"
   targetNamespace: manifest-demo
   createNamespace: true
   valuesContent: |-
@@ -832,9 +834,9 @@ sudo sed -i 's/replicaCount: 1/replicaCount: 2/' \
 
 # ── Cleanup ─────────────────────────────────────────────────────────
 helm uninstall helm-demo -n helm-demo
-kubectl delete helmchart crd-demo-nginx -n kube-system
+kubectl delete helmchart crd-demo-podinfo -n kube-system
 sudo rm /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml
-helm uninstall manifest-demo-nginx -n manifest-demo   # File deletion doesn't auto-uninstall!
+helm uninstall manifest-demo-podinfo -n manifest-demo   # File deletion doesn't auto-uninstall!
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

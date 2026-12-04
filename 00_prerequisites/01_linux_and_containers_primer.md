@@ -156,7 +156,7 @@ A container image is a **read-only, layered filesystem** built from a `Dockerfil
 
 ```mermaid
 graph TB
-    L1["Layer 1: Base OS (Ubuntu 22.04)"]
+    L1["Layer 1: Base OS (Ubuntu 24.04)"]
     L2["Layer 2: apt install nginx"]
     L3["Layer 3: COPY index.html /usr/share/nginx/html"]
     L4["Layer 4: CMD nginx -g 'daemon off;'"]
@@ -307,7 +307,7 @@ sudo ufw allow 6443/tcp
 |------|----------|---------|
 | Block | EBS, iSCSI, raw disk | Databases, high-performance I/O |
 | Filesystem | NFS, CephFS, local dirs | General-purpose shared storage |
-| Object | S3, MinIO | Backups, images, unstructured data |
+| Object | S3, SeaweedFS | Backups, images, unstructured data |
 
 k3s's default `local-path` provisioner uses **filesystem storage** (a directory on the local disk). Longhorn provides **block storage** with replication.
 

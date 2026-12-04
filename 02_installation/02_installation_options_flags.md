@@ -101,13 +101,13 @@ curl -sfL https://get.k3s.io | \
   INSTALL_K3S_VERSION="YOUR_K3S_VERSION" \
   INSTALL_K3S_EXEC="server --disable traefik" \
   K3S_TOKEN="mysecrettoken" \
-  K3S_KUBECONFIG_MODE="644" \
+  K3S_KUBECONFIG_MODE="600" \
   sh -
 ```
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `INSTALL_K3S_VERSION` | Specific k3s version to install | `v1.30.3+k3s1` |
+| `INSTALL_K3S_VERSION` | Specific k3s version to install | `v1.37.3+k3s1` |
 | `INSTALL_K3S_CHANNEL` | Release channel: stable, latest, testing | `stable` |
 | `INSTALL_K3S_EXEC` | Extra args for the k3s command | `server --disable traefik` |
 | `INSTALL_K3S_SKIP_START` | Install but don't start the service | `true` |
@@ -115,7 +115,7 @@ curl -sfL https://get.k3s.io | \
 | `INSTALL_K3S_BIN_DIR` | Directory for k3s binary | `/usr/local/bin` |
 | `INSTALL_K3S_SYSTEMD_DIR` | Directory for systemd unit | `/etc/systemd/system` |
 | `K3S_TOKEN` | Cluster join token | `mysecrettoken` |
-| `K3S_KUBECONFIG_MODE` | Kubeconfig file permissions | `644` |
+| `K3S_KUBECONFIG_MODE` | Kubeconfig file permissions (prefer `600`; `644` lets every local user read the admin credentials) | `600` |
 | `K3S_NODE_NAME` | Node hostname override | `server-01` |
 | `K3S_URL` | Server URL (agent installs) | `https://192.168.1.10:6443` |
 | `K3S_DATASTORE_ENDPOINT` | External DB connection string | `postgres://...` |
@@ -165,7 +165,7 @@ write-kubeconfig-mode: "0644"
 # Disable components you want to replace with your own.
 # Consequences: see "Disabling Built-in Components" section.
 disable:
-  - traefik         # replace with nginx-ingress or your own
+  - traefik         # replace with your own ingress or Gateway API controller
   # - servicelb     # replace with MetalLB
   # - coredns       # rarely disabled; use upstream CoreDNS instead
   # - metrics-server
@@ -361,7 +361,7 @@ curl -sfL https://get.k3s.io | sh -s - \
 
 | Component | When to Disable | What You Must Replace It With |
 |-----------|----------------|-------------------------------|
-| `traefik` | You prefer nginx-ingress, Istio, or another ingress | Install and configure your ingress controller separately |
+| `traefik` | You prefer another ingress or Gateway API controller (ingress-nginx is retired) | Install and configure your ingress controller separately |
 | `servicelb` | You're installing MetalLB or have a cloud LB | MetalLB in L2 or BGP mode; cloud provider LB |
 | `local-storage` | You want replicated or network storage | Longhorn, NFS subdir provisioner, Rook-Ceph |
 | `metrics-server` | You're using a different metrics provider | Install standalone metrics-server or Prometheus adapter |
@@ -553,11 +553,12 @@ curl -sfL https://get.k3s.io | sh -s - \
   --disable-network-policy
 
 # Step 2: Install Calico
-kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/calico.yaml
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
 
 # OR install Cilium
 helm repo add cilium https://helm.cilium.io/
 helm install cilium cilium/cilium \
+  --version 1.20.5 \
   --namespace kube-system \
   --set operator.replicas=1
 ```

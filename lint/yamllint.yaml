@@ -1,0 +1,12 @@
+extends: relaxed
+rules:
+  line-length: disable
+  document-start: disable
+  truthy:
+    allowed-values: ['true', 'false', 'on']
+    check-keys: false
+  indentation: {spaces: consistent, indent-sequences: consistent}
+  trailing-spaces: enable
+  comments: disable
+  comments-indentation: disable
+  empty-lines: {max: 2}

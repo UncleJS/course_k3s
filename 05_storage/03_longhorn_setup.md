@@ -228,6 +228,8 @@ Longhorn spreads replicas across nodes by default. If a node fails, the affected
 
 ## Prerequisites
 
+> **Version note:** This lesson uses Longhorn 1.13.0, which requires Kubernetes 1.34 or newer (k3s v1.34+). The V2 data engine is generally available since 1.12 but has extra node requirements (hugepages, NVMe kernel modules); this course uses the default V1 engine.
+
 ```bash
 # Check required packages on each node
 sudo apt-get install -y open-iscsi nfs-common   # Debian/Ubuntu
@@ -246,7 +248,7 @@ lsmod | grep dm_multipath
 # sudo modprobe dm_multipath
 
 # Run Longhorn's environment check script
-curl -sSfL https://raw.githubusercontent.com/longhorn/longhorn/v1.6.0/scripts/environment_check.sh | bash
+curl -sSfL https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/scripts/environment_check.sh | bash
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -266,7 +268,7 @@ helm repo update
 helm install longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --create-namespace \
-  --version 1.6.0
+  --version 1.13.0
 
 # Watch pods come up
 kubectl get pods -n longhorn-system -w
@@ -276,7 +278,7 @@ kubectl get pods -n longhorn-system -w
 ### Method 2: kubectl apply
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.6.0/deploy/longhorn.yaml
+kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 
 # Wait for all pods
 kubectl rollout status deployment/longhorn-manager -n longhorn-system
@@ -296,7 +298,7 @@ spec:
   chart: longhorn
   targetNamespace: longhorn-system
   createNamespace: true
-  version: "1.6.0"
+  version: "1.13.0"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -492,10 +494,10 @@ flowchart TD
 ```
 
 ```bash
-# Upgrade via Helm
+# Upgrade via Helm (example: 1.12.2 -> 1.13.0; upgrade one minor version at a time)
 helm upgrade longhorn longhorn/longhorn \
   --namespace longhorn-system \
-  --version 1.7.0
+  --version 1.13.0
 
 # Check upgrade status
 kubectl rollout status deployment/longhorn-manager -n longhorn-system

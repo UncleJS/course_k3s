@@ -6,7 +6,7 @@
 # Lesson 02 translates this file into Kubernetes manifests.
 # See compose-to-k3s.yaml for the AFTER state.
 
-version: "3.9"
+# (No top-level "version:" key - it is obsolete in the Compose specification.)
 
 # ──────────────────────────────────────────────
 # Named volumes (equivalent to Kubernetes PVCs)
@@ -16,6 +16,8 @@ volumes:
     driver: local
   redisdata:
     driver: local
+  caddy_data:
+  caddy_config:
 
 # ──────────────────────────────────────────────
 # Custom network (replaced by k8s cluster DNS)
@@ -34,7 +36,7 @@ services:
 
   # ─── PostgreSQL database ───────────────────
   db:
-    image: docker.io/library/postgres:15-alpine
+    image: docker.io/library/postgres:18-alpine
     container_name: taskr-postgres
     restart: unless-stopped
     networks:
@@ -44,7 +46,7 @@ services:
       POSTGRES_PASSWORD: secretpassword
       POSTGRES_DB: taskr
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "taskr", "-d", "taskr"]
       interval: 10s
@@ -55,7 +57,7 @@ services:
 
   # ─── Redis cache / session store ───────────
   cache:
-    image: docker.io/library/redis:7-alpine
+    image: docker.io/library/redis:8-alpine
     container_name: taskr-redis
     restart: unless-stopped
     networks:
@@ -116,17 +118,25 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro,z
       - caddy_data:/data
       - caddy_config:/config
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
     depends_on:
       web:
         condition: service_healthy
 
 # ──────────────────────────────────────────────
-# Extra Caddy volumes (not migrated to k3s —
-# replaced by Traefik IngressRoute + cert-manager)
+# Caddyfile (inlined so this file is self-contained).
+# The caddy_data / caddy_config volumes above are not migrated to k3s:
+# Traefik IngressRoute + cert-manager replace Caddy's TLS handling.
+# If your podman-compose is too old to support "content:", save this
+# text as ./Caddyfile and use "file: ./Caddyfile" instead.
 # ──────────────────────────────────────────────
-# volumes continued:
-#   caddy_data:
-#   caddy_config:
+configs:
+  caddyfile:
+    content: |
+      :80 {
+        reverse_proxy web:3000
+      }

@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
 # =============================================================================
 # rancher-import-cluster.sh
 # Automates importing a downstream k3s cluster into Rancher Manager.
+# Module 18 · Lab | Course: Mastering k3s
+# Licensed under CC BY-NC-SA 4.0 — https://creativecommons.org/licenses/by-nc-sa/4.0/
 #
 # Usage:
+#   export RANCHER_TOKEN='token-xxxx:yyyyyyyy'   # or omit and get prompted
 #   ./rancher-import-cluster.sh \
 #     --rancher-url https://rancher.example.com \
-#     --api-token   token-xxxx:yyyyyyyy \
 #     --cluster-name my-downstream-k3s \
 #     --kubeconfig  /path/to/downstream-kubeconfig.yaml
 #
-#   Add --dry-run to print commands without executing them.
+#   Add --dry-run to print what would happen without changing anything.
+#
+# Why the token is NOT a command-line flag: arguments are visible to every
+# local user via `ps` / /proc/<pid>/cmdline and land in shell history. The
+# token is read from RANCHER_TOKEN (or a hidden prompt) and handed to curl
+# on stdin, so it never appears on any command line.
 #
 # Requirements:
-#   - jq
-#   - kubectl
-#   - curl (via sandbox — script uses fetch workaround internally)
-#   - Rancher API token with cluster:create permission
+#   - curl, jq, kubectl
+#   - Rancher API token with permission to create clusters
 # =============================================================================
 
 set -euo pipefail
@@ -40,12 +47,26 @@ die()     { error "$*"; exit 1; }
 # Defaults
 # --------------------------------------------------------------------------- #
 RANCHER_URL=""
-API_TOKEN=""
+API_TOKEN="${RANCHER_TOKEN:-}"
 CLUSTER_NAME=""
 DOWNSTREAM_KUBECONFIG=""
 DRY_RUN=false
+INSECURE=false
 POLL_TIMEOUT=300   # 5 minutes
 POLL_INTERVAL=10   # seconds between status checks
+CLUSTER_ID=""
+MANIFEST_URL=""
+MANIFEST_FILE=""
+
+# The registration manifest contains credentials for the downstream agent.
+# Keep it in a private temp dir and always delete it on exit.
+TMP_DIR=""
+cleanup() {
+  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
+    rm -rf -- "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
 
 # --------------------------------------------------------------------------- #
 # Argument parsing
@@ -56,25 +77,29 @@ Usage: $0 [OPTIONS]
 
 Required:
   --rancher-url   <url>        Rancher server URL  (e.g. https://rancher.example.com)
-  --api-token     <token>      Rancher API token   (e.g. token-xxxx:yyyyyyyy)
   --cluster-name  <name>       Name for the imported cluster in Rancher
   --kubeconfig    <path>       Path to the downstream cluster's kubeconfig file
 
+Environment:
+  RANCHER_TOKEN                Rancher API token (e.g. token-xxxx:yyyyyyyy).
+                               If unset you are prompted for it (input hidden).
+
 Optional:
-  --dry-run                    Print commands without executing them
+  --insecure                   Skip TLS verification for Rancher API calls
+                               (lab only: self-signed Rancher certificate)
+  --dry-run                    Print what would happen without making changes
   --poll-timeout  <seconds>    Max seconds to wait for Active state (default: 300)
-  --help                       Show this help
+  -h, --help                   Show this help
 
 Examples:
   # Standard import
+  export RANCHER_TOKEN='token-xxxx:yyyyyyyy'
   $0 --rancher-url https://rancher.example.com \\
-     --api-token token-xxxx:yyyyyyyy \\
      --cluster-name my-k3s-edge \\
      --kubeconfig ~/.kube/edge-cluster.yaml
 
   # Dry-run — see what would happen without making any changes
   $0 --rancher-url https://rancher.example.com \\
-     --api-token token-xxxx:yyyyyyyy \\
      --cluster-name my-k3s-edge \\
      --kubeconfig ~/.kube/edge-cluster.yaml \\
      --dry-run
@@ -84,9 +109,10 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rancher-url)   RANCHER_URL="${2:?'--rancher-url requires a value'}"; shift 2 ;;
-    --api-token)     API_TOKEN="${2:?'--api-token requires a value'}"; shift 2 ;;
+    --api-token)     die "--api-token was removed: export RANCHER_TOKEN instead (or answer the prompt)." ;;
     --cluster-name)  CLUSTER_NAME="${2:?'--cluster-name requires a value'}"; shift 2 ;;
     --kubeconfig)    DOWNSTREAM_KUBECONFIG="${2:?'--kubeconfig requires a value'}"; shift 2 ;;
+    --insecure)      INSECURE=true; shift ;;
     --dry-run)       DRY_RUN=true; shift ;;
     --poll-timeout)  POLL_TIMEOUT="${2:?'--poll-timeout requires a value'}"; shift 2 ;;
     --help|-h)       usage; exit 0 ;;
@@ -94,67 +120,91 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Strip a trailing slash so "${RANCHER_URL}/v3" never becomes "//v3".
+RANCHER_URL="${RANCHER_URL%/}"
+
+# Ask for the token if it was not provided via the environment.
+if [[ -z "$API_TOKEN" && -t 0 ]]; then
+  read -rsp "Rancher API token (input hidden): " API_TOKEN
+  echo ""
+fi
+
 # --------------------------------------------------------------------------- #
-# run() — wraps every mutating command so --dry-run works throughout
+# Helper: curl options shared by every call
 # --------------------------------------------------------------------------- #
-run() {
-  if [[ "$DRY_RUN" == "true" ]]; then
-    echo -e "${YEL}[DRY-RUN]${NC} $*"
-  else
-    "$@"
+CURL_TLS_ARGS=()
+if [[ "$INSECURE" == "true" ]]; then
+  CURL_TLS_ARGS+=(--insecure)
+fi
+
+# rancher_api METHOD PATH [JSON_BODY]
+# The Authorization header is passed as a curl config on stdin (-K -), so the
+# token is not visible in the process list.
+rancher_api() {
+  local method="$1"
+  local path="$2"
+  local body="${3:-}"
+  local -a args=(
+    -sS --fail-with-body
+    "${CURL_TLS_ARGS[@]}"
+    -X "$method"
+    -H "Content-Type: application/json"
+    -K -
+  )
+  if [[ -n "$body" ]]; then
+    args+=(--data-binary "$body")
   fi
+  curl "${args[@]}" "${RANCHER_URL}${path}" \
+    <<<"header = \"Authorization: Bearer ${API_TOKEN}\""
 }
 
 # --------------------------------------------------------------------------- #
 # Preflight checks
 # --------------------------------------------------------------------------- #
 preflight() {
+  # NOTE: counters use errors=$((errors + 1)). Under `set -e`, ((errors++))
+  # evaluates to 0 the first time, returns status 1 and kills the script.
   local errors=0
 
   echo ""
   info "=== Preflight Checks ==="
 
-  # 1. jq available
-  if command -v jq &>/dev/null; then
-    success "jq: $(jq --version)"
-  else
-    error "jq not found — install jq before running this script"
-    (( errors++ ))
-  fi
+  # 1. Tools available
+  local tool
+  for tool in curl jq kubectl; do
+    if command -v "$tool" &>/dev/null; then
+      success "${tool}: found"
+    else
+      error "${tool} not found — install ${tool} before running this script"
+      errors=$((errors + 1))
+    fi
+  done
 
-  # 2. kubectl available
-  if command -v kubectl &>/dev/null; then
-    success "kubectl: $(kubectl version --client 2>/dev/null | head -1)"
-  else
-    error "kubectl not found — install kubectl before running this script"
-    (( errors++ ))
-  fi
-
-  # 3. Required arguments present
+  # 2. Required arguments present
   if [[ -z "$RANCHER_URL" ]]; then
     error "--rancher-url is required"
-    (( errors++ ))
+    errors=$((errors + 1))
   fi
   if [[ -z "$API_TOKEN" ]]; then
-    error "--api-token is required"
-    (( errors++ ))
+    error "RANCHER_TOKEN is not set (and no token was entered at the prompt)"
+    errors=$((errors + 1))
   fi
   if [[ -z "$CLUSTER_NAME" ]]; then
     error "--cluster-name is required"
-    (( errors++ ))
+    errors=$((errors + 1))
   fi
   if [[ -z "$DOWNSTREAM_KUBECONFIG" ]]; then
     error "--kubeconfig is required"
-    (( errors++ ))
+    errors=$((errors + 1))
   fi
 
-  # 4. Downstream kubeconfig exists
+  # 3. Downstream kubeconfig exists
   if [[ -n "$DOWNSTREAM_KUBECONFIG" && ! -f "$DOWNSTREAM_KUBECONFIG" ]]; then
     error "Kubeconfig not found: $DOWNSTREAM_KUBECONFIG"
-    (( errors++ ))
+    errors=$((errors + 1))
   fi
 
-  # 5. Downstream cluster is reachable
+  # 4. Downstream cluster is reachable
   if [[ -n "$DOWNSTREAM_KUBECONFIG" && -f "$DOWNSTREAM_KUBECONFIG" ]]; then
     if KUBECONFIG="$DOWNSTREAM_KUBECONFIG" kubectl get nodes --request-timeout=10s &>/dev/null; then
       local node_count
@@ -162,54 +212,38 @@ preflight() {
       success "Downstream cluster: reachable — $node_count node(s)"
     else
       error "Cannot reach downstream cluster using kubeconfig: $DOWNSTREAM_KUBECONFIG"
-      (( errors++ ))
+      errors=$((errors + 1))
     fi
   fi
 
-  # 6. Rancher URL reachable (test /healthz endpoint)
+  # 5. Rancher reachable: /ping answers "pong" without authentication.
+  #    -k here only tests reachability; it sends no credentials.
   if [[ -n "$RANCHER_URL" ]]; then
-    local health_code
-    health_code=$(
-      bash -c "
-        response=\$(
-          /usr/bin/env bash -c \"
-            exec 3<>/dev/tcp/\$(echo '${RANCHER_URL}' | sed 's|https://||' | cut -d/ -f1)/443 2>/dev/null &&
-            echo -e 'GET /healthz HTTP/1.0\r\nHost: \$(echo ${RANCHER_URL} | sed s|https://||)\r\n\r\n' >&3 &&
-            head -1 <&3 | awk '{print \$2}'
-          \" 2>/dev/null
-        ) 2>/dev/null
-        echo \"\${response:-000}\"
-      " 2>/dev/null || echo "000"
-    )
-    # Fallback: try wget if available
-    if command -v wget &>/dev/null; then
-      health_code=$(wget -q -O /dev/null --server-response "${RANCHER_URL}/healthz" 2>&1 | awk '/HTTP\//{print $2}' | tail -1 || echo "000")
-    fi
-    if [[ "$health_code" == "200" || "$health_code" == "301" || "$health_code" == "302" ]]; then
-      success "Rancher URL: ${RANCHER_URL} (HTTP ${health_code})"
+    if [[ "$(curl -sk --connect-timeout 5 "${RANCHER_URL}/ping" 2>/dev/null || true)" == *pong* ]]; then
+      success "Rancher URL: ${RANCHER_URL} (ping → pong)"
     else
-      warn "Could not verify Rancher URL (got: ${health_code:-no response}). Continuing anyway — check URL if API calls fail."
+      error "Rancher did not answer ${RANCHER_URL}/ping — check the URL, DNS and firewall"
+      errors=$((errors + 1))
     fi
   fi
 
-  # 7. Validate API token by calling /v3
-  if [[ -n "$API_TOKEN" && -n "$RANCHER_URL" ]]; then
-    if command -v wget &>/dev/null; then
-      local api_response
-      api_response=$(
-        wget -q -O - \
-          --header="Authorization: Bearer ${API_TOKEN}" \
-          --header="Content-Type: application/json" \
-          "${RANCHER_URL}/v3" 2>/dev/null || echo ""
-      )
-      if echo "$api_response" | jq -e '.type' &>/dev/null; then
-        success "API token: valid (authenticated to Rancher v3 API)"
-      else
-        error "API token appears invalid — check the token and Rancher URL"
-        (( errors++ ))
-      fi
+  # 6. Validate API token by calling /v3
+  if [[ -n "$API_TOKEN" && -n "$RANCHER_URL" ]] && command -v jq &>/dev/null; then
+    # rancher_api uses curl --fail-with-body, so a non-2xx status (401/403
+    # for a bad token) makes curl exit non-zero. Rancher also answers errors
+    # with a JSON body of {"type":"error",...}, so check the type explicitly.
+    local api_response api_rc=0 api_type
+    api_response=$(rancher_api GET "/v3" 2>/dev/null) || api_rc=$?
+    api_type=$(jq -r '.type // empty' <<<"$api_response" 2>/dev/null || true)
+    if [[ $api_rc -eq 0 && -n "$api_type" && "$api_type" != "error" ]]; then
+      success "API token: valid (authenticated to Rancher v3 API)"
     else
-      warn "wget not found — skipping API token validation. Errors will surface during cluster creation."
+      local api_detail
+      api_detail=$(jq -r '[.status // empty, .code // empty, .message // empty] | map(tostring) | join(" ")' \
+        <<<"$api_response" 2>/dev/null || true)
+      error "API token check failed (curl exit ${api_rc}${api_detail:+, Rancher: ${api_detail}})"
+      error "  Check the token, the URL, and (for self-signed certs) --insecure"
+      errors=$((errors + 1))
     fi
   fi
 
@@ -222,46 +256,17 @@ preflight() {
 }
 
 # --------------------------------------------------------------------------- #
-# Helper: call the Rancher API via wget
-# --------------------------------------------------------------------------- #
-rancher_api() {
-  local method="$1"
-  local path="$2"
-  local body="${3:-}"
-
-  if ! command -v wget &>/dev/null; then
-    die "wget is required for API calls. Install wget and retry."
-  fi
-
-  if [[ -n "$body" ]]; then
-    wget -q -O - \
-      --method="$method" \
-      --header="Authorization: Bearer ${API_TOKEN}" \
-      --header="Content-Type: application/json" \
-      --body-data="$body" \
-      "${RANCHER_URL}${path}" 2>/dev/null
-  else
-    wget -q -O - \
-      --method="$method" \
-      --header="Authorization: Bearer ${API_TOKEN}" \
-      --header="Content-Type: application/json" \
-      "${RANCHER_URL}${path}" 2>/dev/null
-  fi
-}
-
-# --------------------------------------------------------------------------- #
 # Step 1: Create the cluster import record in Rancher
 # --------------------------------------------------------------------------- #
 create_cluster_record() {
   info "=== Step 1: Create cluster import record in Rancher ==="
 
+  # A bare "cluster" object without a provisioning config = an imported cluster.
   local payload
   payload=$(
     jq -n --arg name "$CLUSTER_NAME" '{
       "type": "cluster",
       "name": $name,
-      "dockerRootDir": "/var/lib/docker",
-      "enableNetworkPolicy": false,
       "labels": {},
       "annotations": {}
     }'
@@ -270,20 +275,20 @@ create_cluster_record() {
   if [[ "$DRY_RUN" == "true" ]]; then
     echo -e "${YEL}[DRY-RUN]${NC} POST ${RANCHER_URL}/v3/clusters"
     echo -e "${YEL}[DRY-RUN]${NC} Body: $payload"
-    CLUSTER_ID="dry-run-cluster-id"
+    CLUSTER_ID="c-dryrun"
     return
   fi
 
   local response
-  response=$(rancher_api "POST" "/v3/clusters" "$payload")
+  response=$(rancher_api POST "/v3/clusters" "$payload" || true)
 
-  if ! echo "$response" | jq -e '.id' &>/dev/null; then
+  if ! jq -e '.id' <<<"$response" &>/dev/null; then
     error "Failed to create cluster record. Response:"
-    echo "$response" | jq . 2>/dev/null || echo "$response"
-    die "Cluster creation failed. Check your API token permissions (needs cluster:create)."
+    jq . <<<"$response" 2>/dev/null || echo "$response"
+    die "Cluster creation failed. Check your API token permissions (needs to create clusters)."
   fi
 
-  CLUSTER_ID=$(echo "$response" | jq -r '.id')
+  CLUSTER_ID=$(jq -r '.id' <<<"$response")
   success "Cluster record created: id=${CLUSTER_ID}"
 }
 
@@ -294,8 +299,8 @@ get_manifest_url() {
   info "=== Step 2: Retrieve registration manifest URL ==="
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    echo -e "${YEL}[DRY-RUN]${NC} GET ${RANCHER_URL}/v3/clusters/dry-run-cluster-id/clusterregistrationtokens"
-    MANIFEST_URL="${RANCHER_URL}/v3/import/dry-run-token.yaml"
+    echo -e "${YEL}[DRY-RUN]${NC} GET ${RANCHER_URL}/v3/clusters/${CLUSTER_ID}/clusterregistrationtokens"
+    MANIFEST_URL="${RANCHER_URL}/v3/import/<token>_${CLUSTER_ID}.yaml"
     return
   fi
 
@@ -306,15 +311,15 @@ get_manifest_url() {
 
   while [[ $attempts -lt $max_attempts ]]; do
     local token_response
-    token_response=$(rancher_api "GET" "/v3/clusters/${CLUSTER_ID}/clusterregistrationtokens")
+    token_response=$(rancher_api GET "/v3/clusters/${CLUSTER_ID}/clusterregistrationtokens" || true)
 
-    MANIFEST_URL=$(echo "$token_response" | jq -r '.data[0].manifestUrl // empty' 2>/dev/null)
+    MANIFEST_URL=$(jq -r '.data[0].manifestUrl // empty' <<<"$token_response" 2>/dev/null || true)
     if [[ -n "$MANIFEST_URL" ]]; then
-      success "Registration manifest URL: $MANIFEST_URL"
+      success "Registration manifest URL received"
       return
     fi
 
-    (( attempts++ ))
+    attempts=$((attempts + 1))
     info "Waiting for registration token... (attempt $attempts/$max_attempts)"
     sleep 5
   done
@@ -328,25 +333,23 @@ get_manifest_url() {
 download_manifest() {
   info "=== Step 3: Download registration manifest ==="
 
-  MANIFEST_FILE=$(mktemp /tmp/rancher-import-XXXXXX.yaml)
-
   if [[ "$DRY_RUN" == "true" ]]; then
-    echo -e "${YEL}[DRY-RUN]${NC} wget -q -O /tmp/rancher-import.yaml '${MANIFEST_URL}'"
-    MANIFEST_FILE="/tmp/rancher-import-dry-run.yaml"
+    echo -e "${YEL}[DRY-RUN]${NC} curl -sSf -o <private-temp-dir>/rancher-import.yaml '${MANIFEST_URL}'"
+    MANIFEST_FILE="<private-temp-dir>/rancher-import.yaml"
     return
   fi
 
-  if command -v wget &>/dev/null; then
-    wget -q -O "$MANIFEST_FILE" \
-      --header="Authorization: Bearer ${API_TOKEN}" \
-      "$MANIFEST_URL"
-  else
-    die "wget required to download manifest"
-  fi
+  # umask 077 → the directory and file are readable by the current user only.
+  TMP_DIR=$(umask 077 && mktemp -d)
+  MANIFEST_FILE="${TMP_DIR}/rancher-import.yaml"
+
+  # The manifest URL embeds its own registration token, so no API token is
+  # sent here.
+  curl -sSf "${CURL_TLS_ARGS[@]}" -o "$MANIFEST_FILE" "$MANIFEST_URL"
 
   local line_count
   line_count=$(wc -l < "$MANIFEST_FILE" | tr -d ' ')
-  success "Manifest downloaded: $MANIFEST_FILE ($line_count lines)"
+  success "Manifest downloaded to a private temp file ($line_count lines; deleted on exit)"
 }
 
 # --------------------------------------------------------------------------- #
@@ -364,7 +367,6 @@ apply_manifest() {
     echo "  - ClusterRole + ClusterRoleBinding: cattle-admin"
     echo "  - Secret: cattle-credentials-<hash>"
     echo "  - Deployment: cattle-cluster-agent"
-    echo "  - DaemonSet: cattle-node-agent"
     return
   fi
 
@@ -388,8 +390,8 @@ wait_for_active() {
 
   while [[ $elapsed -lt $POLL_TIMEOUT ]]; do
     local cluster_info
-    cluster_info=$(rancher_api "GET" "/v3/clusters/${CLUSTER_ID}")
-    state=$(echo "$cluster_info" | jq -r '.state // "unknown"' 2>/dev/null)
+    cluster_info=$(rancher_api GET "/v3/clusters/${CLUSTER_ID}" || true)
+    state=$(jq -r '.state // "unknown"' <<<"$cluster_info" 2>/dev/null || echo "unknown")
 
     case "$state" in
       active)
@@ -398,7 +400,7 @@ wait_for_active() {
         ;;
       error)
         local message
-        message=$(echo "$cluster_info" | jq -r '.message // "no message"')
+        message=$(jq -r '.message // "no message"' <<<"$cluster_info")
         die "Cluster entered Error state: $message"
         ;;
       *)
@@ -407,7 +409,7 @@ wait_for_active() {
     esac
 
     sleep "$POLL_INTERVAL"
-    (( elapsed += POLL_INTERVAL ))
+    elapsed=$((elapsed + POLL_INTERVAL))
   done
 
   warn "Timed out after ${POLL_TIMEOUT}s waiting for Active state. Last state: ${state}"
@@ -422,7 +424,9 @@ wait_for_active() {
 # --------------------------------------------------------------------------- #
 print_summary() {
   local dry_label=""
-  [[ "$DRY_RUN" == "true" ]] && dry_label=" (DRY-RUN — no changes were made)"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    dry_label=" (DRY-RUN — no changes were made)"
+  fi
 
   echo ""
   echo "============================================================"
@@ -432,13 +436,15 @@ print_summary() {
   echo "  Cluster ID    : ${CLUSTER_ID:-n/a}"
   echo "  Rancher URL   : ${RANCHER_URL}"
   echo "  Kubeconfig    : ${DOWNSTREAM_KUBECONFIG}"
-  echo "  Manifest      : ${MANIFEST_FILE:-n/a}"
   echo ""
   if [[ "$DRY_RUN" == "false" ]]; then
     echo "  Next steps:"
     echo "  1. Open Rancher UI → Cluster Management → verify '${CLUSTER_NAME}' is Active"
-    echo "  2. Add cluster labels for Fleet targeting:"
-    echo "     kubectl label clusters.fleet.cattle.io ${CLUSTER_NAME} env=staging -n fleet-default"
+    echo "  2. Add cluster labels for Fleet targeting. Fleet names its Cluster"
+    echo "     object after the Rancher cluster ID (${CLUSTER_ID}), not the display"
+    echo "     name. Run against the Rancher (local) cluster:"
+    echo "       kubectl -n fleet-default label clusters.fleet.cattle.io ${CLUSTER_ID} env=staging"
+    echo "     (or set the label in the Rancher UI: Cluster → Edit Config → Labels)"
     echo "  3. Download Rancher-proxied kubeconfig from Cluster → ⋮ → Download KubeConfig"
   fi
   echo "============================================================"
@@ -455,7 +461,9 @@ main() {
   echo "  Rancher URL: ${RANCHER_URL:-<not set>}"
   echo "  Cluster:     ${CLUSTER_NAME:-<not set>}"
   echo "  Kubeconfig:  ${DOWNSTREAM_KUBECONFIG:-<not set>}"
-  [[ "$DRY_RUN" == "true" ]] && echo "  Mode:        DRY-RUN"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    echo "  Mode:        DRY-RUN"
+  fi
   echo "================================================="
 
   preflight

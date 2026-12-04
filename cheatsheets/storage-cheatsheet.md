@@ -274,7 +274,7 @@ helm install longhorn longhorn/longhorn \
   --set defaultSettings.defaultReplicaCount=2
 
 # Install via kubectl
-kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.6.0/deploy/longhorn.yaml
+kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 
 # Check installation
 kubectl get pods -n longhorn-system -w
@@ -333,7 +333,7 @@ kubectl edit settings.longhorn.io backup-target -n longhorn-system
 
 # Create recurring backup job
 kubectl apply -f - <<'EOF'
-apiVersion: longhorn.io/v1beta1
+apiVersion: longhorn.io/v1beta2
 kind: RecurringJob
 metadata:
   name: daily-backup

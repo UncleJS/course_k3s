@@ -4,14 +4,41 @@
 replicaCount: 1
 
 image:
-  repository: nginx
-  # If tag is empty, defaults to Chart.appVersion in the template
-  tag: ""
+  # Unprivileged nginx: runs as a non-root user and listens on 8080.
+  repository: nginxinc/nginx-unprivileged
+  # If tag is empty, the template falls back to Chart.appVersion (1.30.6).
+  tag: "1.30.6-alpine"
   pullPolicy: IfNotPresent
+
+# Override the chart name / the full resource name
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  # Create a ServiceAccount for the pods
+  create: true
+  # If empty and create=true, the fullname is used; if create=false, "default"
+  name: ""
+  annotations: {}
+
+# Pod-level and container-level security settings (nginx-unprivileged runs as uid 101)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 101
+  runAsGroup: 101
+  fsGroup: 101
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
 
 service:
   type: ClusterIP
-  port: 80
+  port: 80          # port exposed by the Service; forwards to the container port below
 
 ingress:
   enabled: false
@@ -35,13 +62,12 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
 
 config:
+  # Rendered into a ConfigMap and injected as the LOG_LEVEL environment variable
   logLevel: info
-  appPort: 80
+  # Container port (nginx-unprivileged listens on 8080)
+  appPort: 8080
 
 # Optional extra environment variables
 # extraEnv:
 #   MY_VAR: "my-value"
 #   ANOTHER_VAR: "another-value"
-
-# Override the full resource name
-fullnameOverride: ""

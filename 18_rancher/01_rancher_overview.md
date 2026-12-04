@@ -420,18 +420,18 @@ Rancher, k3s, and the embedded components (Fleet, cert-manager, Longhorn) each h
 The Rancher support matrix is published at `https://www.suse.com/suse-rancher/support-matrix/`.
 
 Key rules:
-1. **Rancher certifies Kubernetes minor versions**, not patch versions. Rancher 2.8.x typically supports k8s 1.26, 1.27, 1.28, and 1.29.
-2. **k3s version = Kubernetes version**. k3s `v1.29.4+k3s1` runs Kubernetes 1.29.4. When evaluating compatibility, use the numeric minor version (1.29), not the k3s patch string.
+1. **Rancher certifies Kubernetes minor versions**, not patch versions. Rancher 2.16.x supports k8s 1.35, 1.36, and 1.37 (k8s 1.34 was dropped).
+2. **k3s version = Kubernetes version**. k3s `v1.37.3+k3s1` runs Kubernetes 1.37.3. When evaluating compatibility, use the numeric minor version (1.37), not the k3s patch string.
 3. **Always check before upgrading either component.** Upgrading k3s to a version not yet certified by your Rancher version can cause unexpected controller failures.
 
 ### Compatibility Table
 
 | Rancher Version | Certified k8s Versions | Fleet Version | Notes |
 |-----------------|------------------------|---------------|-------|
-| 2.7.x | 1.23 – 1.26 | 0.6.x | k8s 1.23/1.24 EOL |
-| 2.8.x | 1.25 – 1.29 | 0.9.x | Recommended stable channel at time of writing |
-| 2.9.x | 1.27 – 1.31 | 0.10.x | Latest release channel |
-| 2.10.x | 1.29 – 1.32 | 0.11.x | Check SUSE matrix for updates |
+| 2.13.x (2.13.12) | see SUSE matrix | see SUSE matrix | Older maintained line |
+| 2.14.x (2.14.8) | see SUSE matrix | see SUSE matrix | Older maintained line |
+| 2.15.x (2.15.4) | see SUSE matrix | see SUSE matrix | Previous release |
+| 2.16.x (2.16.0) | 1.35 – 1.37 | v0.17.0 | Current; bundles Fleet v0.17.0 |
 
 ### Upgrade Order
 
@@ -478,7 +478,7 @@ Each Rancher version ships with pinned versions of embedded components:
 | System namespaces in user Projects | Project resource quotas block system pod creation | System namespaces must stay in the System Project |
 | Not pinning Rancher Helm chart version | `helm repo update` + `helm upgrade` causes unintended upgrades | Always use `--version` flag in Helm install commands |
 | Single Rancher replica in production | Pod restart causes full UI/API downtime | Use `replicas: 3` with a PodDisruptionBudget in production |
-| Forgetting the bootstrap password window | Short window between pod start and first login allows any password | Set a strong `bootstrapPassword` and change it immediately |
+| Forgetting the bootstrap password window | Short window between pod start and first login allows any password | Provide a strong, generated `bootstrapPassword` (for example from `RANCHER_BOOTSTRAP_PASSWORD`, never `changeme`) and change it immediately |
 | Importing a cluster running Argo CD or Flux | GitOps tools conflict when both Rancher Fleet and another tool manage the same resources | Use Fleet or Argo/Flux per cluster — not both for the same resources |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

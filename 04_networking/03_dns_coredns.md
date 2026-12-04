@@ -191,7 +191,8 @@ kubernetes cluster.local in-addr.arpa ip6.arpa {
 
 ```bash
 # Test each format from a debug pod
-kubectl run -it --rm dns-test --image=busybox --restart=Never -- sh
+# (agnhost has a reliable nslookup/dig; busybox's nslookup can mislead with search domains)
+kubectl run -it --rm dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --restart=Never --command -- sh
 
 # Inside the pod:
 nslookup kubernetes
@@ -485,7 +486,7 @@ kubectl get svc kube-dns -n kube-system
 
 # --- Step 2: Run a debug pod with full network tools ---
 kubectl run -it --rm dns-debug \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --restart=Never -- bash
 
 # Inside netshoot:
@@ -551,7 +552,7 @@ kubectl exec -it my-failing-pod -- nslookup kubernetes 10.43.0.10
 
 ```bash
 # 1. Launch a debug pod
-kubectl run -it --rm dns-lab --image=nicolaka/netshoot --restart=Never -- bash
+kubectl run -it --rm dns-lab --image=nicolaka/netshoot:v0.17 --restart=Never -- bash
 
 # Inside netshoot:
 # 2. Check /etc/resolv.conf
@@ -583,7 +584,7 @@ kubectl rollout restart deployment/coredns -n kube-system
 kubectl rollout status deployment/coredns -n kube-system
 
 # 3. Verify from a pod
-kubectl run -it --rm dns-check --image=busybox --restart=Never -- \
+kubectl run -it --rm dns-check --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --restart=Never --command -- \
   nslookup test-legacy.internal
 ```
 
@@ -603,7 +604,7 @@ kubectl edit configmap coredns -n kube-system
 kubectl rollout restart deployment/coredns -n kube-system
 
 # Test
-kubectl run -it --rm dns-stub --image=busybox --restart=Never -- \
+kubectl run -it --rm dns-stub --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --restart=Never --command -- \
   nslookup anything.corp.internal
 # Should get NXDOMAIN or a result — but confirm it's hitting the stub zone
 ```

@@ -39,11 +39,15 @@ Then open `http://localhost:3000` in your browser.
 
 Default credentials set in the Helm values:
 - **Username:** `admin`
-- **Password:** from `grafana.adminPassword` in your values file (see `labs/prometheus-values.yaml`)
+- **Password:** stored in the `grafana-admin` Secret referenced by `grafana.admin.existingSecret` in `labs/prometheus-values.yaml` (see below)
 
-### Find the admin password if unset
+### Find the admin password
 
 ```bash
+# With grafana.admin.existingSecret (the lab setup):
+kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 --decode
+
+# If you did not set a password or Secret, the chart generates one:
 kubectl get secret -n monitoring kube-prometheus-stack-grafana \
   -o jsonpath="{.data.admin-password}" | base64 --decode
 ```
@@ -340,12 +344,20 @@ spec:
 
 ### Built-in username/password
 
-Set in Helm values and stored in a Kubernetes Secret:
+Reference an existing Kubernetes Secret from the Helm values instead of writing the password into the values file:
+
+```bash
+kubectl -n monitoring create secret generic grafana-admin \
+  --from-literal=admin-user=admin \
+  --from-literal=admin-password="$(openssl rand -base64 24)"
+```
 
 ```yaml
 grafana:
-  adminUser: admin
-  adminPassword: "changeme-in-production"
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
 ```
 
 ### OAuth / SSO (GitHub, Google, GitLab)
@@ -405,7 +417,8 @@ grafana:
 # 2. Port-forward Grafana
 kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80 &
 
-# 3. Login at http://localhost:3000 with admin / admin123
+# 3. Login at http://localhost:3000 as admin; password from the grafana-admin Secret:
+kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
 
 # 4. Import dashboard 1860 (Node Exporter Full)
 #    Dashboards → Import → enter 1860 → Load → select Prometheus → Import

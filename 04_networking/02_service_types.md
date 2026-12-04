@@ -267,7 +267,7 @@ curl -sfL https://get.k3s.io | sh -s - --disable servicelb
 # disable: servicelb
 
 # Step 2: Install MetalLB
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.14.0/config/manifests/metallb-native.yaml
+kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
 
 # Wait for MetalLB to be ready
 kubectl wait -n metallb-system pod --all --for=condition=Ready --timeout=90s
@@ -431,7 +431,7 @@ my-service.other-namespace.svc                # explicit svc subdomain
 my-service.other-namespace.svc.cluster.local  # fully qualified (FQDN)
 
 # Test DNS from pod
-kubectl run -it --rm dns-test --image=busybox --restart=Never -- nslookup kubernetes
+kubectl run -it --rm dns-test --image=busybox:1.38 --restart=Never -- nslookup kubernetes
 # Server:    10.43.0.10
 # Name:      kubernetes.default.svc.cluster.local
 # Address 1: 10.43.0.1
@@ -543,7 +543,7 @@ Named ports offer an additional benefit: you can reference the port name in Prob
 
 ```bash
 # 1. Create a test deployment
-kubectl create deployment echo --image=hashicorp/http-echo:latest \
+kubectl create deployment echo --image=hashicorp/http-echo:1.0 \
   --port=5678 -- -text="hello from echo"
 kubectl scale deployment echo --replicas=3
 
@@ -551,7 +551,7 @@ kubectl scale deployment echo --replicas=3
 kubectl expose deployment echo --port=5678 --name=echo-clusterip
 kubectl get svc echo-clusterip
 # Test from inside the cluster
-kubectl run -it --rm test --image=busybox --restart=Never -- \
+kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
   wget -qO- http://echo-clusterip:5678
 
 # 3. NodePort (external)
@@ -579,7 +579,7 @@ kubectl expose deployment echo --port=5678 --name=echo-headless \
   --cluster-ip=None
 
 # 2. Compare DNS resolution
-kubectl run -it --rm dnstest --image=busybox --restart=Never -- sh
+kubectl run -it --rm dnstest --image=busybox:1.38 --restart=Never -- sh
 # Inside busybox:
 # nslookup echo-clusterip    → single A record (ClusterIP)
 # nslookup echo-headless     → multiple A records (one per pod)

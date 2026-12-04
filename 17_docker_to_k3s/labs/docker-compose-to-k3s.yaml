@@ -134,7 +134,7 @@ imagePullSecrets:
 ---
 # ═══════════════════════════════════════════════════════════════════
 # POSTGRESQL — StatefulSet
-# Docker Compose: services.db (image: postgres:16-alpine, volume: pgdata)
+# Docker Compose: services.db (image: postgres:18-alpine, volume: pgdata)
 #
 # Key translations:
 #   restart: unless-stopped  → restartPolicy: Always (default in StatefulSet)
@@ -165,12 +165,12 @@ spec:
         app: postgres
     spec:
       securityContext:
-        runAsUser: 999    # postgres image uses uid 999
-        runAsGroup: 999
-        fsGroup: 999
+        runAsUser: 70     # the postgres *alpine* image uses uid 70 (Debian-based images use 999)
+        runAsGroup: 70
+        fsGroup: 70
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           env:
             - name: POSTGRES_DB
               value: taskr
@@ -184,7 +184,7 @@ spec:
                   name: taskr-secrets
                   key: postgres-password
             - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
+              value: /var/lib/postgresql/18/docker
           ports:
             - containerPort: 5432
           # Docker Compose healthcheck: pg_isready → k3s livenessProbe + readinessProbe
@@ -202,7 +202,7 @@ spec:
             timeoutSeconds: 3
           volumeMounts:
             - name: pgdata
-              mountPath: /var/lib/postgresql/data
+              mountPath: /var/lib/postgresql
           resources:
             # Docker Compose deploy.resources.reservations → requests
             requests:
@@ -245,7 +245,7 @@ spec:
 ---
 # ═══════════════════════════════════════════════════════════════════
 # REDIS — Deployment + PVC
-# Docker Compose: services.cache (image: redis:7-alpine, volume: redis_data)
+# Docker Compose: services.cache (image: redis:8-alpine, volume: redis_data)
 #
 # Key translations:
 #   command: redis-server --requirepass ...  → command with env var expansion
@@ -272,7 +272,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: redis:7-alpine
+          image: redis:8-alpine
           # Docker Compose: command with shell-expanded secret file → env var approach
           command:
             - redis-server
@@ -385,7 +385,7 @@ spec:
       # → initContainer that waits for postgres readiness
       initContainers:
         - name: wait-for-postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           command:
             - sh
             - -c
@@ -398,7 +398,7 @@ spec:
         # Docker Compose: depends_on.cache (condition: service_started)
         # → initContainer that pings Redis
         - name: wait-for-redis
-          image: redis:7-alpine
+          image: redis:8-alpine
           command:
             - sh
             - -c
@@ -527,7 +527,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: nginx:1.25-alpine
+          image: nginx:1.30-alpine
           ports:
             - containerPort: 80
           # Docker Compose: configs.nginx_config → ConfigMap volume
@@ -584,10 +584,15 @@ metadata:
     # Use Traefik (k3s default ingress controller)
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    # Uncomment for automatic Let's Encrypt TLS:
-    # traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+    # Automatic Let's Encrypt TLS via cert-manager (the bundled Traefik has no
+    # ACME certResolver). Needs a ClusterIssuer named "letsencrypt" (Module 07):
+    # cert-manager.io/cluster-issuer: letsencrypt
+    # ...and uncomment the spec.tls block below.
 spec:
   ingressClassName: traefik
+  # tls:
+  #   - hosts: [taskr.example.com]
+  #     secretName: taskr-tls
   rules:
     - host: taskr.example.com   # change to your domain
       http:
@@ -624,13 +629,17 @@ spec:
   # Auto-cleanup after 1 hour
   ttlSecondsAfterFinished: 3600
   template:
+    metadata:
+      labels:
+        app: taskr-migrate   # matched by the NetworkPolicies below
+        app.kubernetes.io/component: migration
     spec:
       # Docker Compose: restart: "no" → OnFailure (retry on error, stop on success)
       restartPolicy: OnFailure
       # Docker Compose: depends_on.db (condition: service_healthy) → initContainer
       initContainers:
         - name: wait-for-postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           command:
             - sh
             - -c
@@ -746,6 +755,50 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: traefik
+      ports:
+        - port: 3000
+
+---
+# Allow the migration Job (and its wait-for-postgres init container) to reach postgres.
+# The default-deny-all policy above blocks all egress except DNS, so the Job
+# needs an explicit egress rule in addition to the ingress rule on postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-migrate-egress-to-postgres
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: taskr-migrate
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+
+---
+# Allow nginx-proxy → web egress (pairs with allow-proxy-to-web above).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-proxy-egress-to-web
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: nginx-proxy
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: taskr-web
       ports:
         - port: 3000
 

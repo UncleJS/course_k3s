@@ -289,7 +289,7 @@ metadata:
     pod-security.kubernetes.io/audit-version: latest
 ```
 
-The `-version` label pins evaluation to a specific Kubernetes version's policy definition (e.g., `v1.29`). Use `latest` to always apply the current definition.
+The `-version` label pins evaluation to a specific Kubernetes version's policy definition (e.g., `v1.37`). Use `latest` to always apply the current definition.
 
 ### Apply labels to an existing namespace
 
@@ -499,14 +499,16 @@ Some workloads (monitoring agents, storage drivers, CNI pods) legitimately need 
 
 The `kube-system` namespace must be exempted, or k3s internal components (Traefik, CoreDNS, Flannel) will fail admission. k3s handles this automatically for `kube-system`, `kube-public`, and `kube-node-lease`.
 
+PodSecurity and NodeRestriction are enabled by default in the API server, so no plugin flag is needed. To change the cluster-wide PSA defaults and exemptions, point the API server at an admission configuration file (the same approach the k3s CIS hardening guide uses):
+
 ```yaml
 # /etc/rancher/k3s/config.yaml (k3s config)
 kube-apiserver-arg:
-  - "admission-plugins=NodeRestriction,PodSecurity"
+  - "admission-control-config-file=/var/lib/rancher/k3s/server/psa.yaml"
 ```
 
 ```yaml
-# AdmissionConfiguration (passed via --admission-control-config-file)
+# AdmissionConfiguration, saved as /var/lib/rancher/k3s/server/psa.yaml
 apiVersion: apiserver.config.k8s.io/v1
 kind: AdmissionConfiguration
 plugins:
@@ -636,7 +638,8 @@ Kyverno is a Kubernetes-native policy engine that uses Kubernetes YAML — no Re
 
 ```bash
 # Install Kyverno
-kubectl create -f https://github.com/kyverno/kyverno/releases/latest/download/install.yaml
+# Pinned to v1.20.0; find newer releases at https://github.com/kyverno/kyverno/releases
+kubectl create -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml
 
 # Example: require all images to come from approved registries
 kubectl apply -f - <<EOF
@@ -780,10 +783,10 @@ EOF
 
 # Test 1: Deploy a NON-compliant pod (should be rejected)
 kubectl run bad-pod \
-  --image=nginx:alpine \
+  --image=nginx:1.30-alpine \
   --namespace=pss-demo
 # Expected: Error - violates PodSecurity "restricted"
-# nginx:alpine runs as root and has no seccomp profile
+# nginx:1.30-alpine runs as root and has no seccomp profile
 
 # Test 2: See what warn mode shows before enforcing
 kubectl label namespace pss-demo \
@@ -792,7 +795,7 @@ kubectl label namespace pss-demo \
 # Now enforce is baseline, warn is still restricted
 
 kubectl run partial-bad \
-  --image=nginx:alpine \
+  --image=nginx:1.30-alpine \
   --namespace=pss-demo
 # Expected: Warning about restricted, but pod is created (baseline allows root)
 
@@ -811,7 +814,7 @@ spec:
   automountServiceAccountToken: false
   containers:
     - name: app
-      image: busybox:1.36
+      image: busybox:1.38
       command: ["sleep", "3600"]
       securityContext:
         allowPrivilegeEscalation: false
@@ -833,7 +836,7 @@ kubectl get pod good-pod -n pss-demo -o jsonpath='{.spec.securityContext}'
 
 # Test 4: confirm bad-pod is now blocked
 kubectl run bad-pod-2 \
-  --image=nginx:alpine \
+  --image=nginx:1.30-alpine \
   --namespace=pss-demo
 # Expected: Forbidden error
 

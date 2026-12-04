@@ -196,7 +196,7 @@ sequenceDiagram
 #!/usr/bin/env bash
 # download-airgap.sh — run on a machine WITH internet access
 
-K3S_VERSION="YOUR_K3S_VERSION"   # Example: v1.30.3+k3s1
+K3S_VERSION="YOUR_K3S_VERSION"   # Example: v1.37.3+k3s1
 ARCH="amd64"   # or arm64 for ARM servers, arm for ARMv7
 
 # The k3s release binary asset name differs by architecture:
@@ -391,8 +391,8 @@ This is the simplest approach for small numbers of custom images:
 
 ```bash
 # Export an image from Docker on an online machine
-docker pull nginx:alpine
-docker save nginx:alpine -o nginx-alpine.tar
+docker pull nginx:1.30-alpine
+docker save nginx:1.30-alpine -o nginx-alpine.tar
 
 # Transfer to air-gapped host, then import
 sudo k3s ctr images import nginx-alpine.tar
@@ -441,7 +441,7 @@ spec:
     spec:
       containers:
       - name: registry
-        image: registry:2
+        image: registry:3
         ports:
         - containerPort: 5000
         volumeMounts:
@@ -527,7 +527,7 @@ configs:
 
 ### How Mirror Resolution Works
 
-When a pod requests `nginx:alpine`, containerd resolves it as follows:
+When a pod requests `nginx:1.30-alpine`, containerd resolves it as follows:
 
 1. Check if `docker.io` has a mirror configured in `registries.yaml`
 2. If yes, try each endpoint in order until one succeeds

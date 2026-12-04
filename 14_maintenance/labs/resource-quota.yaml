@@ -168,7 +168,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:alpine
+          image: nginx:1.30-alpine
           ports:
             - containerPort: 80
           resources:
@@ -246,7 +246,7 @@ spec:
 #     spec:
 #       containers:
 #         - name: app
-#           image: nginx:alpine
+#           image: nginx:1.30-alpine
 #           resources:
 #             requests:
 #               cpu: "800m"     # 5 × 800m = 4 CPU — exceeds limits.cpu: 2

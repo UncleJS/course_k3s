@@ -14,7 +14,7 @@ This file tracks planned additions and improvements to the course.
 
 - Add a dedicated module on k3s + MetalLB (bare-metal LoadBalancer patterns)
 - Add a module on cluster upgrades at scale (System Upgrade Controller deep dive)
-- Expand storage: Longhorn backups to S3/MinIO, restore drills, and failure modes
+- Expand storage: Longhorn backups to S3-compatible storage such as SeaweedFS (MinIO's community repo is archived), restore drills, and failure modes
 - Expand security: PSA profiles, Kyverno/OPA Gatekeeper policy examples, and audit log analysis
 - Add an "operations" module: capacity planning, SLOs, runbooks, and on-call checklists
 - Add more end-to-end labs: a small app with ingress + TLS + GitOps + monitoring

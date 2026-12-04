@@ -250,7 +250,7 @@ kubectl describe pvc <pvc-name>
 # Fix: ensure default StorageClass exists
 kubectl get storageclass
 # If missing in k3s, install local-path-provisioner:
-kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
+kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.38/deploy/local-path-storage.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -441,7 +441,7 @@ sudo systemctl start k3s
 kubectl get pods -n kube-system -l k8s-app=kube-dns
 
 # Step 2: Run DNS test from a pod
-kubectl run dns-test --image=busybox:1.36 --rm -it --restart=Never -- \
+kubectl run dns-test --image=busybox:1.38 --rm -it --restart=Never -- \
   nslookup kubernetes.default.svc.cluster.local
 
 # Step 3: Check CoreDNS logs

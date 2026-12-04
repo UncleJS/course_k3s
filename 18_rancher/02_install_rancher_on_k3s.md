@@ -55,18 +55,18 @@ This step is often skipped and causes pain later. Rancher certifies compatibilit
 
 ```bash
 k3s --version
-# Example output: k3s version v1.29.4+k3s1 (abc12345)
-# Kubernetes minor version: 1.29
+# Example output: k3s version v1.37.3+k3s1 (abc12345)
+# Kubernetes minor version: 1.37
 ```
 
 ### Compatibility Table
 
 | Rancher Version | Min k8s | Max k8s | Recommended For |
 |-----------------|---------|---------|-----------------|
-| 2.7.x | 1.23 | 1.26 | Legacy clusters only; approaching EOL |
-| 2.8.x | 1.25 | 1.29 | Stable production deployments |
-| 2.9.x | 1.27 | 1.31 | Current release channel |
-| 2.10.x | 1.29 | 1.32 | Latest; verify SUSE support matrix |
+| 2.13.x | see SUSE matrix | see SUSE matrix | Maintained older line; plan an upgrade |
+| 2.14.x | see SUSE matrix | see SUSE matrix | Maintained older line |
+| 2.15.x | see SUSE matrix | see SUSE matrix | Previous release (2.15.4) |
+| 2.16.x | 1.35 | 1.37 | Current (2.16.0); dropped k8s 1.34 |
 
 ### Pinning the Version
 
@@ -79,7 +79,7 @@ helm search repo rancher-stable/rancher --versions | head -20
 # Install a pinned version
 helm upgrade --install rancher rancher-stable/rancher \
   --namespace cattle-system \
-  --version 2.8.5 \
+  --version 2.16.0 \
   ...
 ```
 
@@ -172,8 +172,8 @@ helm repo update
 helm upgrade --install cert-manager jetstack/cert-manager \
   --namespace cert-manager \
   --create-namespace \
-  --version v1.14.5 \
-  --set installCRDs=true
+  --version v1.21.3 \
+  --set crds.enabled=true
 
 # Verify cert-manager is running
 kubectl get pods -n cert-manager
@@ -211,14 +211,23 @@ kubectl create namespace cattle-system
 
 ### 3. Install Using Helm
 
+Set the bootstrap password in your shell first instead of hard-coding a well-known default (the lab script reads `RANCHER_BOOTSTRAP_PASSWORD`, or generates a random one and prints it once):
+
+```bash
+export RANCHER_BOOTSTRAP_PASSWORD="$(openssl rand -base64 18)"
+echo "Bootstrap password: $RANCHER_BOOTSTRAP_PASSWORD"   # save it; Rancher forces a change at first login
+```
+
+> **Helm 4:** these commands work unchanged with Helm 4.3.2. Helm 3.22.x is still patched if you have not migrated.
+
 **Option A — Rancher self-signed TLS (lab/internal):**
 
 ```bash
 helm upgrade --install rancher rancher-stable/rancher \
   --namespace cattle-system \
-  --version 2.8.5 \
+  --version 2.16.0 \
   --set hostname=rancher.192.168.1.10.sslip.io \
-  --set bootstrapPassword=changeme \
+  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
   --set replicas=1 \
   --set ingress.tls.source=rancher
 ```
@@ -228,9 +237,9 @@ helm upgrade --install rancher rancher-stable/rancher \
 ```bash
 helm upgrade --install rancher rancher-stable/rancher \
   --namespace cattle-system \
-  --version 2.8.5 \
+  --version 2.16.0 \
   --set hostname=rancher.example.com \
-  --set bootstrapPassword=changeme \
+  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
   --set replicas=3 \
   --set ingress.tls.source=letsEncrypt \
   --set letsEncrypt.email=admin@example.com \
@@ -243,9 +252,9 @@ helm upgrade --install rancher rancher-stable/rancher \
 ```bash
 helm upgrade --install rancher rancher-stable/rancher \
   --namespace cattle-system \
-  --version 2.8.5 \
+  --version 2.16.0 \
   --set hostname=rancher.example.com \
-  --set bootstrapPassword=changeme \
+  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
   --set replicas=3 \
   --set ingress.tls.source=secret \
   --set privateCA=true
@@ -315,7 +324,7 @@ When upgrading Rancher (to access new features or security patches) and k3s toge
 ```mermaid
 graph LR
   subgraph "Step 1: Upgrade Rancher"
-    R1["Current Rancher<br/>(e.g. 2.8.3)"] -->|"helm upgrade"| R2["New Rancher<br/>(e.g. 2.9.2)"]
+    R1["Current Rancher<br/>(e.g. 2.15.4)"] -->|"helm upgrade"| R2["New Rancher<br/>(e.g. 2.16.0)"]
     R2 --> RV["Verify: all pods Running<br/>all downstream clusters Active"]
   end
 
@@ -338,7 +347,7 @@ helm list -n cattle-system
 # 3. Upgrade to new version
 helm upgrade rancher rancher-stable/rancher \
   --namespace cattle-system \
-  --version 2.9.2 \
+  --version 2.16.0 \
   --reuse-values
 
 # 4. Watch rollout
@@ -351,8 +360,8 @@ The `--reuse-values` flag preserves your existing hostname, TLS source, and othe
 
 Rancher supports upgrading **one minor version at a time** for the Rancher version itself. For example:
 
-- 2.7.x → 2.8.x: Supported
-- 2.7.x → 2.9.x (skipping 2.8): **Not supported** — upgrade to 2.8.x first
+- 2.15.x → 2.16.x: Supported
+- 2.14.x → 2.16.x (skipping 2.15): **Not supported** — upgrade to 2.15.x first
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -476,7 +485,7 @@ A single script that drives the entire install flow from preflight through to a 
 
 #### Preflight Checks
 
-The script runs seven checks before touching anything on the cluster:
+The script runs seven checks plus a Kubernetes version check (Rancher 2.16 supports k8s 1.35–1.37; an unsupported version is flagged before anything is installed) before touching anything on the cluster:
 
 | # | Check | Pass | Fail |
 |---|-------|------|------|
@@ -492,7 +501,7 @@ For `--tls letsencrypt` an eighth check verifies DNS resolution for the hostname
 
 #### cert-manager Handling
 
-The script detects whether cert-manager is already installed and reacts accordingly — no manual cert-manager install is needed for a clean cluster. If already running, the install step is skipped. If missing, it installs cert-manager with `--set installCRDs=true` and waits for rollout.
+The script detects whether cert-manager is already installed and reacts accordingly — no manual cert-manager install is needed for a clean cluster. If already running, the install step is skipped. If missing, it installs cert-manager with `--set crds.enabled=true` (cert-manager v1.21.3) and waits for rollout.
 
 #### Flag Reference
 
@@ -501,10 +510,11 @@ The script detects whether cert-manager is already installed and reacts accordin
 | `--hostname <host>` | `rancher.<node-ip>.sslip.io` | Hostname for Rancher ingress |
 | `--tls <rancher\|letsencrypt\|secret>` | `rancher` | TLS certificate source |
 | `--le-email <email>` | *(none)* | Let's Encrypt email; required for `letsencrypt` mode |
-| `--bootstrap-password <pw>` | `changeme` | First-login bootstrap password |
+| env `RANCHER_BOOTSTRAP_PASSWORD` | generated and printed once | First-login bootstrap password (min. 12 chars). Passed via a private temp values file, never on the command line; there is no `--bootstrap-password` flag and no `changeme` default |
 | `--replicas <n>` | `1` | Rancher pod replica count |
-| `--rancher-version <ver>` | Latest stable | Pin Helm chart version |
-| `--cert-manager-version <ver>` | `v1.14.5` | cert-manager chart version |
+| `--rancher-version <ver>` | `2.16.0` | Pin Helm chart version |
+| `--cert-manager-version <ver>` | `v1.21.3` | cert-manager chart version |
+| `--skip-k8s-check` | off | Do not enforce Rancher 2.16's Kubernetes range (1.35–1.37) |
 | `--skip-cert-manager` | off | Skip cert-manager detection and install |
 | `--dry-run` | off | Print commands; do not execute |
 | `--force` | off | Skip all confirmation prompts |
@@ -524,11 +534,11 @@ sudo ./install-rancher.sh \
   --hostname rancher.example.com \
   --le-email you@example.com
 
-# Pin version, 3 replicas, strong password, skip confirmation
+# Pin version, 3 replicas, password from the environment, skip confirmation
+export RANCHER_BOOTSTRAP_PASSWORD="$(openssl rand -base64 18)"
 sudo ./install-rancher.sh \
-  --rancher-version 2.8.5 \
+  --rancher-version 2.16.0 \
   --replicas 3 \
-  --bootstrap-password "MyStr0ngPw!" \
   --force
 ```
 
@@ -547,7 +557,7 @@ Removes Rancher and all cluster resources created during the install. Every step
 3. **Helm release** — `helm -n cattle-system uninstall rancher`
 4. **cattle-system namespace** — deletes and polls for termination (60 s timeout)
 5. **Lingering namespaces** — scans for `cattle-*`, `fleet-*`, `rancher-*`, `local`
-6. **Rancher CRDs** — removes all `.cattle.io`, `.fleet.cattle.io`, `.rancher.io` CRDs
+6. **Rancher CRDs** — removes Rancher's `.cattle.io` CRDs but **excludes** k3s's own `helm.cattle.io` and `k3s.cattle.io` CRDs (deleting those breaks k3s's bundled Helm controller and addons). For a complete cleanup of a cluster that hosted Rancher, use the official `rancher-cleanup` tool
 7. **cert-manager** — only when `--remove-cert-manager` is passed
 8. **Post-uninstall audit** — confirms no Rancher artifacts remain
 
@@ -586,8 +596,10 @@ If you installed cert-manager only for Rancher and no longer need it, remove it 
 ```bash
 helm -n cert-manager uninstall cert-manager
 kubectl delete namespace cert-manager
-kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.14.5/cert-manager.crds.yaml
+kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml
 ```
+
+> **Note:** `helm uninstall` leaves Rancher's CRDs and many `cattle-*` namespaces behind. Do not bulk-delete every `*.cattle.io` CRD: k3s itself uses `helm.cattle.io` and `k3s.cattle.io`. For a thorough cleanup use SUSE's [`rancher-cleanup`](https://github.com/rancher/rancher-cleanup) job.
 
 > **Tip:** Use the [uninstall-rancher.sh](labs/uninstall-rancher.sh) lab script for a guided teardown that also cleans up lingering namespaces and CRDs.
 

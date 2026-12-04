@@ -3,7 +3,7 @@ name: mychart
 description: A sample Helm chart for the Mastering k3s Course
 type: application
 version: 0.1.0
-appVersion: "1.0.0"
+appVersion: "1.30.6"
 home: https://github.com/example/mychart
 maintainers:
   - name: UncleJS

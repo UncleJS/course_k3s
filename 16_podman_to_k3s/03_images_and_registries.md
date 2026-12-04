@@ -24,6 +24,7 @@
 - [Inspecting Images on the Node with crictl and ctr](#inspecting-images-on-the-node-with-crictl-and-ctr)
 - [Pre-loading Images for Air-Gapped Environments](#pre-loading-images-for-air-gapped-environments)
 - [Configuring Mirror Registries](#configuring-mirror-registries)
+- [Embedded Registry Mirror (Spegel)](#embedded-registry-mirror-spegel)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 - [Lab](#lab)
@@ -114,19 +115,19 @@ podman tag myorg/taskr-web:2.1.0 registry.example.com:5000/myorg/taskr-web:2.1.0
 
 ```dockerfile
 # Containerfile — multi-stage, non-root, pinned versions
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --only=production
 
-FROM node:20-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 # Create non-root user — matches k3s securityContext defaults
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
@@ -307,7 +308,8 @@ kubectl create secret docker-registry ghcr-creds \
 
 ```bash
 # Install cosign
-curl -L https://github.com/sigstore/cosign/releases/latest/download/cosign-linux-amd64 \
+# pinned release; newer: https://github.com/sigstore/cosign/releases
+curl -L https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
   -o /usr/local/bin/cosign && chmod +x /usr/local/bin/cosign
 
 # ── Generate a key pair (store private key in your secrets vault) ──────────
@@ -367,7 +369,7 @@ flowchart LR
 ```bash
 # Install trivy
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-  | sh -s -- -b /usr/local/bin
+  | sh -s -- -b /usr/local/bin v0.77.0   # pinned; newer: https://github.com/aquasecurity/trivy/releases
 
 # ── Scan a local image (before push) ──────────────────────────────────────
 trivy image ghcr.io/myorg/taskr-web:2.1.0
@@ -422,7 +424,7 @@ helm push taskr-2.1.0.tgz oci://ghcr.io/myorg/charts
 helm install taskr oci://ghcr.io/myorg/charts/taskr --version 2.1.0
 
 # Push a raw file (e.g., Kustomize config or policy)
-cosign upload blob -f kustomization.yaml ghcr.io/myorg/configs/taskr-kustomize:latest
+cosign upload blob -f kustomization.yaml ghcr.io/myorg/configs/taskr-kustomize:1.0.0
 
 # List OCI artifacts in a registry
 oras ls ghcr.io/myorg/charts
@@ -430,7 +432,7 @@ oras ls ghcr.io/myorg/charts
 
 **Using Helm OCI charts in k3s with FluxCD:**
 ```yaml
-apiVersion: source.toolkit.fluxcd.io/v1beta2
+apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
   name: myorg
@@ -475,7 +477,7 @@ spec:
     spec:
       containers:
         - name: registry
-          image: docker.io/library/registry:2.8
+          image: docker.io/library/registry:3
           ports:
             - containerPort: 5000
           env:
@@ -774,14 +776,14 @@ When the k3s nodes have no internet access, pre-load images by exporting from Po
 
 # Pull the images you need
 podman pull ghcr.io/myorg/taskr-web:2.1.0
-podman pull docker.io/library/postgres:15-alpine
-podman pull docker.io/library/redis:7-alpine
+podman pull docker.io/library/postgres:18-alpine
+podman pull docker.io/library/redis:8-alpine
 
 # Save all to a single tar archive
 podman save \
   ghcr.io/myorg/taskr-web:2.1.0 \
-  postgres:15-alpine \
-  redis:7-alpine \
+  postgres:18-alpine \
+  redis:8-alpine \
   -o airgap-images.tar
 
 # Copy to the k3s node(s)
@@ -863,6 +865,31 @@ flowchart TD
 
 ---
 
+## Embedded Registry Mirror (Spegel)
+
+In a multi-node cluster every node normally pulls the same image from the upstream registry. k3s ships an optional **embedded distributed registry mirror** (based on [Spegel](https://github.com/spegel-org/spegel)) that lets nodes serve images they already have to their peers. It cuts upstream bandwidth and rate-limit pressure, and it helps nodes start pods while the internet is flaky.
+
+Enable it on every server in `/etc/rancher/k3s/config.yaml`, then declare which registries it should mirror in `registries.yaml`:
+
+```yaml
+# /etc/rancher/k3s/config.yaml (on all server nodes)
+embedded-registry: true
+```
+
+```yaml
+# /etc/rancher/k3s/registries.yaml (on all nodes)
+mirrors:
+  "docker.io":
+  "ghcr.io":
+  "registry.example.com":
+```
+
+An empty entry under `mirrors:` means "try the embedded mirror first, fall back to upstream". Restart k3s after changing either file. Only images that are already present on a peer node are shared, and only for registries listed under `mirrors:`. Private registries need the same credentials in `registries.yaml` as before.
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
 ## Common Pitfalls
 
 | Issue | Symptom | Fix |
@@ -907,10 +934,11 @@ flowchart TD
 
 # Install trivy
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-  | sh -s -- -b /usr/local/bin
+  | sh -s -- -b /usr/local/bin v0.77.0   # pinned; newer: https://github.com/aquasecurity/trivy/releases
 
 # Install cosign
-curl -L https://github.com/sigstore/cosign/releases/latest/download/cosign-linux-amd64 \
+# pinned release; newer: https://github.com/sigstore/cosign/releases
+curl -L https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
   -o /usr/local/bin/cosign && chmod +x /usr/local/bin/cosign
 
 # ── Part 1: Deploy the local registry ─────────────────────────────────────
@@ -937,7 +965,7 @@ spec:
     spec:
       containers:
         - name: registry
-          image: docker.io/library/registry:2.8
+          image: docker.io/library/registry:3
           ports:
             - containerPort: 5000
 ---
@@ -962,7 +990,7 @@ echo "Registry on localhost:${REGISTRY_PORT}"
 # ── Part 2: Build and scan the image ──────────────────────────────────────
 mkdir -p /tmp/hello-k3s
 cat > /tmp/hello-k3s/Containerfile <<'CFILE'
-FROM docker.io/library/alpine:3.19
+FROM docker.io/library/alpine:3.25
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
 RUN echo '#!/bin/sh' > /app/run.sh && \

@@ -134,9 +134,9 @@ Verify reachability from the worker node before running the installer:
 # 6444 is loopback-only on the server and will show as closed)
 nc -zv <SERVER_IP> 6443
 
-# Or with a TLS check (expected: "ok")
+# Or with a TLS check against the unauthenticated /ping endpoint (expected: "pong")
 # (install curl if not present)
-curl -k https://<SERVER_IP>:6443/readyz
+curl -k https://<SERVER_IP>:6443/ping
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -152,6 +152,8 @@ The node token is a shared secret that authenticates agents to the server. It is
 sudo cat /var/lib/rancher/k3s/server/node-token
 # K10abc123def456::server:xyz789abc...
 ```
+
+> **Tip:** Instead of sharing the long-lived node token, you can mint a short-lived join token with `sudo k3s token create --ttl 1h` and use that value as `K3S_TOKEN` on the agent. It expires on its own, and the lab script `labs/join-agent.sh` recommends this approach.
 
 > **Security note:** The node token grants the right to join the cluster. A compromised token allows an attacker to add a rogue node that could intercept pod scheduling, read cluster secrets, or exfiltrate workloads. Treat it like a root password: don't paste it in chat, don't commit it to Git, and rotate it periodically with `k3s token rotate`.
 
@@ -209,9 +211,9 @@ Expected output:
 
 ```
 NAME        STATUS   ROLES                  AGE   VERSION        INTERNAL-IP    OS-IMAGE
-server-01   Ready    control-plane,master   10m   v1.29.x+k3s1  192.168.1.10   Ubuntu 22.04
-worker-01   Ready    <none>                 2m    v1.29.x+k3s1  192.168.1.11   Ubuntu 22.04
-worker-02   Ready    <none>                 1m    v1.29.x+k3s1  192.168.1.12   Ubuntu 22.04
+server-01   Ready    control-plane,master   10m   v1.37.3+k3s1  192.168.1.10   Ubuntu 24.04
+worker-01   Ready    <none>                 2m    v1.37.3+k3s1  192.168.1.11   Ubuntu 24.04
+worker-02   Ready    <none>                 1m    v1.37.3+k3s1  192.168.1.12   Ubuntu 24.04
 ```
 
 Newly joined worker nodes have role `<none>`. This is normal — only control-plane nodes get their role labels set automatically. You can add a role label manually:
@@ -473,10 +475,20 @@ See [`labs/join-agent.sh`](labs/join-agent.sh) for a complete scripted walkthrou
 
 ```bash
 # Run on server to generate the join command for workers
-bash labs/join-agent.sh --generate
+sudo bash labs/join-agent.sh --generate
 
-# Run on each worker node
-bash labs/join-agent.sh --join --server 192.168.1.10 --token K10...
+# Run on each worker node. The token comes from K3S_TOKEN (or a hidden
+# prompt), never from the command line: argv leaks into shell history and `ps`.
+# (add --node-name <name> if the hostname is not unique, e.g. cloned VMs)
+read -rsp 'k3s token: ' K3S_TOKEN; echo; export K3S_TOKEN
+# sudo resets the environment: --preserve-env passes just this one variable.
+sudo --preserve-env=K3S_TOKEN bash labs/join-agent.sh --join --server 192.168.1.10
+
+# Or let the script prompt for the token (input hidden):
+sudo bash labs/join-agent.sh --join --server 192.168.1.10
+
+# IPv6 servers work too; the script adds the [brackets] for the URL:
+sudo --preserve-env=K3S_TOKEN bash labs/join-agent.sh --join --server fd00::10
 ```
 
 ### Manual lab steps
