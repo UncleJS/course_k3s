@@ -33,6 +33,7 @@
 | 16 | [Moving from Podman to k3s](#module-16--moving-from-podman-to-k3s) | 🟢–🟡 Beginner/Intermediate | 4 |
 | 17 | [Moving from Docker to k3s](#module-17--moving-from-docker-to-k3s) | 🟢–🟡 Beginner/Intermediate | 5 |
 | 18 | [Rancher (Multi-Cluster Management)](#module-18--rancher-multi-cluster-management) | 🔴 Advanced | 4 |
+| 19 | [Capstone — End-to-End Lab](#module-19--capstone--end-to-end-lab) | 🔴 Advanced | 6 |
 
 ### 📋 Cheatsheets
 
@@ -83,7 +84,8 @@ flowchart TD
     O --> P[13 Backup & DR]
     P --> Q[14 Maintenance]
     Q --> R[15 Troubleshooting]
-    R --> S([🎓 Certified k3s Expert])
+    R --> W[19 Capstone: End-to-End Lab]
+    W --> S([🎓 Certified k3s Expert])
     B -.->|Coming from Podman?| T[16 Podman → k3s]
     T -.-> E
     B -.->|Coming from Docker?| U[17 Docker → k3s]
@@ -95,6 +97,7 @@ flowchart TD
     style T fill:#0ea5e9,color:#fff
     style U fill:#0ea5e9,color:#fff
     style V fill:#14b8a6,color:#fff
+    style W fill:#6366f1,color:#fff
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
@@ -413,6 +416,25 @@ flowchart TD
 
 ---
 
+## Module 19 — Capstone — End-to-End Lab
+
+> 🔴 Advanced · One app, every layer: Ingress + TLS + security + GitOps + monitoring, then break it and fix it
+
+| Lesson | File |
+|--------|------|
+| 01 | [Overview and Plan](19_end_to_end_lab/01_lab_overview.md) |
+| 02 | [Platform Setup](19_end_to_end_lab/02_platform_setup.md) |
+| 03 | [App, Ingress and TLS](19_end_to_end_lab/03_app_ingress_and_tls.md) |
+| 04 | [Deliver with GitOps](19_end_to_end_lab/04_deliver_with_gitops.md) |
+| 05 | [Observe and Alert](19_end_to_end_lab/05_observe_and_alert.md) |
+| 06 | [Verify, Break and Tear Down](19_end_to_end_lab/06_verify_break_and_teardown.md) |
+| Labs | [app/](19_end_to_end_lab/labs/app/) · [platform-issuers.yaml](19_end_to_end_lab/labs/platform-issuers.yaml) · [flux-sync.yaml](19_end_to_end_lab/labs/flux-sync.yaml) · [verify.sh](19_end_to_end_lab/labs/verify.sh) |
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
+
+
+---
+
 ## How to Use This Course
 
 1. **Follow the modules in order** if you are new to Kubernetes/k3s
@@ -459,7 +481,7 @@ For maintainers: every lab file can be checked in a throwaway container, without
 | `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
 | `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout |
 | `scripts/start.sh` | Runs the lint job once and prints its report; exits non-zero on any failure |
-| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
+| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would (a lab folder with a `kustomization.yaml` as one `kubectl apply -k` unit) and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
 | `scripts/stop.sh` | Stops the lint unit and the smoke-test cluster if they are running |
 | `scripts/restart.sh` | `stop.sh` then `start.sh` |
 | `scripts/uninstall.sh` | Removes the containers, the lint image and its build cache, and the pulled base and k3s images. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units |

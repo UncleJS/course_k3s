@@ -1,0 +1,24 @@
+# service.yaml
+# Module 19 · Lab — ClusterIP Service: Traefik sends traffic to "http",
+# Prometheus scrapes "http-metrics" (both ports are named, and the Ingress
+# and ServiceMonitor refer to them by name).
+apiVersion: v1
+kind: Service
+metadata:
+  name: podinfo
+  namespace: podinfo
+  labels:
+    app.kubernetes.io/name: podinfo
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: podinfo
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+    protocol: TCP
+  - name: http-metrics
+    port: 9797
+    targetPort: http-metrics
+    protocol: TCP

@@ -1,0 +1,13 @@
+# pdb.yaml
+# Module 19 · Lab — Keep at least one podinfo pod up during "kubectl drain"
+# and k3s upgrades (Module 14).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: podinfo
+  namespace: podinfo
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podinfo

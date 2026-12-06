@@ -284,6 +284,9 @@ A request for storage by a user or pod. A PVC binds to a matching PV. The *local
 **Pod**
 The smallest deployable unit in Kubernetes. A pod wraps one or more containers that share a network namespace and storage volumes. Pods are ephemeral; higher-level controllers (Deployments, StatefulSets) manage their lifecycle. See [Module 03 – First Steps](03_first_steps/).
 
+**PodDisruptionBudget (PDB)**
+A policy that limits how many pods of an app may be taken down at once by *voluntary* disruptions such as `kubectl drain` or a node upgrade, e.g. `minAvailable: 1`. It does not protect against crashes or node failures. See [Module 19 – End-to-End Lab](19_end_to_end_lab/03_app_ingress_and_tls.md).
+
 **Podman**
 A rootless, daemonless container engine compatible with the Docker CLI. Podman uses the same OCI image format as Docker and k3s/containerd. Module 16 covers migrating Podman workloads to k3s. See [Module 16 – Moving from Podman to k3s](16_podman_to_k3s/).
 
@@ -336,6 +339,9 @@ A Kubernetes abstraction that provides a stable network endpoint (DNS name + Clu
 
 **ServiceAccount**
 A Kubernetes identity for processes running inside pods. Used for RBAC — pods authenticate to the API server using their ServiceAccount token. See [Module 09 – Security](09_security/).
+
+**ServiceMonitor**
+A Prometheus Operator custom resource that tells Prometheus which Services to scrape, on which named port and path. It lets an app ship its own scrape configuration next to its Deployment. See [Module 10 – Monitoring](10_monitoring/) and [Module 19 – End-to-End Lab](19_end_to_end_lab/05_observe_and_alert.md).
 
 **SQLite**
 A lightweight embedded relational database. k3s uses SQLite as its default backing store (replacing etcd) for single-node and small-cluster deployments. For HA multi-node setups, k3s supports embedded etcd or external databases (MySQL, PostgreSQL). See [Module 06 – Multi-Node Clusters](06_multi_node_cluster/).

@@ -1,0 +1,27 @@
+# servicemonitor.yaml
+# Module 19 · Lab — Tell the Prometheus Operator to scrape podinfo (Module 10)
+#
+# The "release" label matches the default selector of a kube-prometheus-stack
+# release called kube-prometheus-stack. The course values file
+# (10_monitoring/labs/prometheus-values.yaml) selects every ServiceMonitor,
+# so the label is only needed if you installed the chart without it.
+#
+# Check: Prometheus UI → Status → Targets → serviceMonitor/podinfo/podinfo/0
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: podinfo
+  namespace: podinfo
+  labels:
+    app.kubernetes.io/name: podinfo
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podinfo
+  namespaceSelector:
+    matchNames: [podinfo]
+  endpoints:
+  - port: http-metrics       # the Service port name
+    path: /metrics
+    interval: 15s

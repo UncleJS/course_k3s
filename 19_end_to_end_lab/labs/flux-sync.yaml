@@ -1,0 +1,64 @@
+# flux-sync.yaml
+# Module 19 · Lab — Let Flux deploy the app from your Git repository
+#
+# Prerequisites (Lesson 02 and Lesson 04):
+#   1. Flux controllers installed:
+#        kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
+#   2. A Git repository of your own that contains the app/ folder of this lab
+#      at its root, with your hostname filled in.
+#   3. Replace the URL below with your repository.
+#      Private repository? Create the Secret and uncomment secretRef:
+#        kubectl create secret generic e2e-lab-git-auth -n flux-system \
+#          --from-literal=username=git \
+#          --from-literal=password=<a read-only access token>
+#
+# Apply:
+#   kubectl apply -f flux-sync.yaml
+#
+# Watch:
+#   kubectl get gitrepository,kustomization -n flux-system -w
+#   flux get kustomizations --watch               # with the flux CLI
+#
+# Reconcile now instead of waiting for the interval:
+#   flux reconcile kustomization podinfo --with-source
+#   # without the CLI:
+#   kubectl annotate --overwrite gitrepository/e2e-lab -n flux-system \
+#     reconcile.fluxcd.io/requestedAt="$(date +%s)"
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Source: where the desired state lives ────────────────────────────────────
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: e2e-lab
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: https://github.com/PLACEHOLDER_ORG/k3s-e2e-lab   # ← CHANGE THIS
+  ref:
+    branch: main
+  # secretRef:
+  #   name: e2e-lab-git-auth
+  ignore: |
+    /**/*.md
+---
+# ── Kustomization: apply ./app from that source and keep it in sync ──────────
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: podinfo
+  namespace: flux-system
+spec:
+  interval: 10m            # also the drift-correction period
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: e2e-lab
+  path: ./app
+  # Delete objects from the cluster when they are deleted from Git, and delete
+  # everything this Kustomization created when the Kustomization is deleted.
+  prune: true
+  # Ready only when every object it applied is ready: the Deployment rolled
+  # out, the Certificate issued, and so on. A failed rollout shows up here.
+  wait: true

@@ -38,10 +38,11 @@ if yamllint -c lint/yamllint.yaml "${YML[@]}"; then record yamllint "PASS (${#YM
 # 3. kubeconform on Kubernetes manifests
 section "kubeconform (manifests)"
 K8S=()
-for f in */labs/*.yaml */labs/*.yml; do
+# */labs/*/*.yaml: apps split into one file per object (e.g. 19_end_to_end_lab/labs/app/).
+for f in */labs/*.yaml */labs/*.yml */labs/*/*.yaml; do
   [[ -f "$f" ]] || continue
   case "$f" in
-    12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|"$MYCHART"/*) continue ;;
+    12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|*/kustomization.yaml|"$MYCHART"/*) continue ;;
   esac
   grep -q '^apiVersion:' "$f" || continue
   K8S+=("$f")

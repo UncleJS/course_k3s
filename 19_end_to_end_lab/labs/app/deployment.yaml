@@ -1,0 +1,97 @@
+# deployment.yaml
+# Module 19 · Lab — podinfo, hardened for the restricted Pod Security Standard
+#
+# podinfo (https://github.com/stefanprodan/podinfo) is a small Go web app that
+# serves a UI and a JSON API on :9898 and Prometheus metrics on :9797.
+# Useful endpoints for the lab:
+#   /              UI (shows the message and colour set below)
+#   /healthz       liveness       /readyz     readiness
+#   /status/500    returns that HTTP status: use it to trigger the error alert
+#   /delay/2       answers after 2 s: use it to trigger the latency alert
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podinfo
+  namespace: podinfo
+  labels:
+    app.kubernetes.io/name: podinfo
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  minReadySeconds: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never drop below the desired count during a rollout
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podinfo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: podinfo
+    spec:
+      automountServiceAccountToken: false   # podinfo never talks to the API server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100      # the image's "app" user (uid=100 gid=101)
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: podinfo
+        image: ghcr.io/stefanprodan/podinfo:6.17.0
+        imagePullPolicy: IfNotPresent
+        command:
+        - ./podinfo
+        - --port=9898
+        - --port-metrics=9797
+        - --level=info
+        env:
+        # Lesson 04: change these in Git and watch Flux roll them out
+        - name: PODINFO_UI_MESSAGE
+          value: "Deployed by Flux"
+        - name: PODINFO_UI_COLOR
+          value: "#0f766e"
+        ports:
+        - name: http
+          containerPort: 9898
+          protocol: TCP
+        - name: http-metrics
+          containerPort: 9797
+          protocol: TCP
+        # exec probes run podcli inside the container, so they work no matter
+        # what the NetworkPolicy allows (the upstream podinfo manifests do the same)
+        livenessProbe:
+          exec:
+            command: [podcli, check, http, "localhost:9898/healthz"]
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+        readinessProbe:
+          exec:
+            command: [podcli, check, http, "localhost:9898/readyz"]
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          timeoutSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: data          # podinfo's --data-path; the only writable path
+          mountPath: /data
+      volumes:
+      - name: data
+        emptyDir:
+          sizeLimit: 64Mi
