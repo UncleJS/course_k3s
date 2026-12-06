@@ -11,15 +11,35 @@
 - [Configuration Precedence](#configuration-precedence)
 - [Environment Variables](#environment-variables)
 - [The k3s Config File](#the-k3s-config-file)
+  - [Config File for Agent Nodes](#config-file-for-agent-nodes)
+  - [Config File Discovery](#config-file-discovery)
 - [Server Flags Reference](#server-flags-reference)
+  - [Cluster management flags](#cluster-management-flags)
+  - [Server networking flags](#server-networking-flags)
+  - [Component disable flags](#component-disable-flags)
+  - [Data & TLS flags](#data--tls-flags)
+  - [etcd flags (HA mode)](#etcd-flags-ha-mode)
 - [Agent Flags Reference](#agent-flags-reference)
 - [Disabling Built-in Components](#disabling-built-in-components)
+  - [Consequences of Disabling Each Component](#consequences-of-disabling-each-component)
 - [Networking Flags](#networking-flags)
+  - [CIDR Overlap Pitfall](#cidr-overlap-pitfall)
+  - [Flannel Backend Selection](#flannel-backend-selection)
 - [TLS and Certificate Flags](#tls-and-certificate-flags)
+  - [tls-san — Subject Alternative Names](#tls-san--subject-alternative-names)
+  - [Adding SANs to an Existing Cluster](#adding-sans-to-an-existing-cluster)
+  - [cluster-domain](#cluster-domain)
+  - [Custom CA Certificates](#custom-ca-certificates)
+  - [Certificate Rotation](#certificate-rotation)
 - [Custom CNI Configuration](#custom-cni-configuration)
 - [Registry Configuration](#registry-configuration)
 - [Node Labels and Taints at Install](#node-labels-and-taints-at-install)
 - [Common Configurations by Use Case](#common-configurations-by-use-case)
+  - [Minimal dev cluster (no ingress, no storage)](#minimal-dev-cluster-no-ingress-no-storage)
+  - [Production single-node](#production-single-node)
+  - [Edge/IoT minimal footprint](#edgeiot-minimal-footprint)
+  - [CI/CD cluster (fast startup)](#cicd-cluster-fast-startup)
+  - [HA cluster (3 servers)](#ha-cluster-3-servers)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 
@@ -30,16 +50,16 @@
 k3s can be configured in three ways, applied in this order of precedence:
 
 1. **CLI flags** — passed directly to `k3s server` or `k3s agent`
-2. **Environment variables** — set before running the install script or as systemd environment variables
-3. **Config file** — `/etc/rancher/k3s/config.yaml`
+2. **Config file** — `/etc/rancher/k3s/config.yaml` plus drop-ins in `/etc/rancher/k3s/config.yaml.d/`
+3. **Environment variables** — `K3S_*` variables set for the service (for example in `/etc/systemd/system/k3s.service.env`)
 
-When the same option is specified in multiple places, the highest-priority source wins.
+When the same option is specified in multiple places, the highest-priority source wins. k3s turns config-file values into flags and applies the real CLI flags after them, so the CLI wins over the file. A `K3S_*` environment variable only fills a flag that neither the file nor the CLI set.
 
 ```mermaid
 flowchart LR
     A["CLI Flags<br/>(highest priority)"] --> MERGE["Merged<br/>Configuration"]
-    B["Environment Variables<br/>(medium priority)"] --> MERGE
-    C["Config File<br/>/etc/rancher/k3s/config.yaml<br/>(lowest priority)"] --> MERGE
+    C["Config File<br/>/etc/rancher/k3s/config.yaml<br/>(medium priority)"] --> MERGE
+    B["Environment Variables<br/>(lowest priority)"] --> MERGE
     MERGE --> K3S["k3s server / agent"]
 
     style A fill:#6366f1,color:#fff
@@ -128,7 +148,7 @@ curl -sfL https://get.k3s.io | \
 
 ## The k3s Config File
 
-The config file at `/etc/rancher/k3s/config.yaml` is the recommended approach for all non-trivial deployments. It supports all the same options as CLI flags, using YAML syntax with hyphens converted to camelCase or kept as-is (k3s accepts both).
+The config file at `/etc/rancher/k3s/config.yaml` is the recommended approach for all non-trivial deployments. It supports all the same options as CLI flags, using YAML syntax: each key is the flag name without the leading `--`, in kebab-case (`write-kubeconfig-mode`, not `writeKubeconfigMode`).
 
 **Create the directory and file before running the installer:**
 
@@ -159,7 +179,7 @@ tls-san:
 # File mode for /etc/rancher/k3s/k3s.yaml
 # 0600 = root-only (default, more secure)
 # 0644 = world-readable (convenient on single-user systems)
-write-kubeconfig-mode: "0644"
+write-kubeconfig-mode: "0600"
 
 # ── Disabled Built-in Components ─────────────────────────
 # Disable components you want to replace with your own.
@@ -227,7 +247,7 @@ k3s reads the config file from:
 2. `--config` CLI flag (if specified)
 3. `/etc/rancher/k3s/config.yaml` (default)
 
-You can use multiple config files with the `--config` flag (can be specified multiple times). Later files take precedence over earlier ones.
+`--config` takes a single file. To split the configuration, add drop-in files to `/etc/rancher/k3s/config.yaml.d/*.yaml`. k3s loads them in alphabetical order after `config.yaml`, and for a key set in several files the last value wins. Append `+` to a key (for example `tls-san+:` or `node-label+:`) to add to a list instead of replacing it.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -249,7 +269,7 @@ k3s server [OPTIONS]
 | `--cluster-reset` | false | Forget all peers and become sole member |
 | `--cluster-reset-restore-path` | — | Path to snapshot to restore from |
 
-### Networking flags
+### Server networking flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -352,10 +372,7 @@ curl -sfL https://get.k3s.io | sh -s - \
   --disable local-storage
 ```
 
-> **Tip:** If you disabled a component after install, delete the leftover manifest from `/var/lib/rancher/k3s/server/manifests/` to remove it:
-> ```bash
-> sudo rm /var/lib/rancher/k3s/server/manifests/traefik.yaml
-> ```
+> **Tip:** You can also disable a component on a running cluster: add it to `disable:` in `config.yaml` and restart k3s. k3s then uninstalls the add-on and deletes its manifest from `/var/lib/rancher/k3s/server/manifests/`. You don't need to delete anything by hand.
 
 ### Consequences of Disabling Each Component
 
@@ -367,17 +384,15 @@ curl -sfL https://get.k3s.io | sh -s - \
 | `metrics-server` | You're using a different metrics provider | Install standalone metrics-server or Prometheus adapter |
 | `coredns` | Rarely needed; custom DNS requirements | Install your own CoreDNS or bind9 deployment |
 
-**Important:** Disabling a component only stops k3s from managing it. If you disable `traefik` after it's already installed, delete its resources manually:
+**Important:** `--disable` actively uninstalls an add-on that is already deployed. For Traefik, k3s removes the `traefik` and `traefik-crd` HelmCharts, and the Helm controller then removes the Traefik Deployment and Service. Check that it is gone after the restart:
 
 ```bash
-# Remove existing Traefik installation
-kubectl delete -n kube-system deployment traefik
-kubectl delete -n kube-system service traefik
-kubectl delete -n kube-system service traefik-web
-# Or delete the HelmChart resource:
-kubectl delete helmchart traefik -n kube-system
-kubectl delete helmchart traefik-crd -n kube-system
+sudo systemctl restart k3s
+kubectl get helmchart -n kube-system
+kubectl get deploy,svc -n kube-system -l app.kubernetes.io/name=traefik
 ```
+
+> **Note:** A `.skip` file (for example `traefik.yaml.skip`) is different: it only stops k3s from deploying the manifest on a fresh start. It does not remove anything that already exists.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -478,9 +493,11 @@ tls-san:
 If you forget to add a SAN and need to add it later:
 
 ```bash
-# 1. Add the new SAN to config.yaml
-sudo tee -a /etc/rancher/k3s/config.yaml <<'EOF'
-tls-san:
+# 1. Add the new SAN in a drop-in file (tls-san+ appends to the SANs in config.yaml;
+#    appending a second tls-san: key to config.yaml would be a duplicate YAML key)
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/50-extra-tls-san.yaml <<'EOF'
+tls-san+:
   - "new-ip-or-hostname.example.com"
 EOF
 
@@ -513,18 +530,22 @@ For enterprise environments that require all TLS to be issued by a corporate CA,
 # Create custom CA (or use your existing corporate CA)
 sudo mkdir -p /var/lib/rancher/k3s/server/tls
 
-# Place your CA cert and key here before first k3s start:
-# /var/lib/rancher/k3s/server/tls/server-ca.crt
-# /var/lib/rancher/k3s/server/tls/server-ca.key
-# /var/lib/rancher/k3s/server/tls/client-ca.crt
-# /var/lib/rancher/k3s/server/tls/client-ca.key
-
-# k3s will use these instead of generating self-signed CAs
+# Place ALL of these in /var/lib/rancher/k3s/server/tls before first k3s start:
+#   server-ca.crt          server-ca.key
+#   client-ca.crt          client-ca.key
+#   request-header-ca.crt  request-header-ca.key
+#   etcd/peer-ca.crt       etcd/peer-ca.key     (needed even without embedded etcd)
+#   etcd/server-ca.crt     etcd/server-ca.key   (needed even without embedded etcd)
+#   service.key            (service-account signing key, no certificate)
+#
+# The k3s repo ships contrib/util/generate-custom-ca-certs.sh to create them
+# from your root or intermediate CA. k3s then uses these instead of
+# generating self-signed CAs.
 ```
 
 ### Certificate Rotation
 
-k3s certificates expire after 1 year by default. They are automatically rotated when they have less than 90 days remaining. To manually rotate:
+k3s client and server certificates are valid for 1 year. Each time k3s **starts**, it renews any certificate that is expired or within 120 days of expiry. A server that never restarts does not renew them, so restart k3s at least once a year (an upgrade counts). To manually rotate:
 
 ```bash
 # Force certificate rotation (the service must be stopped first)
@@ -532,8 +553,10 @@ sudo systemctl stop k3s
 sudo k3s certificate rotate
 sudo systemctl start k3s
 
-# Check certificate expiry (there is no `k3s certificate check` subcommand —
-# inspect the serving cert directly):
+# Check certificate expiry for all k3s certificates
+sudo k3s certificate check --output table
+
+# Or inspect one cert directly:
 sudo openssl x509 -enddate -noout \
   -in /var/lib/rancher/k3s/server/tls/serving-kube-apiserver.crt
 ```
@@ -642,6 +665,7 @@ write-kubeconfig-mode: "0644"
 
 ```yaml
 token: "change-me-long-random-string"
+cluster-init: true   # embedded etcd; etcd-snapshot settings do nothing on SQLite
 tls-san:
   - "your.domain.com"
   - "192.168.1.10"
@@ -658,7 +682,6 @@ node-label:
 disable:
   - traefik
   - metrics-server
-  - coredns       # use host DNS
 flannel-backend: "host-gw"  # no VXLAN overhead
 kubelet-arg:
   - "max-pods=20"
@@ -698,7 +721,7 @@ server: "https://192.168.1.10:6443"
 
 | Pitfall | Detail |
 |---------|--------|
-| Forgetting `--cluster-init` for HA | Without it, the first server uses SQLite and cannot join an etcd cluster later |
+| Forgetting `--cluster-init` for HA | Without it, the first server uses SQLite and other servers can't join. Fix: restart it with `--cluster-init` to convert SQLite to embedded etcd, then join the others |
 | Token mismatch | All servers/agents in a cluster must use the same token |
 | Changing CIDR after install | Pod and service CIDRs cannot be changed after install without a full reset |
 | TLS SAN too late | If you access the API from a remote host without adding its IP as SAN, you get TLS errors |

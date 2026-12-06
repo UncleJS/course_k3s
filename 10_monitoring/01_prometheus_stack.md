@@ -8,14 +8,41 @@
 ## Table of Contents
 - [Overview](#overview)
 - [Prometheus Architecture](#prometheus-architecture)
+  - [How scraping works](#how-scraping-works)
 - [kube-prometheus-stack Helm Chart](#kube-prometheus-stack-helm-chart)
+  - [Why use this chart vs plain Prometheus?](#why-use-this-chart-vs-plain-prometheus)
 - [Installing on k3s](#installing-on-k3s)
+  - [Prerequisites](#prerequisites)
+  - [Step 1 — Add the Helm repo](#step-1--add-the-helm-repo)
+  - [Step 2 — Create a namespace](#step-2--create-a-namespace)
+  - [Step 3 — Create the Grafana admin Secret and install](#step-3--create-the-grafana-admin-secret-and-install)
+  - [Step 4 — Verify the installation](#step-4--verify-the-installation)
+  - [Step 5 — Quick access (port-forward)](#step-5--quick-access-port-forward)
+  - [Upgrading](#upgrading)
 - [What Gets Deployed](#what-gets-deployed)
+  - [Pods](#pods)
+  - [CRDs installed](#crds-installed)
+  - [node-exporter — what it measures](#node-exporter--what-it-measures)
+  - [kube-state-metrics — what it measures](#kube-state-metrics--what-it-measures)
 - [ServiceMonitor and PodMonitor CRDs](#servicemonitor-and-podmonitor-crds)
+  - [ServiceMonitor](#servicemonitor)
+  - [PodMonitor](#podmonitor)
+  - [Label matching](#label-matching)
 - [PromQL Basics](#promql-basics)
+  - [Core concepts](#core-concepts)
+  - [Essential functions](#essential-functions)
+  - [5 useful example queries](#5-useful-example-queries)
+  - [Recording rules](#recording-rules)
 - [Persistent Storage for Prometheus](#persistent-storage-for-prometheus)
+  - [Configure via Helm values](#configure-via-helm-values)
+  - [Sizing guidance](#sizing-guidance)
+  - [Retention tuning](#retention-tuning)
 - [Resource Considerations for k3s](#resource-considerations-for-k3s)
+  - [Recommended requests for small clusters](#recommended-requests-for-small-clusters)
+  - [Reducing scrape load](#reducing-scrape-load)
+  - [Disabling components you don't need](#disabling-components-you-dont-need)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -39,13 +66,13 @@ flowchart TD
         subgraph Targets["Scrape Targets"]
             NE[node-exporter per node]
             KSM[kube-state-metrics]
-            API[kube-apiserver :6443/metrics]
-            APP[Your App /metrics]
-            CM[controller-manager /metrics]
+            API["kube-apiserver :6443/metrics"]
+            APP["Your App /metrics"]
+            CM["controller-manager /metrics"]
         end
 
         subgraph Stack["kube-prometheus-stack"]
-            PROM[Prometheus TSDB + Scrape Engine]
+            PROM["Prometheus TSDB + Scrape Engine"]
             AM[Alertmanager]
             GF[Grafana]
         end
@@ -56,7 +83,7 @@ flowchart TD
             PR[PrometheusRule CRD]
         end
 
-        Targets -->|HTTP /metrics| PROM
+        Targets -->|"HTTP /metrics"| PROM
         SM -->|configures scrape| PROM
         PM -->|configures scrape| PROM
         PR -->|alert rules| PROM
@@ -66,7 +93,7 @@ flowchart TD
 
     subgraph External["External"]
         SLACK[Slack]
-        EMAIL[Email / PagerDuty]
+        EMAIL["Email / PagerDuty"]
         USER[Ops Team browser]
     end
 
@@ -80,8 +107,8 @@ flowchart TD
 1. Prometheus reads its configuration (generated from ServiceMonitor/PodMonitor CRDs).
 2. Every `scrapeInterval` (default 30 s) it sends an HTTP GET to each target's `/metrics` endpoint.
 3. The response is a text-based exposition format: `metric_name{label="value"} numeric_value timestamp`.
-4. Prometheus stores the samples in its on-disk TSDB with configurable retention (default 15 days).
-5. Alert rules are evaluated on each scrape cycle; firing alerts are forwarded to Alertmanager.
+4. Prometheus stores the samples in its on-disk TSDB with configurable retention (the Prometheus default is 15 days; the chart sets `10d`).
+5. Alert rules are evaluated every `evaluationInterval` (default 30 s, separate from the scrape interval); firing alerts are forwarded to Alertmanager.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -219,6 +246,7 @@ alertmanagerconfigs.monitoring.coreos.com
 alertmanagers.monitoring.coreos.com
 podmonitors.monitoring.coreos.com
 probes.monitoring.coreos.com
+prometheusagents.monitoring.coreos.com
 prometheuses.monitoring.coreos.com
 prometheusrules.monitoring.coreos.com
 scrapeconfigs.monitoring.coreos.com
@@ -458,7 +486,7 @@ A typical small k3s cluster (3 nodes, ~20 workloads) generates around 30,000–6
 prometheus:
   prometheusSpec:
     retention: 15d         # time-based retention
-    retentionSize: "8GiB"  # size-based (applied first when both set)
+    retentionSize: "8GiB"  # size-based (whichever limit is hit first applies)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -469,16 +497,18 @@ prometheus:
 
 kube-prometheus-stack is resource-hungry by default (designed for large clusters). On a small k3s cluster you must tune the resource requests and limits.
 
-### Default vs recommended for small clusters
+### Recommended requests for small clusters
 
-| Component | Default requests | k3s small cluster |
-|---|---|---|
-| Prometheus | 200m CPU / 400Mi RAM | 100m CPU / 512Mi RAM |
-| Alertmanager | 100m CPU / 200Mi RAM | 50m CPU / 128Mi RAM |
-| Grafana | 250m CPU / 750Mi RAM | 50m CPU / 256Mi RAM |
-| node-exporter | 100m CPU / 30Mi RAM | 50m CPU / 30Mi RAM |
-| kube-state-metrics | 100m CPU / 130Mi RAM | 50m CPU / 128Mi RAM |
-| Operator | 100m CPU / 100Mi RAM | 50m CPU / 64Mi RAM |
+The chart sets no resource requests by default, so the pods are best-effort until you set them. Suggested starting requests for a small k3s cluster:
+
+| Component | k3s small cluster |
+|---|---|
+| Prometheus | 100m CPU / 512Mi RAM |
+| Alertmanager | 50m CPU / 128Mi RAM |
+| Grafana | 50m CPU / 256Mi RAM |
+| node-exporter | 50m CPU / 30Mi RAM |
+| kube-state-metrics | 50m CPU / 128Mi RAM |
+| Operator | 50m CPU / 64Mi RAM |
 
 **Total minimum:** ~400m CPU / ~1.1 Gi RAM across the monitoring namespace.
 

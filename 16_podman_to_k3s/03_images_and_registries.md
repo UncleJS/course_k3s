@@ -9,6 +9,9 @@
 - [Overview](#overview)
 - [How k3s Pulls Images](#how-k3s-pulls-images)
 - [Building Images with Podman and Buildah](#building-images-with-podman-and-buildah)
+  - [Using `podman build`](#using-podman-build)
+  - [Tagging for a Registry](#tagging-for-a-registry)
+  - [Production-ready Containerfile](#production-ready-containerfile)
 - [Multi-Arch Builds with buildah manifest](#multi-arch-builds-with-buildah-manifest)
 - [BuildKit Cache Mounts in Containerfiles](#buildkit-cache-mounts-in-containerfiles)
 - [Pushing to a Remote Registry](#pushing-to-a-remote-registry)
@@ -21,8 +24,14 @@
 - [Configuring k3s for Private and Insecure Registries](#configuring-k3s-for-private-and-insecure-registries)
 - [imagePullPolicy in Rolling Deploys](#imagepullpolicy-in-rolling-deploys)
 - [Credential Rotation](#credential-rotation)
+  - [Manual rotation](#manual-rotation)
+  - [Automating rotation with External Secrets Operator](#automating-rotation-with-external-secrets-operator)
+  - [Best practices for pull secret lifetime](#best-practices-for-pull-secret-lifetime)
 - [Inspecting Images on the Node with crictl and ctr](#inspecting-images-on-the-node-with-crictl-and-ctr)
+  - [`crictl` — CRI-level inspection](#crictl--cri-level-inspection)
+  - [`ctr` — containerd native CLI](#ctr--containerd-native-cli)
 - [Pre-loading Images for Air-Gapped Environments](#pre-loading-images-for-air-gapped-environments)
+  - [k3s Air-Gap Bundle (preferred for clusters)](#k3s-air-gap-bundle-preferred-for-clusters)
 - [Configuring Mirror Registries](#configuring-mirror-registries)
 - [Embedded Registry Mirror (Spegel)](#embedded-registry-mirror-spegel)
 - [Common Pitfalls](#common-pitfalls)
@@ -37,9 +46,9 @@ When you run `podman run myimage`, Podman pulls and stores the image in your use
 
 ```mermaid
 flowchart LR
-    A[Containerfile] -->|buildah build podman build| B[Podman local store ~/.local/share/containers]
-    B -->|podman push cosign sign| C[Remote Registry GHCR / DockerHub / Harbor]
-    C -->|imagePullPolicy| D[k3s containerd store /var/lib/rancher/k3s]
+    A[Containerfile] -->|buildah build podman build| B["Podman local store ~/.local/share/containers"]
+    B -->|podman push cosign sign| C["Remote Registry GHCR / DockerHub / Harbor"]
+    C -->|imagePullPolicy| D["k3s containerd store /var/lib/rancher/k3s"]
     B -->|podman save ctr import| D
     E[trivy scan] -.->|gate on CRITICAL| C
     style B fill:#2d3748,color:#e2e8f0
@@ -64,13 +73,13 @@ k3s uses **containerd** (not Podman, not Docker) as its CRI (Container Runtime I
 
 ```mermaid
 flowchart TD
-    A[Pod scheduled] --> B{imagePullPolicy?}
-    B -->|IfNotPresent| C{Image in containerd?}
+    A[Pod scheduled] --> B{"imagePullPolicy?"}
+    B -->|IfNotPresent| C{"Image in containerd?"}
     C -->|Yes| E[Start container]
     C -->|No| D[Pull from registry]
     D --> E
     B -->|Always| D
-    B -->|Never| F{Image present?}
+    B -->|Never| F{"Image present?"}
     F -->|Yes| E
     F -->|No| G[ErrImageNeverPull]
 ```
@@ -113,12 +122,12 @@ podman tag myorg/taskr-web:2.1.0 registry.example.com:5000/myorg/taskr-web:2.1.0
 
 ### Production-ready Containerfile
 
-```dockerfile
+```containerfile
 # Containerfile — multi-stage, non-root, pinned versions
 FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 FROM node:26-alpine AS build
 WORKDIR /app
@@ -129,18 +138,19 @@ RUN npm run build
 
 FROM node:26-alpine AS runtime
 # Create non-root user — matches k3s securityContext defaults
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+# Fixed numeric IDs, so runAsNonRoot can verify the user (see below)
+RUN addgroup -S -g 1001 appgroup && adduser -S -u 1001 -G appgroup appuser
 WORKDIR /app
-COPY --from=deps --chown=appuser:appgroup /app/node_modules ./node_modules
-COPY --from=build --chown=appuser:appgroup /app/dist ./dist
-USER appuser
+COPY --from=deps --chown=1001:1001 /app/node_modules ./node_modules
+COPY --from=build --chown=1001:1001 /app/dist ./dist
+USER 1001:1001
 EXPOSE 3000
 ENTRYPOINT ["node", "dist/server.js"]
 ```
 
 Key practices:
 - **Multi-stage builds** — dependencies and build tools stay in earlier stages
-- **Non-root user** — matches `securityContext.runAsNonRoot: true`
+- **Non-root user, numeric UID** — matches `securityContext.runAsNonRoot: true`. Use a number in `USER` (or set `runAsUser` in the pod). With a name like `USER appuser`, the kubelet cannot prove the user is not root, and the pod fails with `CreateContainerConfigError`.
 - **Pinned base image versions** — never use `latest`
 - **Alpine or distroless** base images — smallest attack surface
 - **`COPY --chown`** — sets ownership in one layer instead of a separate `RUN chown`
@@ -198,7 +208,8 @@ graph TD
 
 Standard `RUN npm ci` re-downloads packages on every build, even if `package.json` hasn't changed. **Cache mounts** persist the package manager cache between builds, dramatically speeding up CI:
 
-```dockerfile
+```containerfile
+# Containerfile snippet
 # Standard (slow — re-downloads every time)
 RUN npm ci
 
@@ -226,8 +237,8 @@ BUILDAH_LAYERS=true buildah build \
 | Rust / cargo | `/usr/local/cargo/registry` |
 | apt (Debian/Ubuntu) | `/var/cache/apt/archives` |
 
-```dockerfile
-# Go example with dual cache mounts
+```containerfile
+# Containerfile snippet: Go example with dual cache mounts
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     go build -o /app/server ./cmd/server
@@ -249,9 +260,6 @@ podman login docker.io -u myorg
 
 # Push
 podman push docker.io/myorg/taskr-web:2.1.0
-
-# Push with all tags
-podman push docker.io/myorg/taskr-web --all-tags
 ```
 
 For private Docker Hub images, k3s needs a pull secret:
@@ -351,11 +359,11 @@ spec:
 
 ```mermaid
 flowchart LR
-    CI[CI Pipeline] -->|podman push| REG[ghcr.io]
+    CI[CI Pipeline] -->|podman push| REG["ghcr.io"]
     CI -->|cosign sign| REG
     REG -->|cosign verify| K3S[k3s admission]
-    K3S -->|verified ✓| POD[Pod created]
-    K3S -->|unverified ✗| DENY[Rejected by Kyverno]
+    K3S -->|"verified ✓"| POD[Pod created]
+    K3S -->|"unverified ✗"| DENY[Rejected by Kyverno]
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -384,7 +392,9 @@ trivy config Containerfile
 trivy image --format sarif --output trivy.sarif ghcr.io/myorg/taskr-web:2.1.0
 
 # ── Scan an already-deployed image in k3s ─────────────────────────────────
-trivy k8s --report=summary --namespace taskr deployment/web
+kubectl get deployment web -n taskr \
+  -o jsonpath='{.spec.template.spec.containers[*].image}' \
+  | tr ' ' '\n' | xargs -n1 trivy image
 ```
 
 **CI/CD gate example (Gitea Actions / GitHub Actions):**
@@ -427,7 +437,7 @@ helm install taskr oci://ghcr.io/myorg/charts/taskr --version 2.1.0
 cosign upload blob -f kustomization.yaml ghcr.io/myorg/configs/taskr-kustomize:1.0.0
 
 # List OCI artifacts in a registry
-oras ls ghcr.io/myorg/charts
+oras repo tags ghcr.io/myorg/charts/taskr
 ```
 
 **Using Helm OCI charts in k3s with FluxCD:**
@@ -545,7 +555,7 @@ mirrors:
   # Mirror Docker Hub pulls through your local registry
   "docker.io":
     endpoint:
-      - "http://registry.registry.svc.cluster.local:5000"
+      - "http://localhost:31234"   # NodePort: containerd on the host cannot resolve cluster DNS names
 
   # Local NodePort registry (insecure)
   "localhost:31234":
@@ -595,11 +605,11 @@ sudo systemctl restart k3s-agent
 
 ```mermaid
 flowchart TD
-    A[kubectl set image deployment/web web=ghcr.io/myorg/taskr-web:2.2.0] --> B[New ReplicaSet created]
-    B --> C{imagePullPolicy?}
-    C -->|IfNotPresent| D{Is 2.2.0 in containerd?}
-    D -->|Yes — cached| E[Start immediately no pull needed]
-    D -->|No| F[Pull 2.2.0 from registry]
+    A["kubectl set image deployment/web web=ghcr.io/myorg/taskr-web:2.2.0"] --> B[New ReplicaSet created]
+    B --> C{"imagePullPolicy?"}
+    C -->|IfNotPresent| D{"Is 2.2.0 in containerd?"}
+    D -->|"Yes — cached"| E[Start immediately no pull needed]
+    D -->|No| F["Pull 2.2.0 from registry"]
     F --> E
     C -->|Always| F
     E --> G[readinessProbe passes]
@@ -780,11 +790,11 @@ podman pull docker.io/library/postgres:18-alpine
 podman pull docker.io/library/redis:8-alpine
 
 # Save all to a single tar archive
-podman save \
+# -m (--multi-image-archive) is required to put more than one image in one tar
+podman save -m -o airgap-images.tar \
   ghcr.io/myorg/taskr-web:2.1.0 \
-  postgres:18-alpine \
-  redis:8-alpine \
-  -o airgap-images.tar
+  docker.io/library/postgres:18-alpine \
+  docker.io/library/redis:8-alpine
 
 # Copy to the k3s node(s)
 scp airgap-images.tar node1:/tmp/
@@ -807,8 +817,9 @@ k3s itself supports a special pre-loaded images directory:
 # Place .tar files here; k3s imports them automatically on startup
 sudo mkdir -p /var/lib/rancher/k3s/agent/images/
 
+# The images directory is root-owned, so write through sudo tee
 podman save ghcr.io/myorg/taskr-web:2.1.0 \
-  -o /var/lib/rancher/k3s/agent/images/taskr-web.tar
+  | sudo tee /var/lib/rancher/k3s/agent/images/taskr-web.tar > /dev/null
 
 # Restart k3s and it will auto-import
 sudo systemctl restart k3s
@@ -831,14 +842,18 @@ mirrors:
   # All docker.io pulls go through a local Harbor/Nexus cache first
   "docker.io":
     endpoint:
-      - "https://harbor.example.com/proxy-docker"
+      - "https://harbor.example.com"
       - "https://index.docker.io"   # fallback to upstream
+    rewrite:
+      "^(.*)$": "proxy-docker/$1"   # Harbor proxy-cache project name
 
   # Mirror ghcr.io
   "ghcr.io":
     endpoint:
-      - "https://harbor.example.com/proxy-ghcr"
+      - "https://harbor.example.com"
       - "https://ghcr.io"
+    rewrite:
+      "^(.*)$": "proxy-ghcr/$1"
 
 configs:
   "harbor.example.com":
@@ -849,11 +864,11 @@ configs:
 
 ```mermaid
 flowchart TD
-    k3s[k3s node] -->|pull request| mirror[Harbor Mirror harbor.example.com]
+    k3s[k3s node] -->|pull request| mirror["Harbor Mirror harbor.example.com"]
     mirror -->|cache hit| k3s
-    mirror -->|cache miss → upstream| hub[docker.io / ghcr.io]
+    mirror -->|"cache miss → upstream"| hub["docker.io / ghcr.io"]
     hub --> mirror
-    mirror -->|store + scan| k3s
+    mirror -->|"store + scan"| k3s
     mirror -.->|block on CRITICAL CVE| DENY[Pull blocked]
 
     style k3s fill:#2d3748,color:#e2e8f0
@@ -991,12 +1006,12 @@ echo "Registry on localhost:${REGISTRY_PORT}"
 mkdir -p /tmp/hello-k3s
 cat > /tmp/hello-k3s/Containerfile <<'CFILE'
 FROM docker.io/library/alpine:3.25
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN addgroup -S -g 1001 appgroup && adduser -S -u 1001 -G appgroup appuser
 WORKDIR /app
 RUN echo '#!/bin/sh' > /app/run.sh && \
     echo 'while true; do echo "Hello k3s"; sleep 5; done' >> /app/run.sh && \
     chmod +x /app/run.sh
-USER appuser
+USER 1001:1001
 CMD ["/app/run.sh"]
 CFILE
 
@@ -1017,6 +1032,7 @@ echo "Keys generated. In production: sign after pushing to registry."
 podman push --tls-verify=false localhost:${REGISTRY_PORT}/hello-k3s:1.0.0
 
 # ── Part 5: Configure k3s to allow the insecure registry ─────────────────
+[ -f /etc/rancher/k3s/registries.yaml ] && sudo cp /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
 sudo tee /etc/rancher/k3s/registries.yaml <<YAML
 mirrors:
   "localhost:${REGISTRY_PORT}":

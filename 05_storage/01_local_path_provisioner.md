@@ -12,15 +12,23 @@
 - [How the Provisioner Controller Loop Works](#how-the-provisioner-controller-loop-works)
 - [Default StorageClass](#default-storageclass)
 - [Creating a PVC](#creating-a-pvc)
+  - [Access modes](#access-modes)
 - [Using PVCs in Pods](#using-pvcs-in-pods)
 - [Data Location and Node Locality](#data-location-and-node-locality)
 - [Data Lifecycle: Create, Delete, and What Happens In Between](#data-lifecycle-create-delete-and-what-happens-in-between)
+  - [The cleanup helper pod](#the-cleanup-helper-pod)
+  - [What "Delete" reclaim policy means in practice](#what-delete-reclaim-policy-means-in-practice)
 - [Customizing the Provisioner](#customizing-the-provisioner)
+  - [Change the default storage path](#change-the-default-storage-path)
 - [Per-Node Path Configuration](#per-node-path-configuration)
 - [Production Limitations](#production-limitations)
+  - [The capacity enforcement gotcha](#the-capacity-enforcement-gotcha)
 - [When to Graduate to Longhorn or NFS](#when-to-graduate-to-longhorn-or-nfs)
 - [Common Pitfalls](#common-pitfalls)
 - [Lab](#lab)
+  - [Exercise 1 — Basic PVC provisioning](#exercise-1--basic-pvc-provisioning)
+  - [Exercise 2 — Data persistence through pod restart](#exercise-2--data-persistence-through-pod-restart)
+  - [Clean up](#clean-up)
 - [Further Reading](#further-reading)
 
 ---
@@ -75,7 +83,7 @@ sequenceDiagram
     PROV->>API: Create PV (hostPath, node affinity: node-1)
     API->>API: Bind PVC → PV
     API-->>PROV: PVC Bound
-    API->>NODE: kubelet mounts /opt/.../pvc-abc123/ into pod
+    API->>NODE: kubelet mounts /var/lib/rancher/k3s/storage/pvc-abc123.../ into pod
     NODE-->>API: Volume mounted successfully
     API-->>USER: Pod Running
 ```
@@ -126,7 +134,7 @@ metadata:
   namespace: default
 spec:
   accessModes:
-    - ReadWriteOnce           # RWO: only one pod/node can mount at a time
+    - ReadWriteOnce           # RWO: only one node can mount it at a time
   storageClassName: local-path
   resources:
     requests:
@@ -141,8 +149,8 @@ kubectl get pvc
 # NAME      STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
 # my-data   Pending                                      local-path     5s
 
-# Create a pod that uses it — PVC transitions to Bound
-kubectl apply -f pod-with-pvc.yaml
+# Create a pod that uses it (the Deployment in the next section) — PVC transitions to Bound
+kubectl apply -f app-with-storage.yaml
 
 # Now check again
 kubectl get pvc
@@ -171,12 +179,13 @@ kubectl get pv
 ## Using PVCs in Pods
 
 ```yaml
+# app-with-storage.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: app-with-storage
 spec:
-  replicas: 1          # WARNING: only 1 — local-path is ReadWriteOnce
+  replicas: 1          # RWO: extra replicas only work on the same node as the volume
   selector:
     matchLabels:
       app: app-with-storage
@@ -229,7 +238,7 @@ This is the most important characteristic of `local-path` to understand:
 flowchart TD
     PV["PersistentVolume<br/>hostPath: /var/lib/rancher/k3s/storage/pvc-abc123/<br/>nodeAffinity: node-1"]
     PVC["PersistentVolumeClaim<br/>my-data"]
-    POD1["Pod (scheduled on node-1)<br/>Mounts /opt/.../pvc-abc123/"]
+    POD1["Pod (scheduled on node-1)<br/>Mounts /var/lib/rancher/k3s/storage/pvc-abc123.../"]
     POD2["Pod (scheduled on node-2)<br/>Cannot mount — wrong node!"]
     PVC --> PV
     PV -->|"node affinity enforced"| POD1
@@ -270,19 +279,19 @@ flowchart LR
     PROVISION -->|"PVC: Bound"| USE["Pod uses volume<br/>read/write data"]
     USE -->|"kubectl delete pod"| RETAIN["Data stays on node-1<br/>PVC still Bound<br/>PV still exists"]
     RETAIN -->|"New pod starts"| USE
-    USE -->|"kubectl delete pvc"| DELETE["Provisioner runs cleanup Job:<br/>rm -rf /var/lib/rancher/k3s/storage/pvc-abc123/<br/>PV deleted"]
+    USE -->|"kubectl delete pvc"| DELETE["Provisioner runs cleanup helper pod:<br/>rm -rf /var/lib/rancher/k3s/storage/pvc-abc123/<br/>PV deleted"]
     DELETE -->|"Data permanently gone"| GONE["Storage freed"]
 ```
 
 ### The cleanup helper pod
 
-When a PVC is deleted, the provisioner does NOT simply `rm -rf` on the host — it launches a short-lived **cleanup Job** pod:
+When a PVC is deleted, the provisioner does NOT simply `rm -rf` on the host — it launches a short-lived **helper pod** (a plain Pod, not a Job):
 
 ```bash
-# You can see this job briefly when deleting a PVC
-kubectl get jobs -n kube-system
-# NAME                                    COMPLETIONS   DURATION
-# helper-pvc-abc123-def456-...            1/1           3s
+# Watch for the helper pod while you delete a PVC
+kubectl get pods -n kube-system -w
+# NAME                                      READY   STATUS      RESTARTS   AGE
+# helper-pod-delete-pvc-abc123-def456-...   0/1     Completed   0          3s
 ```
 
 This design avoids needing elevated host permissions directly in the provisioner — the helper pod runs with specific privileges only during cleanup.
@@ -304,6 +313,18 @@ If you want to keep data even after PVC deletion, you have two options:
 ## Customizing the Provisioner
 
 ### Change the default storage path
+
+> **k3s re-applies its packaged manifests on every start.** The `local-path-config` ConfigMap comes from `/var/lib/rancher/k3s/server/manifests/local-storage.yaml`, so a `kubectl edit` is reverted the next time k3s restarts. To change only the default path, use the k3s flag instead:
+>
+> ```bash
+> # On each server node
+> sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+> echo 'default-local-storage-path: "/var/k3s-storage"' | \
+>   sudo tee /etc/rancher/k3s/config.yaml.d/50-storage.yaml
+> sudo systemctl restart k3s
+> ```
+>
+> For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The `kubectl edit` steps below show what the config looks like, but they do not survive a restart on their own.
 
 ```bash
 kubectl edit configmap local-path-config -n kube-system
@@ -366,7 +387,7 @@ Different nodes can use different storage paths — useful when some nodes have 
 }
 ```
 
-When multiple paths are specified for a node, the provisioner distributes new volumes across them (simple round-robin). This is a primitive form of striping — not RAID, but it spreads load across multiple disks.
+When multiple paths are specified for a node, the provisioner picks one of them at random for each new volume. This is not striping or RAID, but it spreads volumes across multiple disks.
 
 > **Best practice:** Pin storage-heavy StatefulSets (databases, message queues) to the nodes with fast dedicated disks using node affinity or `nodeSelector`. Combine this with per-node path config to ensure the data lands on the fast disk.
 
@@ -453,10 +474,10 @@ Use the following decision criteria:
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
 | PVC stuck `Pending` | No pod using it (WaitForFirstConsumer) | Normal — deploy a pod that mounts it |
-| Pod stuck `Pending` after node change | `0/N nodes available: N pod has unbound immediate PersistentVolumeClaims` | local-path PVCs are node-locked; pod must run on same node |
+| Pod stuck `Pending` after node change | `0/N nodes are available: N node(s) had volume node affinity conflict` | local-path PVCs are node-locked; pod must run on same node |
 | Disk full — pods fail to start | `no space left on device` | Monitor disk on nodes; PVCs don't enforce capacity |
 | Deleted PVC loses all data | Data gone permanently | ReclaimPolicy=Delete; backup data before deleting PVC |
-| Can't scale Deployment to 3 replicas | Only 1 pod starts; others pending | local-path is ReadWriteOnce; only one pod per node can mount |
+| Scaled Deployment to 3 replicas | All replicas land on the one node that holds the volume | RWO is per node and the PV is pinned to its node; use one replica per PVC (StatefulSet) or RWX storage to spread pods |
 | Provisioner pod restarted — PVC stuck Pending | Provisioner missed the event | `kubectl rollout restart deployment/local-path-provisioner -n kube-system` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -495,7 +516,7 @@ spec:
   containers:
     - name: writer
       image: busybox:1.38
-      command: ['sh', '-c', 'echo "data written at $(date)" > /data/log.txt && sleep 3600']
+      command: ['sh', '-c', 'echo "data written at $(date -u "+%Y-%m-%d %H:%M:%S")" > /data/log.txt && sleep 3600']
       volumeMounts:
         - name: storage
           mountPath: /data
@@ -531,6 +552,7 @@ kubectl run data-reader --image=busybox:1.38 \
   -- cat /data/log.txt
 
 # Data is still there!
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/data-reader --timeout=60s
 kubectl logs data-reader
 ```
 

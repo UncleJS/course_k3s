@@ -28,7 +28,7 @@ for a in "$@"; do
     *) die "unknown argument: $a (see --help)" ;;
   esac
 done
-[[ -f "$QUADLET_DST_DIR/course-k3s-smoke.container" ]] || die "Quadlet units not installed: run scripts/install.sh"
+[[ -f "$QUADLET_DST_DIR/${SMOKE_CONTAINER}.container" ]] || die "Quadlet units not installed: run scripts/install.sh"
 
 # CRDs for the third-party kinds in the labs. Keep these versions in step with
 # the versions the lessons install.
@@ -51,7 +51,10 @@ CRD_URLS=(
   https://raw.githubusercontent.com/vmware-tanzu/velero/v1.19.0/config/crd/v1/bases/velero.io_restores.yaml
 )
 
-kc() { podman exec -i "$SMOKE_CONTAINER" kubectl "$@"; }
+# kc never reads stdin: inside "while read" loops it would swallow the loop's
+# input. kci passes stdin through, for the "-f -" calls fed by <<<"$doc".
+kc() { podman exec "$SMOKE_CONTAINER" kubectl "$@" </dev/null; }
+kci() { podman exec -i "$SMOKE_CONTAINER" kubectl "$@"; }
 
 stop_cluster() {
   systemctl --user stop "$SMOKE_SERVICE" 2>/dev/null || true
@@ -70,8 +73,8 @@ log "starting a fresh k3s control plane ($SMOKE_IMAGE)"
 stop_cluster
 systemctl --user stop "$SMOKE_VOLUME_SERVICE" 2>/dev/null || true
 podman volume rm -f "$SMOKE_VOLUME" >/dev/null 2>&1 || true
-systemctl --user start "$SMOKE_SERVICE"
 trap finish EXIT
+systemctl --user start "$SMOKE_SERVICE"
 ready=0
 for _ in $(seq 1 60); do
   if kc get --raw /readyz >/dev/null 2>&1; then ready=1; break; fi
@@ -100,7 +103,7 @@ for f in */labs/*.yaml */labs/*.yml; do
   FILES+=("$f")
 done
 # Kustomize apps (e.g. 19_end_to_end_lab/labs/app/), applied like "kubectl apply -k".
-for k in */labs/*/kustomization.yaml; do
+for k in */labs/*/kustomization.yaml */labs/*/kustomization.yml; do
   [[ -f "$k" ]] || continue
   FILES+=("$(dirname "$k")/")
 done
@@ -130,18 +133,18 @@ for f in "${FILES[@]}"; do
   if ! doc="$(render "$f")"; then
     RESULTS+=("FAIL  $f  (kustomize build failed)"); fail=$((fail+1)); continue
   fi
-  if ! objs="$(kc create --dry-run=client -o go-template="$TPL" -f - <<<"$doc" 2>&1)"; then
+  if ! objs="$(kci create --dry-run=client -o go-template="$TPL" -f - <<<"$doc" 2>&1)"; then
     printf '%s\n' "$objs"; RESULTS+=("FAIL  $f  (does not parse / unknown kind)"); fail=$((fail+1)); continue
   fi
   # Namespaces the file uses but does not create: a chart install makes them.
   defined="$(awk -F'|' '$1=="Namespace"{print $2}' <<<"$objs" | sort -u)"
   while IFS= read -r ns; do
     [[ -z "$ns" ]] && continue
-    grep -qx "$ns" <<<"$defined" && continue
+    grep -qxF "$ns" <<<"$defined" && continue
     kc get namespace "$ns" >/dev/null 2>&1 || { kc create namespace "$ns" >/dev/null; echo "(created prerequisite namespace $ns)"; }
   done < <(awk -F'|' '{print $3}' <<<"$objs" | sort -u)
 
-  if out="$(kc apply -f - <<<"$doc" 2>&1)"; then rc=0; else rc=$?; fi
+  if out="$(kci apply -f - <<<"$doc" 2>&1)"; then rc=0; else rc=$?; fi
   printf '%s\n' "$out"
   warns="$(grep -c '^Warning:' <<<"$out" || true)"
   if [[ $rc -ne 0 ]]; then
@@ -154,9 +157,9 @@ for f in "${FILES[@]}"; do
   # Clean up so the next file starts from the same state. No controllers run in
   # this cluster, so nothing removes finalizers (e.g. Argo CD's): if the delete
   # does not finish, clear them and wait again.
-  if ! kc delete -f - --ignore-not-found --wait=true --timeout=30s <<<"$doc" >/dev/null 2>&1; then
-    kc patch -f - --type=merge -p '{"metadata":{"finalizers":null}}' <<<"$doc" >/dev/null 2>&1 || true
-    kc delete -f - --ignore-not-found --wait=true --timeout=60s <<<"$doc" >/dev/null 2>&1 \
+  if ! kci delete -f - --ignore-not-found --wait=true --timeout=30s <<<"$doc" >/dev/null 2>&1; then
+    kci patch -f - --type=merge -p '{"metadata":{"finalizers":null}}' <<<"$doc" >/dev/null 2>&1 || true
+    kci delete -f - --ignore-not-found --wait=true --timeout=60s <<<"$doc" >/dev/null 2>&1 \
       || echo "(cleanup of $f did not finish; later files may see its objects)"
   fi
 done

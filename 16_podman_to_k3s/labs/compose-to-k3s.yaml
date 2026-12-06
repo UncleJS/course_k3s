@@ -13,6 +13,13 @@
 #   6. Web Deployment + Service
 #   7. IngressRoute (Traefik — replaces Caddy)
 #
+# Prerequisites:
+#   - cert-manager and a ClusterIssuer named "letsencrypt" (Module 07).
+#     Without the cert-manager CRDs, `kubectl apply` rejects the Certificate
+#     at the end of this file ("no matches for kind Certificate").
+#   - ghcr.io/myorg/taskr-web is a placeholder image. Replace it with your own
+#     image, or the web pods stay in ImagePullBackOff.
+#
 # Usage:
 #   # Create pull secret first:
 #   kubectl create secret docker-registry ghcr-creds \
@@ -416,6 +423,10 @@ spec:
               memory: 512Mi
           securityContext:
             runAsNonRoot: true
+            # Numeric UID: with a named USER in the image, the kubelet cannot
+            # verify runAsNonRoot and the pod fails with CreateContainerConfigError.
+            runAsUser: 1001
+            runAsGroup: 1001
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false
 
@@ -427,7 +438,9 @@ spec:
 #    See Module 07 for cert-manager setup.
 #
 #    External traffic flow:
-#      Internet → Traefik (port 443) → web Service (port 80) → web pods (port 3000)
+#      1. Internet to Traefik on port 443
+#      2. Traefik to the web Service on port 80
+#      3. web Service to the web pods on port 3000
 # ════════════════════════════════════════════════
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute

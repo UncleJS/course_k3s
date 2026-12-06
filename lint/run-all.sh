@@ -2,12 +2,19 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 # Copyright (C) 2026 UncleJS
 # Runs every course check inside the container and prints a summary.
+# Usage: lint/run-all.sh [-h|--help]
+#   Run by the lint container (scripts/start.sh); not meant for the host.
+#   Checks: shellcheck, yamllint, kubeconform, helm lint/template, Markdown.
+# set -e is left off on purpose: every check runs and the summary lists them all.
 set -uo pipefail
+case "${1:-}" in -h|--help) sed -n '5,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
 
 CACHE=/cache
 KVER=1.37.0
-CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+# CRD schemas pinned to a catalog commit (2026-12-02) so results are reproducible.
+CRDS_REF=a156431e79b70bc42c4a280a90abc1d5f1045e69
+CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/'"$CRDS_REF"'/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 MYCHART=08_helm/labs/mychart
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -39,7 +46,7 @@ if yamllint -c lint/yamllint.yaml "${YML[@]}"; then record yamllint "PASS (${#YM
 section "kubeconform (manifests)"
 K8S=()
 # */labs/*/*.yaml: apps split into one file per object (e.g. 19_end_to_end_lab/labs/app/).
-for f in */labs/*.yaml */labs/*.yml */labs/*/*.yaml; do
+for f in */labs/*.yaml */labs/*.yml */labs/*/*.yaml */labs/*/*.yml; do
   [[ -f "$f" ]] || continue
   case "$f" in
     12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|*/kustomization.yaml|"$MYCHART"/*) continue ;;

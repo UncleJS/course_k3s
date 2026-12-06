@@ -8,15 +8,28 @@
 ## Table of Contents
 - [Overview](#overview)
 - [Node Labels](#node-labels)
+  - [Viewing Labels](#viewing-labels)
+  - [Adding Labels](#adding-labels)
+  - [Common Label Conventions](#common-label-conventions)
 - [Node Selectors](#node-selectors)
 - [Node Taints and Tolerations](#node-taints-and-tolerations)
+  - [Taint Effects](#taint-effects)
+  - [Applying Taints](#applying-taints)
+  - [Adding Tolerations to Pods](#adding-tolerations-to-pods)
+  - [Control-Plane Taint](#control-plane-taint)
 - [Taint and Toleration Matching](#taint-and-toleration-matching)
 - [Node Affinity](#node-affinity)
+  - [Required Affinity (hard rule)](#required-affinity-hard-rule)
+  - [Preferred Affinity (soft rule)](#preferred-affinity-soft-rule)
 - [Scheduling Decision Tree](#scheduling-decision-tree)
 - [Pod Affinity and Anti-Affinity](#pod-affinity-and-anti-affinity)
+  - [Co-locate pods (affinity)](#co-locate-pods-affinity)
+  - [Spread pods apart (anti-affinity)](#spread-pods-apart-anti-affinity)
 - [Topology Spread Constraints](#topology-spread-constraints)
 - [Common Scheduling Patterns](#common-scheduling-patterns)
+  - [Pattern Summary](#pattern-summary)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -27,7 +40,7 @@ When you have multiple nodes in a cluster, Kubernetes gives you rich controls ov
 ```mermaid
 flowchart LR
     POD[Pod] -->|nodeSelector| L[Labels]
-    POD -->|affinity/anti-affinity| A[Affinity Rules]
+    POD -->|"affinity/anti-affinity"| A[Affinity Rules]
     POD -->|tolerations| T[Taints]
     POD -->|topologySpreadConstraints| TS[Spread Rules]
     L --> NODE[Node]
@@ -153,16 +166,29 @@ spec:
 
 ### Control-Plane Taint
 
-k3s server nodes have a built-in taint that prevents regular workloads from scheduling on them:
+Unlike kubeadm, k3s does **not** taint server nodes. Servers are schedulable by default, so regular workloads run on them too (this is what makes single-node k3s work):
 
 ```bash
 kubectl describe node server-01 | grep Taints
-# Taints: node-role.kubernetes.io/control-plane:NoSchedule
+# Taints:             <none>
 ```
 
-To **run workloads on the control plane** (single-node clusters):
+To **keep regular workloads off the servers** (dedicated control plane), add the taint that k3s documents for this, `CriticalAddonsOnly=true:NoExecute`. Set it at install time so it is applied when the node registers:
+
 ```bash
-kubectl taint node server-01 node-role.kubernetes.io/control-plane:NoSchedule-
+# /etc/rancher/k3s/config.yaml on each server
+node-taint:
+  - "CriticalAddonsOnly=true:NoExecute"
+```
+
+Or add it to a running server (pods without a matching toleration are evicted):
+```bash
+kubectl taint node server-01 CriticalAddonsOnly=true:NoExecute
+```
+
+The packaged k3s components (CoreDNS, Traefik, metrics-server, local-path-provisioner) tolerate `CriticalAddonsOnly`, so they keep running on the servers. To undo it:
+```bash
+kubectl taint node server-01 CriticalAddonsOnly=true:NoExecute-
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -171,7 +197,7 @@ kubectl taint node server-01 node-role.kubernetes.io/control-plane:NoSchedule-
 
 ## Taint and Toleration Matching
 
-Taints and tolerations work as a key-value-effect triplet. A pod must have a toleration that exactly matches the taint's key, value, and effect to be allowed on the node. Here is a visual model of the matching logic:
+Taints and tolerations work as a key-value-effect triplet. A pod must have a toleration that matches the taint to be allowed on the node: the same key, the same value (or `operator: Exists`, which matches any value), and the same effect (an empty effect matches every effect). Here is a visual model of the matching logic:
 
 ```mermaid
 graph LR
@@ -376,13 +402,13 @@ spec:
 ```mermaid
 graph TD
     subgraph Pattern 1 - Dedicated GPU Nodes
-        GN[worker-gpu taint: dedicated=gpu:NoSchedule]
-        GP[GPU Pod toleration: dedicated=gpu]
+        GN["worker-gpu taint: dedicated=gpu:NoSchedule"]
+        GP["GPU Pod toleration: dedicated=gpu"]
         GP --> GN
     end
     subgraph Pattern 2 - Zone HA
         Z1[zone-a node] & Z2[zone-b node] & Z3[zone-c node]
-        FP[Frontend Pod anti-affinity: spread across zones]
+        FP["Frontend Pod anti-affinity: spread across zones"]
         FP --> Z1
         FP --> Z2
         FP --> Z3
@@ -400,7 +426,7 @@ graph TD
 | Dedicated nodes | Taint + Toleration | GPU, high-memory, licensed software |
 | Zone spread | Anti-affinity / TopologySpread | HA across availability zones |
 | Cache colocation | Pod affinity | Low-latency data access |
-| Control-plane isolation | Node taint | Keep system pods off workers |
+| Control-plane isolation | Node taint on servers | Keep app workloads off server nodes |
 | Canary by node | nodeSelector label | Deploy to specific node group |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -432,6 +458,7 @@ kubectl get pods -o wide -l app=affinity-demo
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

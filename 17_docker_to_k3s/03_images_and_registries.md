@@ -30,6 +30,11 @@
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 - [Lab](#lab)
+  - [Prerequisites](#prerequisites)
+  - [Exercise 1: Multi-Stage Build and Scan](#exercise-1-multi-stage-build-and-scan)
+  - [Exercise 2: Multi-Arch Build and Push to GHCR](#exercise-2-multi-arch-build-and-push-to-ghcr)
+  - [Exercise 3: Import Image into k3s Without a Registry](#exercise-3-import-image-into-k3s-without-a-registry)
+  - [Exercise 4: Configure a Private Registry in k3s](#exercise-4-configure-a-private-registry-in-k3s)
 
 ---
 
@@ -41,9 +46,9 @@ This lesson covers the full image lifecycle from a Docker background: how BuildK
 
 ```mermaid
 flowchart LR
-    A[Dockerfile] -->|docker build docker buildx| B[Docker local store /var/lib/docker]
-    B -->|docker push cosign sign| C[Remote Registry Hub / GHCR / ECR / GCR]
-    C -->|imagePullPolicy| D[k3s containerd store /var/lib/rancher/k3s]
+    A[Dockerfile] -->|docker build docker buildx| B["Docker local store /var/lib/docker"]
+    B -->|docker push cosign sign| C["Remote Registry Hub / GHCR / ECR / GCR"]
+    C -->|imagePullPolicy| D["k3s containerd store /var/lib/rancher/k3s"]
     B -->|docker save ctr import| D
     E[trivy scan] -.->|gate on CRITICAL| C
     style B fill:#2d3748,color:#e2e8f0
@@ -68,13 +73,13 @@ k3s uses **containerd** (not Docker daemon) as its CRI. When a Pod is scheduled,
 
 ```mermaid
 flowchart TD
-    A[Pod scheduled] --> B{Image in containerd store?}
-    B -->|Yes + IfNotPresent| C[Use cached image]
+    A[Pod scheduled] --> B{"Image in containerd store?"}
+    B -->|"Yes + IfNotPresent"| C[Use cached image]
     B -->|No| D[Pull from registry]
     B -->|Always policy| D
-    D --> E{Pull secret present?}
-    E -->|Yes| F[Authenticate + pull]
-    E -->|No| G{Public registry?}
+    D --> E{"Pull secret present?"}
+    E -->|Yes| F["Authenticate + pull"]
+    E -->|No| G{"Public registry?"}
     G -->|Yes| F
     G -->|No| H[ImagePullBackOff]
     F --> C
@@ -99,7 +104,7 @@ Multi-stage Dockerfiles are the standard approach to producing small, production
 FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 # Stage 2: build the app (cached unless source changes)
 FROM node:26-alpine AS builder
@@ -117,11 +122,13 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/package.json .
 EXPOSE 3000
-USER node
+# Numeric UID: the "node" user in node:*-alpine is 1000. Kubernetes can only
+# verify runAsNonRoot when the image user is numeric.
+USER 1000:1000
 CMD ["node", "dist/index.js"]
 ```
 
-> **Why this matters for k3s:** Smaller images = faster pulls, smaller containerd store, reduced attack surface. The `USER node` directive prevents the container from running as root, which aligns with Kubernetes `runAsNonRoot: true` security context.
+> **Why this matters for k3s:** Smaller images = faster pulls, smaller containerd store, reduced attack surface. The `USER 1000:1000` directive (the `node` user) prevents the container from running as root. Use the numeric ID: with `runAsNonRoot: true`, the kubelet refuses to start a container whose image user is a name such as `node`, because it cannot prove the name is not root (`container has runAsNonRoot and image has non-numeric user`). Alternatively keep `USER node` and set `runAsUser: 1000` in the pod's `securityContext`.
 
 ### docker buildx: Multi-Arch Builds
 
@@ -145,8 +152,8 @@ docker buildx imagetools inspect ghcr.io/myorg/taskr-web:1.2.3
 
 ```mermaid
 flowchart LR
-    A[docker buildx build --platform amd64,arm64] --> B[BuildKit cross-compile]
-    B --> C[ghcr.io/myorg/taskr-web:1.2.3 manifest list]
+    A["docker buildx build --platform amd64,arm64"] --> B[BuildKit cross-compile]
+    B --> C["ghcr.io/myorg/taskr-web:1.2.3 manifest list"]
     C --> D[amd64 layer]
     C --> E[arm64 layer]
     D -->|k3s on amd64 node| F[containerd pulls amd64]
@@ -217,11 +224,11 @@ Docker Hub's free tier enforces pull rate limits. In k3s, every Pod restart may 
 
 ```mermaid
 flowchart LR
-    A[CI/CD pipeline] -->|docker push| B{Registry choice}
-    B -->|open-source| C[GHCR ghcr.io]
-    B -->|AWS infra| D[ECR *.dkr.ecr.*.amazonaws.com]
-    B -->|self-hosted| E[Harbor harbor.internal]
-    B -->|simple/public| F[Docker Hub docker.io]
+    A["CI/CD pipeline"] -->|docker push| B{Registry choice}
+    B -->|open-source| C["GHCR ghcr.io"]
+    B -->|AWS infra| D["ECR *.dkr.ecr.*.amazonaws.com"]
+    B -->|self-hosted| E["Harbor harbor.internal"]
+    B -->|"simple/public"| F["Docker Hub docker.io"]
     C --> G[k3s pulls]
     D --> G
     E --> G
@@ -324,15 +331,18 @@ ENTRYPOINT ["/taskr-web"]
 
 ```dockerfile
 # distroless — Node.js app with no shell
-FROM node:26-alpine AS builder
+# Use the same Node major version as the distroless runtime image
+FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci
 COPY . .
+RUN npm run build && npm prune --omit=dev
 
 FROM gcr.io/distroless/nodejs24-debian13
 WORKDIR /app
-COPY --from=builder /app .
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
 EXPOSE 3000
 CMD ["dist/index.js"]
 ```
@@ -360,10 +370,10 @@ Layer caching is critical for fast CI pipelines. Docker BuildKit supports severa
 ```mermaid
 flowchart TD
     A[docker buildx build] --> B{Cache backend}
-    B -->|GitHub Actions| C[type=gha GitHub cache API]
-    B -->|Registry| D[type=registry cache image in registry]
-    B -->|Local dir| E[type=local /tmp/buildkit-cache]
-    B -->|S3/GCS| F[type=s3 or gcs]
+    B -->|GitHub Actions| C["type=gha GitHub cache API"]
+    B -->|Registry| D["type=registry cache image in registry"]
+    B -->|Local dir| E["type=local /tmp/buildkit-cache"]
+    B -->|"S3/GCS"| F["type=s3 or gcs"]
     C --> G[Fast CI rebuild only changed layers]
     D --> G
     E --> G
@@ -536,10 +546,10 @@ sudo crictl images | grep taskr-web
 
 ```mermaid
 flowchart LR
-    A[Docker local store] -->|docker save| B[taskr-web.tar]
-    B -->|scp / rsync| C[k3s node]
-    C -->|ctr -n k8s.io images import| D[containerd k8s.io namespace]
-    D -->|imagePullPolicy: Never| E[Pod uses imported image]
+    A[Docker local store] -->|docker save| B["taskr-web.tar"]
+    B -->|"scp / rsync"| C[k3s node]
+    C -->|"ctr -n k8s.io images import"| D["containerd k8s.io namespace"]
+    D -->|"imagePullPolicy: Never"| E[Pod uses imported image]
     style D fill:#14532d,color:#86efac
     style E fill:#14532d,color:#86efac
 ```
@@ -560,8 +570,8 @@ Docker "Official Images" (e.g., `nginx`, `postgres`, `node`) are maintained by D
 | `ghcr.io/org/tool` | GitHub org | ✅ Generally trustworthy if org is reputable |
 
 ```bash
-# Check Docker Hub image provenance
-docker trust inspect --pretty docker.io/library/node:26-alpine
+# Docker Content Trust (`docker trust`) is deprecated; verify signatures with cosign instead
+# (only works for images that are signed, for example your own).
 
 # View image build attestations (BuildKit provenance)
 docker buildx imagetools inspect --format \
@@ -592,7 +602,9 @@ mirrors:
   # Mirror Docker Hub through a local proxy to avoid rate limits
   "docker.io":
     endpoint:
-      - "https://harbor.internal/v2/dockerhub-proxy"
+      - "https://harbor.internal"
+    rewrite:
+      "^(.*)$": "dockerhub-proxy/$1"   # Harbor proxy-cache project name
   # Use a local registry without TLS (dev only)
   "registry.local:5000":
     endpoint:
@@ -636,12 +648,12 @@ sudo crictl pull harbor.internal/myorg/taskr-web:1.2.3
 Mutable tags (`:latest`, `:main`) combined with `imagePullPolicy: IfNotPresent` means nodes that already have the image cached will **not** pick up the new version during a rolling update. Always use immutable tags in production.
 
 ```yaml
-# ❌ Bad — nodes with cached :latest won't pull the new version
+# ❌ Bad — nodes with a cached :latest won't pull the new version
 spec:
   containers:
     - name: web
-      image: ghcr.io/myorg/taskr-web:1.0.0
-      imagePullPolicy: IfNotPresent   # default for non-latest tags; explicit here for clarity
+      image: ghcr.io/myorg/taskr-web:latest
+      imagePullPolicy: IfNotPresent   # a node that already has :latest keeps its old copy
 
 # ✅ Good — immutable tag forces fresh pull on new rollout
 spec:
@@ -804,13 +816,24 @@ brew install trivy    # macOS
 # Clone the Taskr app (from earlier lessons) or use a simple Node app
 mkdir -p ~/lab-taskr-web && cd ~/lab-taskr-web
 
+cat > package.json <<'EOF'
+{"name": "taskr-web", "version": "1.0.0", "main": "index.js"}
+EOF
+cat > package-lock.json <<'EOF'
+{"name": "taskr-web", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
+ "packages": {"": {"name": "taskr-web", "version": "1.0.0"}}}
+EOF
+cat > index.js <<'EOF'
+require('http').createServer((req, res) => res.end('ok\n')).listen(3000);
+EOF
+
 cat > Dockerfile <<'EOF'
 # syntax=docker/dockerfile:1
 FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --only=production
+    npm ci --omit=dev
 
 FROM node:26-alpine AS builder
 WORKDIR /app
@@ -897,7 +920,8 @@ kubectl delete namespace taskr-lab
 ### Exercise 4: Configure a Private Registry in k3s
 
 ```bash
-# Add GHCR credentials to k3s registries.yaml
+# Add GHCR credentials to k3s registries.yaml (back up any existing file first)
+[ -f /etc/rancher/k3s/registries.yaml ] && sudo cp /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
 sudo tee /etc/rancher/k3s/registries.yaml <<EOF
 configs:
   "ghcr.io":

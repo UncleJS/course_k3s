@@ -41,7 +41,7 @@
 #   nc -zv my-service 5432                                  # PostgreSQL
 #   curl -v http://my-service.my-namespace.svc.cluster.local/healthz
 #   curl -sk https://my-service/healthz                     # skip TLS verify
-#   httpie http://my-service/healthz                        # HTTPie client
+#   http http://my-service/healthz                          # HTTPie client
 #
 # PACKET CAPTURE:
 #   tcpdump -i eth0 -n                                      # All traffic

@@ -24,9 +24,10 @@ metadata:
   labels:
     app: affinity-demo
 spec:
-  # 3 replicas to match the 3 worker nodes labeled above. The hard
-  # podAntiAffinity below permits at most one replica per node, so a 4th
-  # replica would stay Pending on this setup.
+  # 3 replicas for a cluster with at least 3 schedulable nodes (k3s servers
+  # count too: they are not tainted by default). The hard podAntiAffinity
+  # below permits at most one replica per node, so on fewer nodes the extra
+  # replicas stay Pending.
   replicas: 3
   selector:
     matchLabels:
@@ -108,6 +109,7 @@ spec:
 # ── Dedicated-node demo: GPU taint toleration ─────────────────────────────────
 # Uncomment to test taint/toleration scheduling.
 # First apply the taint: kubectl taint node worker-01 dedicated=gpu:NoSchedule
+# and the label used by nodeSelector: kubectl label node worker-01 dedicated=gpu
 #
 # apiVersion: v1
 # kind: Pod

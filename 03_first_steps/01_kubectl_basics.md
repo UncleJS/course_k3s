@@ -13,17 +13,37 @@
 - [Multi-Cluster Kubeconfig](#multi-cluster-kubeconfig)
 - [Core Command Structure](#core-command-structure)
 - [Getting Information](#getting-information)
+  - [`get` — list resources](#get--list-resources)
+  - [`describe` — deep inspection](#describe--deep-inspection)
+  - [`explain` — API schema reference](#explain--api-schema-reference)
+  - [JSONPath extraction](#jsonpath-extraction)
 - [Creating & Applying Resources](#creating--applying-resources)
+  - [Declarative vs imperative](#declarative-vs-imperative)
 - [Editing Resources](#editing-resources)
+  - [Live editing with `kubectl edit`](#live-editing-with-kubectl-edit)
+  - [Surgical changes with `kubectl patch`](#surgical-changes-with-kubectl-patch)
+  - [`kubectl set` — structured field updates](#kubectl-set--structured-field-updates)
+  - [Scaling and rollouts](#scaling-and-rollouts)
 - [Deleting Resources](#deleting-resources)
 - [Logs & Events](#logs--events)
+  - [Container logs](#container-logs)
+  - [Kubernetes events](#kubernetes-events)
 - [Executing Commands in Pods](#executing-commands-in-pods)
 - [Port Forwarding](#port-forwarding)
 - [Output Formats & JSONPath](#output-formats--jsonpath)
+  - [The `-o name` trick](#the--o-name-trick)
 - [Context & Namespace Switching](#context--namespace-switching)
 - [Useful Aliases & Productivity Tips](#useful-aliases--productivity-tips)
+  - [Shell aliases](#shell-aliases)
+  - [kubectl plugins via krew](#kubectl-plugins-via-krew)
 - [Common Pitfalls](#common-pitfalls)
 - [Lab](#lab)
+  - [Prerequisites](#prerequisites)
+  - [Exercise 1 — Explore your cluster](#exercise-1--explore-your-cluster)
+  - [Exercise 2 — Deploy and inspect](#exercise-2--deploy-and-inspect)
+  - [Exercise 3 — Logs and exec](#exercise-3--logs-and-exec)
+  - [Exercise 4 — Output formats](#exercise-4--output-formats)
+  - [Clean up](#clean-up)
 - [Further Reading](#further-reading)
 
 ---
@@ -288,12 +308,12 @@ There are two modes of working with Kubernetes resources:
 flowchart TD
     subgraph "Declarative (apply)"
         Y["YAML file<br/>desired state"] --> A["kubectl apply"]
-        A --> CH{Resource exists?}
+        A --> CH{"Resource exists?"}
         CH -->|No| CR["Create it"]
         CH -->|Yes| UPD["Update only changed fields"]
     end
     subgraph "Imperative (create)"
-        CMD["kubectl create deployment nginx<br/>--image=nginx:1.30-alpine"] --> CHI{Already exists?}
+        CMD["kubectl create deployment nginx<br/>--image=nginx:1.30-alpine"] --> CHI{"Already exists?"}
         CHI -->|Yes| ERR["Error: already exists"]
         CHI -->|No| CRI["Create it"]
     end
@@ -385,7 +405,7 @@ kubectl set resources deployment/my-deploy \
 kubectl scale deployment my-deploy --replicas=5
 
 # Autoscale (creates HPA)
-kubectl autoscale deployment my-deploy --min=2 --max=10 --cpu-percent=80
+kubectl autoscale deployment my-deploy --min=2 --max=10 --cpu=80%
 
 # Check rollout status
 kubectl rollout status deployment/my-deploy
@@ -511,7 +531,7 @@ kubectl exec -it my-pod -c sidecar -- /bin/sh
 kubectl debug my-pod -it --image=busybox:1.38 --target=my-container
 
 # Debug a crashed pod by copying it and overriding the entrypoint
-kubectl debug my-pod -it --copy-to=debug-pod --image=busybox:1.38 -- sh
+kubectl debug my-pod -it --copy-to=debug-pod --container=my-container -- sh
 ```
 
 > **Alpine images:** Many production images use Alpine Linux to minimise size. They ship with `/bin/sh` (BusyBox ash) rather than `/bin/bash`. If `bash` fails, try `sh`. If `sh` also fails, use `kubectl debug` with a more capable image like `nicolaka/netshoot` or `busybox`.
@@ -610,7 +630,7 @@ kubectl get pods --sort-by='.status.containerStatuses[0].restartCount'
 kubectl get pods -l app=broken -o name | xargs kubectl delete
 
 # Get YAML for all resources in a namespace
-kubectl get all -n myapp -o name | xargs -I{} kubectl get {} -o yaml
+kubectl get all -n myapp -o name | xargs -I{} kubectl get {} -n myapp -o yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -687,8 +707,9 @@ alias klf='kubectl logs -f --tail=100'
 alias ke='kubectl exec -it'
 alias kpf='kubectl port-forward'
 
-# Switch namespace quickly
-kns() { kubectl config set-context --current --namespace="$1"; }
+# Switch namespace quickly (same as the kns alias above; define only one of them,
+# an alias and a function with the same name break your .bashrc)
+alias kns='kubectl config set-context --current --namespace'
 ```
 
 ### kubectl plugins via krew
@@ -697,7 +718,7 @@ kns() { kubectl config set-context --current --namespace="$1"; }
 
 | Plugin | Purpose |
 |--------|---------|
-| `kubectx` / `kubens` | Fast context and namespace switching |
+| `ctx` / `ns` | Fast context and namespace switching (krew names for kubectx / kubens) |
 | `stern` | Multi-pod log tailing |
 | `neat` | Clean YAML output (removes managed fields) |
 | `tree` | Shows resource ownership tree |
@@ -709,15 +730,18 @@ kns() { kubectl config set-context --current --namespace="$1"; }
 (
   set -x; cd "$(mktemp -d)" &&
   OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
-  ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/arm.*$/arm/')" &&
+  ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/\(arm\)\(64\)\?.*/\1\2/' -e 's/aarch64$/arm64/')" &&
   KREW="krew-${OS}_${ARCH}" &&
   curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/${KREW}.tar.gz" &&
   tar zxvf "${KREW}.tar.gz" &&
   ./"${KREW}" install krew
 )
 
-# Install plugins
-kubectl krew install kubectx kubens stern neat tree
+# Add krew to your PATH (also add this line to ~/.bashrc)
+export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
+
+# Install plugins (kubectx and kubens are published as ctx and ns)
+kubectl krew install ctx ns stern neat tree
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -786,7 +810,7 @@ kubectl get pods -n lab-01 -w
 kubectl describe pod -n lab-01 -l app=nginx | head -60
 
 # 7. Check endpoints
-kubectl get endpoints nginx -n lab-01
+kubectl get endpointslices -n lab-01 -l kubernetes.io/service-name=nginx
 ```
 
 ### Exercise 3 — Logs and exec

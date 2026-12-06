@@ -14,10 +14,13 @@
 - [TLS Termination Sequence](#tls-termination-sequence)
 - [Verifying Traefik is Running](#verifying-traefik-is-running)
 - [The Traefik Dashboard](#the-traefik-dashboard)
+  - [Expose via Port-Forward (quick access)](#expose-via-port-forward-quick-access)
+  - [Expose via IngressRoute (persistent)](#expose-via-ingressroute-persistent)
 - [Traefik Configuration in k3s](#traefik-configuration-in-k3s)
 - [Disabling Traefik](#disabling-traefik)
 - [Replacing Traefik: Gateway API and Other Controllers](#replacing-traefik-gateway-api-and-other-controllers)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -35,11 +38,11 @@ An Ingress Controller is a reverse proxy deployed inside the cluster that watche
 
 ```mermaid
 graph LR
-    Internet -->|:80 / :443| LB[LoadBalancer / NodePort]
+    Internet -->|":80 / :443"| LB["LoadBalancer / NodePort"]
     LB --> TC[Traefik Controller kube-system namespace]
-    TC -->|Route: /api| SVC1[backend-service :8080]
-    TC -->|Route: /| SVC2[frontend-service :3000]
-    TC -->|Host: admin.example.com| SVC3[admin-service :9000]
+    TC -->|"Route: /api"| SVC1["backend-service :8080"]
+    TC -->|"Route: /"| SVC2["frontend-service :3000"]
+    TC -->|"Host: admin.example.com"| SVC3["admin-service :9000"]
 ```
 
 Without an Ingress controller, you'd need a separate `LoadBalancer` or `NodePort` service for every application.
@@ -74,9 +77,9 @@ kubectl get svc -n kube-system traefik
 ```mermaid
 graph TD
     subgraph Traefik v3
-        EP[EntryPoints :80 web :443 websecure]
-        R[Routers Host / PathPrefix rules]
-        M[Middlewares Redirect, Auth, RateLimit]
+        EP["EntryPoints :80 web :443 websecure"]
+        R["Routers Host / PathPrefix rules"]
+        M["Middlewares Redirect, Auth, RateLimit"]
         SVC[Services Load balance to pods]
     end
     EP --> R --> M --> SVC
@@ -159,7 +162,25 @@ sequenceDiagram
     T-->>C: HTTP 200 (re-encrypted inside TLS tunnel)
 ```
 
-For **TLS passthrough** (when you want the pod to handle TLS itself), configure the `IngressRoute` with `tls.passthrough: true`. In this mode, Traefik forwards the raw TCP bytes without decryption — the pod receives the TLS handshake directly. This is required for mutual TLS (mTLS) scenarios where the pod needs to inspect the client certificate.
+For **TLS passthrough** (when you want the pod to handle TLS itself), use an `IngressRouteTCP` with a `HostSNI` match and `tls.passthrough: true`. The plain HTTP `IngressRoute` has no passthrough field. In this mode, Traefik routes on the SNI name and forwards the raw TCP bytes without decryption — the pod receives the TLS handshake directly. This is required for mutual TLS (mTLS) scenarios where the pod needs to inspect the client certificate.
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: myapp-passthrough
+  namespace: default
+spec:
+  entryPoints:
+  - websecure
+  routes:
+  - match: HostSNI(`myapp.example.com`)
+    services:
+    - name: myapp          # the pod terminates TLS on this port
+      port: 8443
+  tls:
+    passthrough: true
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -191,12 +212,13 @@ kubectl get helmchartconfig -n kube-system traefik   # if customised
 Traefik has a web dashboard showing all routers, services, and middleware.
 
 ### Expose via Port-Forward (quick access)
-```bash
-kubectl port-forward -n kube-system \
-  $(kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik -o name | head -1) \
-  9000:9000
 
-# Visit http://localhost:9000/dashboard/
+The dashboard is served on Traefik's internal `traefik` entrypoint (port **8080** in the Traefik v3 chart). The chart only creates the dashboard route when `ingressRoute.dashboard.enabled: true` is set (see the `HelmChartConfig` below); without it, `/dashboard/` returns 404.
+
+```bash
+kubectl port-forward -n kube-system deploy/traefik 8080:8080
+
+# Visit http://localhost:8080/dashboard/
 ```
 
 ### Expose via IngressRoute (persistent)
@@ -241,15 +263,20 @@ spec:
       access:
         enabled: true
 
-    # Enable the Traefik dashboard
-    dashboard:
-      enabled: true
+    # Create the dashboard IngressRoute (on the internal "traefik" entrypoint)
+    ingressRoute:
+      dashboard:
+        enabled: true
 
-    # Add entrypoints
+    # Force HTTP→HTTPS redirect on the web entrypoint
     ports:
       web:
-        redirectTo:
-          port: websecure   # Force HTTP→HTTPS redirect
+        http:
+          redirections:
+            entryPoint:
+              to: websecure
+              scheme: https
+              permanent: true
 
     # Set resource limits
     resources:
@@ -308,7 +335,10 @@ spec:
 If you really want a different controller (for example another Gateway API implementation), disable Traefik first and install the replacement separately:
 
 ```bash
-echo "disable: [traefik]" | sudo tee -a /etc/rancher/k3s/config.yaml
+# A drop-in file avoids a duplicate "disable:" key in config.yaml.
+# "disable+:" appends to any disable list you already set elsewhere.
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+echo "disable+: [traefik]" | sudo tee /etc/rancher/k3s/config.yaml.d/50-disable-traefik.yaml
 sudo systemctl restart k3s
 ```
 
@@ -337,6 +367,7 @@ curl -H "Host: route.example.com" http://<NODE_IP>/         # IngressRoute
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

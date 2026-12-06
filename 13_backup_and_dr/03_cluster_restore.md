@@ -8,16 +8,39 @@
 1. [Disaster Recovery Scenarios](#disaster-recovery-scenarios)
    - [Restore Decision Tree](#restore-decision-tree)
 2. [Recovery Time Objectives](#recovery-time-objectives)
+   - [RPO Targets by Workload Type](#rpo-targets-by-workload-type)
 3. [Pre-Restore Checklist](#pre-restore-checklist)
 4. [Restoring from an etcd Snapshot](#restoring-from-an-etcd-snapshot)
+   - [Phase 1 — Assess and Prepare](#phase-1--assess-and-prepare)
+   - [Phase 2 — Stop All Server Nodes](#phase-2--stop-all-server-nodes)
+   - [Phase 3 — Restore on the First Server Node](#phase-3--restore-on-the-first-server-node)
+   - [Phase 4 — Start the Restored Server](#phase-4--start-the-restored-server)
+   - [Phase 5 — Re-join Remaining Server Nodes](#phase-5--re-join-remaining-server-nodes)
+   - [Phase 6 — Re-join Agent Nodes](#phase-6--re-join-agent-nodes)
+   - [Phase 7 — Verify](#phase-7--verify)
 5. [Restoring with Velero](#restoring-with-velero)
+   - [Full-Cluster Restore](#full-cluster-restore)
+   - [Restore to a Fresh Cluster](#restore-to-a-fresh-cluster)
 6. [Partial Restores](#partial-restores)
+   - [Restore a Single Namespace](#restore-a-single-namespace)
+   - [Restore a Single Resource Type](#restore-a-single-resource-type)
+   - [Namespace Mapping (Restore to Different Namespace)](#namespace-mapping-restore-to-different-namespace)
 7. [Recovery Scenarios — Runbooks](#recovery-scenarios--runbooks)
+   - [Scenario 1 — Single Server Crash (SQLite / Single-Node)](#scenario-1--single-server-crash-sqlite--single-node)
+   - [Scenario 2 — etcd Leader Failure in HA Cluster](#scenario-2--etcd-leader-failure-in-ha-cluster)
+   - [Scenario 3 — Accidental Namespace Deletion](#scenario-3--accidental-namespace-deletion)
+   - [Scenario 4 — Total Cluster Loss](#scenario-4--total-cluster-loss)
 8. [Full Cluster Rebuild from Scratch](#full-cluster-rebuild-from-scratch)
 9. [Verifying Restore Success](#verifying-restore-success)
 10. [Post-Restore Verification Checklist](#post-restore-verification-checklist)
 11. [Testing Your Backups — DR Drills](#testing-your-backups--dr-drills)
+   - [GameDay / DR Drill Process](#gameday--dr-drill-process)
+   - [Regular DR Drill Schedule](#regular-dr-drill-schedule)
+   - [Drill Checklist](#drill-checklist)
+   - [Automating Restore Validation](#automating-restore-validation)
+   - [What to Test in Each Drill](#what-to-test-in-each-drill)
 12. [Runbook Template](#runbook-template)
+13. [Further Reading](#further-reading)
 
 ---
 
@@ -53,9 +76,10 @@ flowchart TD
     R1["Restore from<br/>etcd snapshot"]
     R2["Full cluster rebuild<br/>with Velero"]
     R3["Rebuild from<br/>IaC / GitOps"]
-    R4["Velero restore<br/>with Kopia/Restic"]
+    R4["Velero restore<br/>with Kopia"]
     R5["Velero partial restore<br/>(resources only)"]
     R6["Remove node,<br/>drain and replace"]
+    R7["Restore SQLite backup<br/>(single node, no etcd)"]
 
     START --> Q1
     Q1 -->|"Entire cluster state lost"| Q2
@@ -74,7 +98,7 @@ flowchart TD
 
     Q6 --> Q7
     Q7 -->|"Yes — HA cluster"| R6
-    Q7 -->|"No — single node"| R1
+    Q7 -->|"No — single node"| R7
 
     style R1 fill:#d4edda,stroke:#28a745
     style R2 fill:#d4edda,stroke:#28a745
@@ -82,6 +106,7 @@ flowchart TD
     style R4 fill:#d4edda,stroke:#28a745
     style R5 fill:#d4edda,stroke:#28a745
     style R6 fill:#cce5ff,stroke:#004085
+    style R7 fill:#d4edda,stroke:#28a745
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -194,7 +219,8 @@ single-node SQLite cluster, refer to `01_etcd_snapshots.md` § SQLite Restore.
 # Identify the available snapshots
 sudo k3s etcd-snapshot list
 
-# Or list from S3
+# Or list from S3 (works as shown only if the S3 settings are already in config.yaml;
+# otherwise also pass --etcd-s3-endpoint, --etcd-s3-access-key and --etcd-s3-secret-key)
 sudo k3s etcd-snapshot ls --etcd-s3 --etcd-s3-bucket my-k3s-backups
 
 # Note the snapshot name you want to restore, e.g.:
@@ -209,8 +235,9 @@ Perform this on **every** server node simultaneously (or in quick succession).
 # Server node 1 (and 2, 3...)
 sudo systemctl stop k3s
 
-# Confirm the process is gone
-ps aux | grep k3s
+# Confirm the k3s server process is gone. containerd-shim processes for
+# running pods may remain: that is expected and does not block the restore.
+pgrep -a -x k3s-server || echo "k3s server stopped"
 ```
 
 ### Phase 3 — Restore on the First Server Node
@@ -236,9 +263,9 @@ sudo k3s server \
   --etcd-s3-secret-key="${AWS_SECRET_ACCESS_KEY}"
 ```
 
-The command exits after printing:
+The command exits after logging a message like:
 ```
-WARN[...] Cluster reset successful. To rejoin nodes, delete their data directories and restart.
+Managed etcd cluster membership has been reset, restart without --cluster-reset flag now. Backup and delete ${datadir}/server/db on each peer etcd server and rejoin the nodes
 ```
 
 ### Phase 4 — Start the Restored Server
@@ -306,13 +333,15 @@ sudo k3s kubectl cluster-info
 # List available backups
 velero backup get
 
-# Restore everything (creates all namespaced resources)
-velero restore create full-restore-$(date +%Y%m%d) \
+# Restore everything (creates all namespaced resources).
+# Set the name once so every later command uses the same one.
+RESTORE="full-restore-$(date +%Y%m%d-%H%M)"
+velero restore create "${RESTORE}" \
   --from-backup full-cluster-backup-20260301
 
 # Monitor progress
-velero restore describe full-restore-20260301 --details
-velero restore logs full-restore-20260301
+velero restore describe "${RESTORE}" --details
+velero restore logs "${RESTORE}"
 
 # Check final status (should be "Completed")
 velero restore get
@@ -413,18 +442,28 @@ sudo systemctl restart k3s
 sleep 30
 sudo k3s kubectl get nodes
 
-# 4. If the service still fails, check for SQLite corruption:
+# 4. If the service still fails, check for SQLite corruption
+#    (needs the sqlite3 CLI, see Lesson 01):
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "PRAGMA integrity_check;"
 # If output is anything other than "ok", the database is corrupt — proceed to restore
 
-# 5. List available snapshots
-sudo k3s etcd-snapshot list
+# 5. Find your latest SQLite backup. `k3s etcd-snapshot` and `--cluster-reset`
+#    do NOT work on SQLite; use the backups from Lesson 01
+#    ("SQLite Backup for Single-Node Clusters").
+sudo ls -l /var/lib/rancher/k3s/backups/
 
-# 6. Stop k3s and restore from the most recent snapshot
+# 6. Stop k3s, keep the corrupt copy, and restore the backup
 sudo systemctl stop k3s
-sudo k3s server \
-  --cluster-reset \
-  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/<LATEST_SNAPSHOT>
+sudo mv /var/lib/rancher/k3s/server/db "/root/k3s-db-corrupt-$(date +%Y%m%d-%H%M%S)"
+sudo mkdir -p /var/lib/rancher/k3s/server/db
+sudo cp /var/lib/rancher/k3s/backups/<LATEST_BACKUP>.db \
+  /var/lib/rancher/k3s/server/db/state.db
+sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db
+# No state.db-wal / state.db-shm may be left from the old database (moved away above).
+# If you backed up the whole db/ directory with k3s stopped (tar), extract that
+# instead: it already holds a consistent state.db, state.db-wal and state.db-shm.
+# The server token (/var/lib/rancher/k3s/server/token) must match the one in use when
+# the backup was taken; restore it from your backup if it changed or was lost.
 
 # 7. Restart k3s
 sudo systemctl start k3s
@@ -487,23 +526,25 @@ kubectl get namespace my-app
 # Step 2: List available Velero backups
 velero backup get
 
-# Step 3: Restore only the deleted namespace from the most recent backup
-velero restore create recover-my-app-$(date +%Y%m%d%H%M) \
+# Step 3: Restore only the deleted namespace from the most recent backup.
+# Set the name once; re-running $(date ...) later would give a different name.
+RESTORE="recover-my-app-$(date +%Y%m%d%H%M)"
+velero restore create "${RESTORE}" \
   --from-backup full-cluster-backup-20260325 \
   --include-namespaces my-app
 
-# Step 4: Monitor the restore
-velero restore describe recover-my-app-$(date +%Y%m%d%H%M) --watch
+# Step 4: Monitor the restore (`describe` has no --watch flag)
+kubectl get restore "${RESTORE}" -n velero -w
 
 # Step 5: Verify the namespace and its workloads
 kubectl get all -n my-app
 kubectl get pvc -n my-app
 
 # Step 6: If PVC data was also backed up, verify volume restore completion
-velero restore describe recover-my-app-$(date +%Y%m%d%H%M) --details | grep -A10 "Volume Restores"
+velero restore describe "${RESTORE}" --details | grep -A10 "Volume Restores"
 
-# Step 7: Run application smoke tests
-kubectl exec -n my-app deploy/my-api -- /healthz
+# Step 7: Run application smoke tests (adjust the port and path to your app)
+kubectl exec -n my-app deploy/my-api -- wget -qO- http://localhost:8080/healthz
 ```
 
 ---
@@ -528,8 +569,9 @@ sequenceDiagram
     Op->>Vel: install Velero on new cluster
     Vel->>S3: sync backup inventory
     S3-->>Vel: backup list
-    Op->>Vel: velero restore create --from-backup latest
-    Vel->>K3S: apply all resources
+    Op->>K3S: delete app namespaces that need volume data
+    Op->>Vel: velero restore create --include-namespaces (those apps)
+    Vel->>K3S: recreate app resources
     K3S-->>Op: namespaces restored
     Vel->>S3: download PVC data
     S3-->>Vel: volume chunks
@@ -556,8 +598,11 @@ curl -sfL https://get.k3s.io | \
 
 # 3. Restore etcd snapshot (recover cluster-level resources).
 #    The service is not running yet, so run the reset directly, then start it.
+#    A manual run does not read k3s.service.env, so pass the ORIGINAL token
+#    with --token: it decrypts the bootstrap data inside the snapshot.
 sudo k3s server \
   --cluster-reset \
+  --token="${K3S_TOKEN}" \
   --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
   --etcd-s3 \
   --etcd-s3-endpoint=seaweedfs-s3.example:8333 \
@@ -602,12 +647,28 @@ velero install \
 sleep 60
 velero backup get
 
-# 9. Restore application state and PVC data
-velero restore create full-restore-$(date +%Y%m%d) \
-  --from-backup full-cluster-backup-20260301
+# 9. Restore PVC data. The etcd restore in step 3 already recreated every
+#    object, including PVCs and PVs that point at local-path directories on
+#    the lost nodes. Velero skips objects that already exist, and it restores
+#    volume data only for pods it creates itself. So for each application
+#    namespace that needs its data back: delete the namespace (and any PVs
+#    left pointing at the old nodes), then restore it from Velero.
+#    This only brings data back if the backup actually holds it: Longhorn/CSI
+#    snapshots, or file-system backup of non-hostPath volumes. Velero FSB skips
+#    local-path (hostPath) volumes, so their data comes only from app-level
+#    dumps (pg_dump, mariadb-dump, ...). Check before you delete anything:
+#    velero backup describe <backup> --details
+kubectl delete namespace my-app
+RESTORE="full-restore-$(date +%Y%m%d-%H%M)"
+velero restore create "${RESTORE}" \
+  --from-backup full-cluster-backup-20260301 \
+  --include-namespaces my-app \
+  --wait
+#    (If you have no etcd snapshot at all, skip step 3 and do a full Velero
+#    restore instead: see "Full Cluster Rebuild from Scratch" below.)
 
-# 10. Monitor and verify
-velero restore describe full-restore-$(date +%Y%m%d) --watch
+# 10. Verify
+velero restore describe "${RESTORE}" --details
 kubectl get pods -A
 kubectl get pvc -A
 ```
@@ -845,7 +906,7 @@ Copy and maintain this runbook in your team's wiki or incident management system
 - Open incident ticket: <link to template>
 
 ## Step 2 — Assess
-# Check snapshot availability
+# Check snapshot availability (S3 settings must be in config.yaml, or pass the endpoint and keys)
 sudo k3s etcd-snapshot ls --etcd-s3 --etcd-s3-bucket my-k3s-backups
 
 ## Step 3 — Stop All Servers
@@ -895,7 +956,7 @@ kubectl get pods -A | grep -v Running
 
 ## Further Reading
 
-- [k3s — Restoring from Snapshot (cluster-reset)](https://docs.k3s.io/datastore/backup-restore#restoring-a-snapshot-to-existing-nodes)
+- [k3s — Restoring Snapshots (etcd-snapshot CLI)](https://docs.k3s.io/cli/etcd-snapshot#restoring-snapshots)
 - [k3s — Cluster Reset](https://docs.k3s.io/cli/server#cluster-options)
 - [Velero — Restore Reference](https://velero.io/docs/main/restore-reference/)
 

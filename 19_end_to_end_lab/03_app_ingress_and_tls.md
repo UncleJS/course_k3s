@@ -220,9 +220,10 @@ From the `default` namespace (not on the allow list), podinfo must be unreachabl
 kubectl run nettest -n default --rm -it --restart=Never --image=curlimages/curl:8.23.0 -- \
   curl -sS -m 5 http://podinfo.podinfo.svc.cluster.local/
 # curl: (28) Connection timed out after 5001 milliseconds
+# or, just as valid: curl: (7) Failed to connect ... Couldn't connect to server
 ```
 
-A timeout, not "connection refused", is the signature of a NetworkPolicy drop: the packet is discarded silently.
+Either result means the policy blocked you. Depending on the k3s version and rule, kube-router either drops the packet silently (a timeout, exit 28) or rejects it (an immediate connection failure, exit 7). What must **not** happen is an HTML response from podinfo. A DNS error (`curl: (6)`) means the test itself is broken.
 
 Traffic through Traefik still works, because the `allow-traefik-to-app` policy lets Traefik's pods in:
 
@@ -236,16 +237,16 @@ Now check the egress side. podinfo may resolve DNS but open no other outbound co
 ```bash
 POD=$(kubectl get pod -n podinfo -l app.kubernetes.io/name=podinfo -o name | head -1)
 kubectl exec -n podinfo "$POD" -- nslookup kubernetes.default.svc.cluster.local   # works (DNS allowed)
-kubectl exec -n podinfo "$POD" -- curl -sS -m 5 https://example.com                 # times out (egress denied)
+kubectl exec -n podinfo "$POD" -- curl -sS -m 5 https://example.com                 # fails: timeout or "couldn't connect" (egress denied)
 ```
 
 ```mermaid
 flowchart LR
-    X[nettest pod<br/>default ns] -- "dropped" --x P[podinfo pods]
-    T[Traefik<br/>kube-system] -- ":9898 allowed" --> P
-    PR[Prometheus<br/>monitoring] -- ":9797 allowed" --> P
+    X["nettest pod<br/>default ns"] -- "blocked" --x P[podinfo pods]
+    T["Traefik<br/>kube-system"] -- ":9898 allowed" --> P
+    PR["Prometheus<br/>monitoring"] -- ":9797 allowed" --> P
     P -- ":53 allowed" --> DNS[CoreDNS]
-    P -- "dropped" --x NET[(Internet)]
+    P -- "blocked" --x NET[(Internet)]
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -275,7 +276,7 @@ Before you deleted the app, all of these were true. If any was not, fix it befor
 - [ ] `http://<host>/` redirected to `https://`.
 - [ ] The certificate issuer was `CN = k3s-course-lab-ca`.
 - [ ] The `rootpod` was rejected by Pod Security.
-- [ ] The `nettest` pod timed out; requests through Traefik worked.
+- [ ] The `nettest` pod could not connect (timeout or connection failure); requests through Traefik worked.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

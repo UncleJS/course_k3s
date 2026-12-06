@@ -8,20 +8,46 @@
 ## Table of Contents
 - [Overview](#overview)
 - [The Core Difference: Imperative vs Declarative](#the-core-difference-imperative-vs-declarative)
+  - [The Reconciliation Loop in Practice](#the-reconciliation-loop-in-practice)
 - [Concept Mapping: Podman → k3s](#concept-mapping-podman--k3s)
 - [How Podman Commands Map to kubectl](#how-podman-commands-map-to-kubectl)
 - [Networking Mental Model Shift](#networking-mental-model-shift)
+  - [Podman Networking](#podman-networking)
+  - [k3s Networking](#k3s-networking)
+  - [Service Types at a Glance](#service-types-at-a-glance)
 - [CNI Deep Dive: How Pod Networking Actually Works](#cni-deep-dive-how-pod-networking-actually-works)
+  - [What Happens When a Pod Starts](#what-happens-when-a-pod-starts)
+  - [How This Differs from Podman](#how-this-differs-from-podman)
+  - [CoreDNS — The Internal DNS Server](#coredns--the-internal-dns-server)
 - [Volume and Storage Mental Model Shift](#volume-and-storage-mental-model-shift)
+  - [Podman Volumes](#podman-volumes)
+  - [k3s Volumes](#k3s-volumes)
+  - [Why the Abstraction Exists](#why-the-abstraction-exists)
 - [The Systemd Quad → Kubernetes Deployment Analogy](#the-systemd-quad--kubernetes-deployment-analogy)
+  - [Podman Quadlet (`.container` file)](#podman-quadlet-container-file)
+  - [Kubernetes Deployment (equivalent)](#kubernetes-deployment-equivalent)
 - [Rootless Containers: Cgroups & User Namespaces](#rootless-containers-cgroups--user-namespaces)
+  - [How Podman Rootless Works](#how-podman-rootless-works)
+  - [How k3s Rootless Works](#how-k3s-rootless-works)
+  - [Cgroup v2 in k3s](#cgroup-v2-in-k3s)
+  - [SecurityContext: User Namespaces in Pod Specs](#securitycontext-user-namespaces-in-pod-specs)
 - [ConfigMaps: The Missing Primitive](#configmaps-the-missing-primitive)
+  - [What a ConfigMap Replaces](#what-a-configmap-replaces)
+  - [ConfigMap Examples](#configmap-examples)
+  - [ConfigMap vs Secret — When to Use Each](#configmap-vs-secret--when-to-use-each)
 - [The Scheduler: Affinity, Taints & Tolerations](#the-scheduler-affinity-taints--tolerations)
+  - [Node Selector (simple placement)](#node-selector-simple-placement)
+  - [Affinity (advanced placement)](#affinity-advanced-placement)
+  - [Taints and Tolerations](#taints-and-tolerations)
+  - [Why This Matters for Podman Users](#why-this-matters-for-podman-users)
 - [The Pause Container](#the-pause-container)
+  - [What the Pause Container Does](#what-the-pause-container-does)
+  - [Practical Implications](#practical-implications)
 - [What k3s Does That Podman Cannot](#what-k3s-does-that-podman-cannot)
 - [What You Lose (and the Workarounds)](#what-you-lose-and-the-workarounds)
 - [Common Pitfalls](#common-pitfalls)
 - [Mindset Checklist](#mindset-checklist)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -36,12 +62,12 @@ graph LR
         P1[podman run] --> C1[Container]
         P2[Containerfile] --> I1[Image]
         P3[podman-compose] --> C2[Multi-container app]
-        P4[Quadlet .container] --> SVC[systemd service]
+        P4["Quadlet .container"] --> SVC[systemd service]
     end
     subgraph K3sWorld["k3s World"]
         direction TB
         K1[kubectl apply] --> POD[Pod]
-        K2[Deployment] --> RS[ReplicaSet → Pods]
+        K2[Deployment] --> RS["ReplicaSet → Pods"]
         K3[Service] --> NET[Network endpoint]
         K4[Helm chart] --> APP[Full application]
     end
@@ -77,7 +103,7 @@ The key insight: **you describe the end state, and k3s continuously works to mak
 ```mermaid
 flowchart LR
     YAML[Desired State YAML file] --> API[API Server]
-    API --> ETCD[(etcd / SQLite)]
+    API --> ETCD[("etcd / SQLite")]
     CTRL[Controller Manager] -->|watches| ETCD
     CTRL -->|reconciles| ACTUAL[Actual State running containers]
     ACTUAL -->|reports back| ETCD
@@ -211,19 +237,20 @@ podman run --network=mynet nginx    # attach to named network
 ### k3s Networking
 Every Pod gets its own IP on a **cluster-internal network** (10.42.0.0/16 by default). You don't map ports at the container level — instead you create **Services**:
 
-```
-Pod IP: 10.42.1.15:80  →  ClusterIP Service: 10.43.12.5:80  →  NodePort: 192.168.1.10:30080
-                                                                      ↓
-                                                                Ingress (Traefik): example.com → :80
+```mermaid
+flowchart LR
+    ING["Ingress (Traefik): example.com :80"] --> SVC["ClusterIP Service 10.43.12.5:80"]
+    NP["NodePort 192.168.1.10:30080"] --> SVC
+    SVC --> POD["Pod IP 10.42.1.15:80"]
 ```
 
 ```mermaid
 graph TD
-    EXT[External Client] -->|:80 / :443| TR[Traefik Ingress NodePort 80/443]
-    TR -->|ClusterIP route| SVC[Service 10.43.12.5:80]
-    SVC -->|iptables rules| P1[Pod 10.42.1.15]
-    SVC -->|iptables rules| P2[Pod 10.42.2.8]
-    SVC -->|iptables rules| P3[Pod 10.42.3.4]
+    EXT[External Client] -->|":80 / :443"| TR["Traefik Ingress NodePort 80/443"]
+    TR -->|ClusterIP route| SVC["Service 10.43.12.5:80"]
+    SVC -->|iptables rules| P1["Pod 10.42.1.15"]
+    SVC -->|iptables rules| P2["Pod 10.42.2.8"]
+    SVC -->|iptables rules| P3["Pod 10.42.3.4"]
 ```
 
 **Key difference:** you never think about port mappings between host and container. You think about **Services** and **Ingress** rules.
@@ -248,16 +275,16 @@ k3s ships with **Flannel** as its default CNI (Container Network Interface) plug
 ```mermaid
 flowchart TB
     subgraph Node1["Node 1 (192.168.1.10)"]
-        P1[Pod A 10.42.0.5] --- VETH1[veth pair]
-        P2[Pod B 10.42.0.6] --- VETH2[veth pair]
-        VETH1 --- BRIDGE[cni0 bridge 10.42.0.1/24]
+        P1["Pod A 10.42.0.5"] --- VETH1[veth pair]
+        P2["Pod B 10.42.0.6"] --- VETH2[veth pair]
+        VETH1 --- BRIDGE["cni0 bridge 10.42.0.1/24"]
         VETH2 --- BRIDGE
-        BRIDGE --- FLANNEL1[flannel.1 VXLAN overlay]
+        BRIDGE --- FLANNEL1["flannel.1 VXLAN overlay"]
     end
     subgraph Node2["Node 2 (192.168.1.11)"]
-        P3[Pod C 10.42.1.5] --- VETH3[veth pair]
-        VETH3 --- BRIDGE2[cni0 bridge 10.42.1.1/24]
-        BRIDGE2 --- FLANNEL2[flannel.1 VXLAN overlay]
+        P3["Pod C 10.42.1.5"] --- VETH3[veth pair]
+        VETH3 --- BRIDGE2["cni0 bridge 10.42.1.1/24"]
+        BRIDGE2 --- FLANNEL2["flannel.1 VXLAN overlay"]
     end
     FLANNEL1 -.->|UDP encapsulated VXLAN tunnel| FLANNEL2
 ```
@@ -313,8 +340,11 @@ podman run -v /home/user/data:/data nginx
 ### k3s Volumes
 k3s introduces an abstraction layer:
 
-```
-StorageClass  →  PersistentVolume (PV)  →  PersistentVolumeClaim (PVC)  →  Pod volume
+```mermaid
+flowchart LR
+    SC[StorageClass] --> PV["PersistentVolume (PV)"]
+    PV --> PVC["PersistentVolumeClaim (PVC)"]
+    PVC --> VOL[Pod volume]
 ```
 
 ```yaml
@@ -432,7 +462,7 @@ Podman's biggest selling point over Docker is **rootless operation** — running
 
 ```mermaid
 flowchart LR
-    USER[Non-root user UID 1000] -->|podman run| NETNS[User namespace root→UID 1000]
+    USER[Non-root user UID 1000] -->|podman run| NETNS["User namespace root→UID 1000"]
     NETNS --> CGROUP[cgroup v2 user slice]
     NETNS --> SLIRP[slirp4netns or pasta - network]
     CGROUP --> CONT[Container process seems like root but is UID 1000 on host]
@@ -448,18 +478,33 @@ Key mechanisms:
 
 k3s rootless mode (still **experimental** — not production-ready the way rootless Podman is) uses a different approach:
 
-```bash
-# Install k3s as a regular user
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--rootless" sh -
+The install script does not set up rootless mode. You install the k3s binary, then run it from a **user** systemd unit (see the k3s docs, "Running Rootless Servers"):
 
-# The k3s process runs as your user; containerd runs rootless too
-systemctl --user status k3s
+```bash
+# 1. Install the k3s binary only (no system service)
+curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_ENABLE=true INSTALL_K3S_SKIP_START=true sh -
+
+# 2. Prerequisite: cgroup v2 with delegation enabled for your user
+#    (see rootlesscontainers.io). On AppArmor distros such as Ubuntu,
+#    also add an unconfined AppArmor profile for /usr/local/bin/k3s.
+
+# 3. Install the upstream user unit and start it
+mkdir -p ~/.config/systemd/user
+curl -fsSL -o ~/.config/systemd/user/k3s-rootless.service \
+  https://raw.githubusercontent.com/k3s-io/k3s/main/k3s-rootless.service
+systemctl --user daemon-reload
+systemctl --user enable --now k3s-rootless
+
+# 4. Check it
+systemctl --user status k3s-rootless
+KUBECONFIG=~/.kube/k3s.yaml kubectl get pods -A
 ```
 
 Under the hood:
-- k3s uses **rootlesskit** to create a user namespace + network namespace
-- containerd also runs rootless (using `containerd-rootless-setuptool.sh`)
-- Port numbers below 1024 require either `net.ipv4.ip_unprivileged_port_start=0` or use of a proxy
+- k3s uses **rootlesskit** to create a user namespace + network namespace, with slirp4netns for networking
+- containerd runs inside that user namespace, under your user
+- Only pure cgroup v2 is supported, and only a single node (no multi-node rootless clusters)
+- The API server (6443) and LoadBalancer Service ports are forwarded to the host; ports below 1024 get a 10000 offset (port 80 becomes 10080)
 
 ### Cgroup v2 in k3s
 
@@ -591,11 +636,11 @@ Podman has no concept of scheduling — a container runs on whatever machine you
 
 ```mermaid
 flowchart TD
-    POD[Unscheduled Pod] --> FILT[Filtering Which nodes can run this pod?]
-    FILT -->|Node has enough CPU/memory| N1[Node 1]
+    POD[Unscheduled Pod] --> FILT["Filtering Which nodes can run this pod?"]
+    FILT -->|"Node has enough CPU/memory"| N1[Node 1]
     FILT -->|Node selector matches| N2[Node 2]
     FILT -->|No taint blocking it| N3[Node 3]
-    N1 & N2 & N3 --> SCORE[Scoring Which feasible node is best?]
+    N1 & N2 & N3 --> SCORE["Scoring Which feasible node is best?"]
     SCORE -->|Least loaded| WINNER[Winning Node]
     WINNER --> BIND[Pod bound to node]
 ```
@@ -696,8 +741,9 @@ graph TD
 ### Practical Implications
 
 ```bash
-# You'll see pause containers in crictl but NOT in kubectl get pods
-sudo k3s crictl ps | grep pause
+# Each pod sandbox (backed by a pause container) shows in crictl pods,
+# not in crictl ps and not in kubectl get pods
+sudo k3s crictl pods
 
 # The pause image is pre-loaded — if you're airgapping, include it
 sudo k3s ctr images ls | grep pause

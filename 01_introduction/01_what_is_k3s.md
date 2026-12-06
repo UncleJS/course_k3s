@@ -11,13 +11,26 @@
 - [What k3s Is](#what-k3s-is)
 - [What k3s Is Not](#what-k3s-is-not)
 - [k3s Origins & History](#k3s-origins--history)
+  - [Why Rancher Built It](#why-rancher-built-it)
 - [Who Uses k3s?](#who-uses-k3s)
 - [Key Features at a Glance](#key-features-at-a-glance)
 - [The Single Binary Design](#the-single-binary-design)
 - [k3s in the CNCF Landscape](#k3s-in-the-cncf-landscape)
+  - [How k3s Relates to Other CNCF Projects](#how-k3s-relates-to-other-cncf-projects)
 - [Real-World Use Cases](#real-world-use-cases)
+  - [Edge Computing](#edge-computing)
+  - [IoT Gateways](#iot-gateways)
+  - [Home Lab](#home-lab)
+  - [CI/CD Ephemeral Clusters](#cicd-ephemeral-clusters)
+  - [Branch Offices](#branch-offices)
+  - [Air-Gapped / High-Security Environments](#air-gapped--high-security-environments)
 - [k3s Release Cadence and Support](#k3s-release-cadence-and-support)
+  - [Version String Anatomy](#version-string-anatomy)
+  - [Support Policy](#support-policy)
+  - [Channels](#channels)
 - [k3s vs k0s vs MicroK8s vs kind vs k3d](#k3s-vs-k0s-vs-microk8s-vs-kind-vs-k3d)
+  - [Detailed Comparison Table](#detailed-comparison-table)
+  - [Key Differentiators](#key-differentiators)
 - [Should I Use k3s?](#should-i-use-k3s)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
@@ -76,7 +89,7 @@ graph LR
         LB["LoadBalancer (external)"]
     end
     subgraph "k3s Single Binary"
-        K3S["k3s server<br/>──────────────<br/>etcd (embedded)<br/>kube-apiserver<br/>controller-manager<br/>kube-scheduler<br/>kube-proxy<br/>kubelet<br/>containerd<br/>Flannel CNI<br/>Traefik Ingress<br/>CoreDNS<br/>Klipper LB<br/>local-path provisioner"]
+        K3S["k3s server<br/>etcd (embedded)<br/>kube-apiserver<br/>controller-manager<br/>kube-scheduler<br/>kube-proxy<br/>kubelet<br/>containerd<br/>Flannel CNI<br/>Traefik Ingress<br/>CoreDNS<br/>Klipper LB<br/>local-path provisioner"]
     end
     style K3S fill:#22c55e,color:#fff
 ```
@@ -163,7 +176,7 @@ k3s is used in a wide variety of scenarios:
 | Feature | Detail |
 |---------|--------|
 | **Single binary** | `k3s` binary < 100 MB packages everything |
-| **Low memory** | Server: ~512 MB RAM minimum; Agent: ~75 MB RAM |
+| **Low memory** | Server: 2 GB RAM minimum; Agent: 512 MB RAM minimum (official requirements) |
 | **SQLite by default** | Uses SQLite instead of etcd for single-node clusters |
 | **Embedded HA** | Embedded etcd available for multi-server HA clusters |
 | **External DB support** | Can use PostgreSQL, MySQL, or etcd as external datastore |
@@ -305,32 +318,32 @@ k3s tracks upstream Kubernetes releases very closely — typically publishing a 
 |-------------------|---------------|-------|
 | v1.37.x | v1.37.x+k3s1, +k3s2, … | Current (v1.37.3+k3s1 at the time of writing); patch releases follow upstream patches |
 | v1.36.x | v1.36.x+k3s1, +k3s2, … | Supported |
-| v1.35.x | v1.35.x+k3s1, +k3s2, … | Supported |
-| v1.34.x | v1.34.x+k3s1, +k3s2, … | Supported; follows upstream EOL dates |
-| v1.33.x and older | | End of life, no more patches |
+| v1.35.x | v1.35.x+k3s1, +k3s2, … | Supported; follows upstream EOL dates |
+| v1.34.x and older | | End of life, no more patches |
 
 ### Version String Anatomy
 
-```
-v1.37.3+k3s1
-│  │ │   └── k3s patch number (k3s-specific fixes on top of k8s patch)
-│  │ └────── Kubernetes patch version
-│  └──────── Kubernetes minor version
-└─────────── Kubernetes major version
-```
+Take `v1.37.3+k3s1` apart:
+
+| Part | Value | Meaning |
+|------|-------|---------|
+| `v1` | 1 | Kubernetes major version |
+| `.37` | 37 | Kubernetes minor version |
+| `.3` | 3 | Kubernetes patch version |
+| `+k3s1` | 1 | k3s patch number (k3s-specific fixes on top of the Kubernetes patch) |
 
 The `+k3s1` suffix increments when the k3s team needs to release fixes or bundled component updates on top of a given Kubernetes patch without changing the Kubernetes version. For example, `v1.37.3+k3s2` would include the same Kubernetes 1.37.3 but with an updated Traefik or Flannel version, or a k3s-specific bug fix.
 
 ### Support Policy
 
-k3s follows the upstream Kubernetes support window: only the **most recent minor versions** receive patch updates (at the time of writing v1.34 to v1.37). Older versions are not actively patched. For security-sensitive environments, stay within one minor version of the current stable release.
+k3s follows the upstream Kubernetes support window: only the **most recent minor versions** receive patch updates (at the time of writing v1.35 to v1.37). Older versions are not actively patched. For security-sensitive environments, stay within one minor version of the current stable release.
 
 ### Channels
 
 | Channel | Description |
 |---------|-------------|
 | `stable` | Latest stable release (default) |
-| `latest` | Most recent release, may include RC builds |
+| `latest` | Most recent release (no RC builds) |
 | `testing` | Pre-release/RC builds |
 | `v1.37` | Pin to a specific minor version's latest patch |
 

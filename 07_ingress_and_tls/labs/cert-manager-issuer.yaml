@@ -35,7 +35,7 @@ spec:
     # Requires port 80 to be publicly accessible and DNS to resolve to cluster IP
     - http01:
         ingress:
-          class: traefik
+          ingressClassName: traefik
 ---
 # ── Let's Encrypt Production (browser-trusted certificates) ───────────────────
 apiVersion: cert-manager.io/v1
@@ -51,7 +51,7 @@ spec:
     solvers:
     - http01:
         ingress:
-          class: traefik
+          ingressClassName: traefik
 ---
 # ── Let's Encrypt Production (DNS-01 for wildcards / private clusters) ─────────
 # Uncomment and configure if using Cloudflare for DNS.

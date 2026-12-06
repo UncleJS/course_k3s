@@ -6,6 +6,8 @@
 #
 # Required secrets (Settings → Secrets and variables → Actions):
 #   KUBECONFIG_BASE64    Base64-encoded kubeconfig for CI service account
+#                        (store it as an Environment secret, one per environment,
+#                        each scoped to that environment's namespace)
 #   SLACK_WEBHOOK_URL    Slack Incoming Webhook URL for notifications
 #
 # Required GitHub Environments:
@@ -53,7 +55,9 @@ env:
   IMAGE_NAME: ${{ github.repository }}       # e.g., my-org/my-app
   HELM_RELEASE_NAME: my-app
   HELM_CHART_PATH: ./charts/my-app
-  DEPLOY_NAMESPACE: production
+  # Namespace follows the target environment: staging by default, production
+  # only through the approval-gated manual dispatch
+  DEPLOY_NAMESPACE: ${{ inputs.environment || 'staging' }}
   DEPLOY_TIMEOUT: 5m
 
 # ==============================================================================
@@ -72,6 +76,13 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
+
+      # setup-python gives pip its own interpreter, so installs are not blocked by
+      # the runner image's externally-managed system Python (PEP 668)
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
 
       # Cache language-specific dependencies for faster runs
       - name: Cache Python packages
@@ -225,14 +236,16 @@ jobs:
           echo "${{ secrets.KUBECONFIG_BASE64 }}" | base64 -d > $HOME/.kube/config
           chmod 600 $HOME/.kube/config
 
-      # Verify connectivity before attempting deploy
+      # Verify connectivity and permissions before attempting deploy.
+      # The CI account has a namespaced Role, so cluster-wide checks such as
+      # `kubectl cluster-info` or `kubectl get nodes` would be forbidden.
       - name: Verify cluster connectivity
         run: |
-          kubectl cluster-info
-          kubectl get nodes
+          kubectl auth can-i patch deployments -n "${{ env.DEPLOY_NAMESPACE }}"
+          kubectl get deployments -n "${{ env.DEPLOY_NAMESPACE }}"
 
       # Deploy using Helm
-      #   --atomic: automatically rolls back if deploy fails
+      #   --rollback-on-failure: automatically rolls back if deploy fails
       #   --wait: blocks until all pods are ready
       # NOTE: pin the image by tag OR by digest, not both. A standard chart references
       # repository:tag (used below). To pin immutably by digest instead, replace the
@@ -243,13 +256,12 @@ jobs:
           helm upgrade --install ${{ env.HELM_RELEASE_NAME }} \
             ${{ env.HELM_CHART_PATH }} \
             --namespace ${{ env.DEPLOY_NAMESPACE }} \
-            --create-namespace \
             --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
             --set image.tag=${{ needs.build.outputs.image-tag }} \
             --set replicaCount=2 \
             --set resources.requests.cpu=50m \
             --set resources.requests.memory=64Mi \
-            --atomic \
+            --rollback-on-failure \
             --timeout ${{ env.DEPLOY_TIMEOUT }} \
             --wait
 
@@ -272,7 +284,7 @@ jobs:
         if: success()
         run: |
           echo "Deployed ${{ env.IMAGE_NAME }}:${{ needs.build.outputs.image-tag }}" \
-            "to ${{ env.DEPLOY_NAMESPACE }} at $(date -u)"
+            "to ${{ env.DEPLOY_NAMESPACE }} at $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
 
   # ----------------------------------------------------------------------------
   # JOB 4: NOTIFY — Send Slack notification on success or failure

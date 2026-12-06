@@ -1,4 +1,36 @@
+# Build context for the lint image: the course files only.
+# Repo plumbing
 .git
 quadlet
 Containerfile
 .containerignore
+
+# Local, untracked noise (mirrors .gitignore)
+.claude
+**/__pycache__
+**/*.pyc
+.vscode
+.idea
+**/.DS_Store
+
+# Secrets and machine-specific files must never be baked into the image
+# (mirrors the secret patterns in .gitignore that cannot match course files)
+**/.env
+**/.env.*
+**/*.env
+**/*.local
+**/*.local.*
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/*.pfx
+**/*.ovpn
+**/*.kubeconfig
+**/kubeconfig
+**/secrets
+**/secret
+**/private
+**/credentials
+**/id_rsa*
+**/id_ed25519*

@@ -14,12 +14,16 @@
 - [Helm Repositories](#helm-repositories)
 - [Finding Charts](#finding-charts)
 - [Installing a Chart](#installing-a-chart)
-- [Helm Install Sequence](#helm-install-sequence)
 - [Inspecting Releases](#inspecting-releases)
 - [Upgrading and Rolling Back](#upgrading-and-rolling-back)
+- [Helm Install Sequence](#helm-install-sequence)
 - [Uninstalling Releases](#uninstalling-releases)
 - [Helm Values](#helm-values)
+  - [Inspecting Default Values](#inspecting-default-values)
+  - [Creating a Values Override File](#creating-a-values-override-file)
+  - [`--set` Syntax Quick Reference](#--set-syntax-quick-reference)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -35,7 +39,7 @@ Helm is the package manager for Kubernetes. Instead of managing dozens of indivi
 
 ```mermaid
 graph LR
-    CR[Chart Repository artifacthub.io] -->|helm pull| LC[Local Chart]
+    CR["Chart Repository artifacthub.io"] -->|helm pull| LC[Local Chart]
     LC -->|helm install| R[Release in Kubernetes]
     R -->|helm upgrade| R
     R -->|helm rollback| R
@@ -184,7 +188,7 @@ helm show readme podinfo/podinfo
 ## Installing a Chart
 
 ```bash
-# Basic install (auto-generates release name)
+# Basic install (release name: my-podinfo; use --generate-name for a random name)
 helm install my-podinfo podinfo/podinfo
 
 # Install in a specific namespace (create if needed)
@@ -313,7 +317,7 @@ sequenceDiagram
     H-->>U: STATUS: deployed<br/>NOTES printed to terminal
 ```
 
-Helm stores each release as a Kubernetes `Secret` in the same namespace as the release. This is how `helm rollback` works — it reads the previous revision's Secret, re-renders the manifests from that snapshot, and applies them. The Secret is also why `helm list` works from any machine with cluster access, without needing local state.
+Helm stores each release as a Kubernetes `Secret` in the same namespace as the release. This is how `helm rollback` works — it reads the previous revision's Secret and re-applies the manifest stored in it (no re-rendering). The Secret is also why `helm list` works from any machine with cluster access, without needing local state.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -332,7 +336,7 @@ helm uninstall my-podinfo --keep-history
 helm uninstall my-podinfo --namespace web
 ```
 
-> `helm uninstall` removes all Kubernetes objects created by the chart (Deployments, Services, ConfigMaps, etc.) but does **not** delete PersistentVolumeClaims by default. Check `helm show values <chart>` for `persistence.keep` options.
+> `helm uninstall` removes all Kubernetes objects the chart's templates created, including PersistentVolumeClaims that a template renders directly. Two kinds of resources survive: anything annotated `helm.sh/resource-policy: keep`, and the PVCs that a StatefulSet creates from its `volumeClaimTemplates` (Helm never owned those). Check `helm show values <chart>` for options such as `persistence.keep` before you uninstall a chart that holds data.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -342,12 +346,10 @@ helm uninstall my-podinfo --namespace web
 
 Values are the configuration layer on top of a chart. They flow:
 
-```
-Chart's values.yaml  (defaults)
-        ↓ overridden by
-User's --values file
-        ↓ overridden by
---set flags
+```mermaid
+flowchart TD
+    D["Chart's values.yaml<br/>(defaults)"] -->|"overridden by"| F["User's --values file"]
+    F -->|"overridden by"| S["--set flags"]
 ```
 
 ### Inspecting Default Values
@@ -384,15 +386,17 @@ ingress:
 
 ### `--set` Syntax Quick Reference
 ```bash
+# --set key=value                  simple value
+# --set 'a.b.c=value'              nested: a.b.c
+# --set 'list[0]=a'                list index (quoted so the shell does not glob it)
+# --set 'list={a,b,c}'             whole list
+# --set "key=value with spaces"    quoted values
 helm install app chart/name \
   --set key=value \
-  # nested: a.b.c
-  --set a.b.c=value \
-  # list index
-  --set list[0]=a \
-  # whole list
-  --set list={a,b,c} \
-  --set "key=value with spaces" # quoted values
+  --set 'a.b.c=value' \
+  --set 'list[0]=a' \
+  --set 'list={a,b,c}' \
+  --set "key=value with spaces"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -440,6 +444,7 @@ helm uninstall podinfo-demo -n helm-demo
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

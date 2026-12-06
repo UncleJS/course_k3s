@@ -14,8 +14,9 @@ Usage: bash verify.sh --host <hostname> --ca <lab-ca.crt> [--prometheus <url>]
 
 Checks every layer of the end-to-end lab (Module 19) and prints PASS/FAIL per
 check: platform, Flux, workload, TLS, ingress, NetworkPolicy, Pod Security and
-monitoring. Read-only, apart from two short-lived test pods in the "default"
-and "podinfo" namespaces, which are deleted again.
+monitoring. Read-only, apart from one short-lived test pod in the "default"
+namespace, which is deleted again. The Pod Security check in "podinfo" is a
+server-side dry run and creates nothing.
 
 Run it as the user whose kubeconfig points at the lab cluster.
 
@@ -147,13 +148,16 @@ else
 fi
 
 section "Security"
-# A NetworkPolicy drop shows as a connect timeout (curl exit 28). Any other
-# failure (DNS, refused) means the test itself did not work.
+# A NetworkPolicy block shows as a connect timeout (curl exit 28) when packets
+# are dropped, or as a fast refusal (curl exit 7) when kube-router rejects them.
+# Both count as blocked (a Service with no ready endpoints is also refused with
+# exit 7, but the Workload section above already fails in that case). Any other failure (e.g. exit 6, DNS failed) means the
+# test itself did not work.
 kubectl delete pod e2e-verify-nettest -n default --ignore-not-found >/dev/null 2>&1 || true
 nettest="$(kubectl run e2e-verify-nettest -n default --rm -i --restart=Never --quiet \
   --image=curlimages/curl:8.23.0 --command -- \
   sh -c "curl -s -o /dev/null -m 5 -w '%{http_code}' http://podinfo.${NS}.svc.cluster.local/; echo \" rc=\$?\"" 2>/dev/null || true)"
-if [[ "$nettest" == *"rc=28"* ]]; then
+if [[ "$nettest" == *"rc=28"* || "$nettest" == *"rc=7"* ]]; then
   pass "Pods outside the allow list cannot reach podinfo"
 elif [[ "$nettest" == *"rc=0"* ]]; then
   fail "Pods outside the allow list cannot reach podinfo (got HTTP ${nettest%% *})" "is NetworkPolicy enforced? k3s must run without --disable-network-policy"

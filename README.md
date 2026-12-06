@@ -55,6 +55,9 @@
 | File | Description |
 |---|---|
 | [GLOSSARY.md](GLOSSARY.md) | Alphabetical dictionary of 70+ Kubernetes, k3s, and ecosystem terms |
+| [Course Overview](#course-overview) | Learning path and levels |
+| [How to Use This Course](#how-to-use-this-course) | Order, labs, cheatsheets and glossary |
+| [Requirements](#requirements) | Supported OS, hardware and tools |
 | [Validating the Course Files](#validating-the-course-files) | Lint every lab script, manifest, chart and lesson in a rootless Podman container |
 
 ---
@@ -452,8 +455,8 @@ flowchart TD
 | Requirement | Detail |
 |---|---|
 | OS | Linux (Ubuntu 22.04/24.04/26.04, Debian 12/13, RHEL/Rocky/Alma 9/10, Fedora (current), SLES/openSUSE 15.x/16, Raspberry Pi OS) |
-| RAM | 512 MB minimum, 2 GB recommended for single-node |
-| CPU | 1 core minimum, 2+ recommended |
+| RAM | 2 GB minimum for a server node, 512 MB for an agent; 4 GB recommended for the later labs |
+| CPU | 2 cores minimum for a server node, 1 core for an agent |
 | Disk | 5 GB minimum |
 | Network | Internet access for initial install (air-gap install covered in Module 02) |
 | Tools | `curl`, `bash`, optional: `git`, `helm`, `flux`, `argocd` CLI |
@@ -496,7 +499,15 @@ scripts/smoke.sh        # apply every lab manifest to a throwaway k3s v1.37 clus
 scripts/uninstall.sh --purge --remove-quadlets
 ```
 
-Every script accepts `-h`/`--help`.
+Every script accepts `-h`/`--help`, and so does `lint/run-all.sh` (the lint job inside the image).
+
+To run a second, independent copy next to the main one (for example from a parallel worktree), set `JOB=<slug>` (lowercase letters, digits and `-`). Every name then gets the prefix `course-k3s-job-<slug>`: units, image, containers, volumes and the `io.unclejs.repo` label. A JOB uninstall keeps the shared base images, since the main checkout still uses them.
+
+```bash
+JOB=fix-docs scripts/install.sh
+JOB=fix-docs scripts/start.sh
+JOB=fix-docs scripts/uninstall.sh --purge --remove-quadlets
+```
 
 What the smoke test covers: the API server accepts every lab manifest as written, including API versions, CRD schemas, admission (Pod Security labels on the lab namespaces), and the order of objects within a file. The cluster runs with `--disable-agent`: there is no node, so pods are never scheduled and workloads are not exercised. (A k3s agent inside rootless Podman needs the `cpuset` cgroup controller, which systemd does not delegate to user sessions by default.) The Helm chart and the lab shell scripts, which install k3s on the host, are covered by the lint checks only.
 

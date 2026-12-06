@@ -31,11 +31,11 @@
 ```mermaid
 graph TB
     subgraph "Developer"
-        PVC[PersistentVolumeClaim "I need 10Gi ReadWriteOnce"]
+        PVC["PersistentVolumeClaim<br/>I need 10Gi ReadWriteOnce"]
     end
     subgraph "Cluster Admin / Provisioner"
-        SC[StorageClass "local-path, longhorn, nfs"]
-        PV[PersistentVolume "10Gi on node-1 at /mnt/data"]
+        SC["StorageClass<br/>local-path, longhorn, nfs"]
+        PV["PersistentVolume<br/>10Gi on node-1 at /mnt/data"]
     end
     subgraph "Underlying Storage"
         DISK["Local disk / NFS / Block device"]
@@ -64,7 +64,7 @@ The separation of concerns:
 A PV is a piece of storage provisioned by an admin or dynamically by a StorageClass:
 
 ```yaml
-# Manual (static) PV — hostPath example
+# manual-pv.yaml — manual (static) PV, hostPath example
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -99,6 +99,7 @@ kubectl get pv
 A PVC requests storage from the cluster:
 
 ```yaml
+# pvc.yaml
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -120,10 +121,12 @@ spec:
 ```
 
 ```bash
+kubectl create namespace production
 kubectl apply -f pvc.yaml
 kubectl get pvc -n production
-# NAME       STATUS    VOLUME                         CAPACITY   ACCESS MODES   STORAGECLASS   AGE
-# app-data   Bound     pvc-a1b2c3d4-...               2Gi        RWO            local-path     10s
+# NAME       STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+# app-data   Pending                                      local-path     10s
+# local-path uses WaitForFirstConsumer: the PVC binds once a pod uses it
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -179,13 +182,13 @@ kubectl patch storageclass old-default \
 ```mermaid
 graph LR
     subgraph "ReadWriteOnce (RWO)"
-        N1[Node 1 - READ/WRITE] --> V1[(Volume)]
+        N1["Node 1 - READ/WRITE"] --> V1[(Volume)]
         N2[Node 2 - BLOCKED] -. "x" .-> V1
     end
     subgraph "ReadWriteMany (RWX)"
-        N3[Node 1 - READ/WRITE] --> V2[(Volume)]
-        N4[Node 2 - READ/WRITE] --> V2
-        N5[Node 3 - READ/WRITE] --> V2
+        N3["Node 1 - READ/WRITE"] --> V2[(Volume)]
+        N4["Node 2 - READ/WRITE"] --> V2
+        N5["Node 3 - READ/WRITE"] --> V2
     end
 ```
 
@@ -218,7 +221,7 @@ graph LR
         RWX1["NFS"]
         RWX2["CephFS"]
         RWX3["Azure File Share"]
-        RWX4["Longhorn (v1.5+ NFS mode)"]
+        RWX4["Longhorn (RWX via NFS share-manager)"]
     end
 ```
 
@@ -259,7 +262,7 @@ stateDiagram-v2
     Bound --> Released : PVC deleted
     Released --> Available : Reclaim policy = Recycle (deprecated)
     Released --> Deleted : Reclaim policy = Delete
-    Released --> Failed : Manual cleanup needed (Retain)
+    Released --> Failed : Automatic reclaim failed
     Deleted --> [*]
 
     note right of Bound
@@ -274,21 +277,21 @@ stateDiagram-v2
 ```
 
 ```bash
-# Full PVC lifecycle demo
-kubectl apply -f pvc-local-path.yaml
+# Full PVC lifecycle demo (labs/pvc-local-path.yaml holds a PVC and a pod that mounts it at /data)
+kubectl apply -f labs/pvc-local-path.yaml
 
-# Check PVC status
-kubectl get pvc
+# Check PVC status (Bound once the pod is scheduled)
+kubectl get pvc local-path-pvc
 
-# Use in a pod
-kubectl apply -f pod-with-pvc.yaml
-kubectl exec -it <pod> -- sh -c "echo data > /mnt/test.txt"
+# Write to the volume from the pod
+kubectl wait --for=condition=Ready pod/test-local-path --timeout=120s
+kubectl exec -it test-local-path -- sh -c "echo data > /data/test.txt"
 
 # Delete the pod (data stays)
-kubectl delete pod <pod>
+kubectl delete pod test-local-path
 
 # Delete the PVC (triggers PV deletion if policy=Delete)
-kubectl delete pvc <pvc-name>
+kubectl delete pvc local-path-pvc
 
 # Check PV is gone (or retained)
 kubectl get pv
@@ -349,13 +352,15 @@ sequenceDiagram
     participant Pod as "Pod"
 
     Dev->>K8S: kubectl apply PVC (storageClass: local-path)
-    K8S->>SC: PVC created — notify provisioner
-    SC->>K8S: Create PV matching PVC spec
-    K8S->>PV: PV object created (Available)
+    Note over K8S: PVC status → Pending<br/>(WaitForFirstConsumer)
+    Dev->>K8S: kubectl apply Pod (references PVC)
+    K8S->>K8S: Scheduler picks a node for the Pod
+    K8S->>SC: PVC annotated with selected node — notify provisioner
+    SC->>K8S: Create PV on that node
+    K8S->>PV: PV object created
     K8S->>K8S: Bind PVC to PV
     Note over K8S: PVC status → Bound
-    Dev->>K8S: kubectl apply Pod (references PVC)
-    K8S->>Pod: Schedule Pod to node
+    K8S->>Pod: Pod starts on the selected node
     Pod->>PV: Mount volume at spec.volumes path
     Note over Pod,PV: Container reads/writes<br/>via mounted path
 ```
@@ -385,15 +390,15 @@ The provisioner is a controller (often a DaemonSet or Deployment) that watches f
 flowchart LR
     subgraph "Static Provisioning"
         ADMIN[Admin creates PV manually]
-        ADMIN --> PV_S[PV: Available]
+        ADMIN --> PV_S["PV: Available"]
         DEV_S[Dev creates PVC] --> PV_S
-        PV_S -->|"Binds"| BOUND_S[PVC: Bound]
+        PV_S -->|"Binds"| BOUND_S["PVC: Bound"]
     end
     subgraph "Dynamic Provisioning"
         DEV_D[Dev creates PVC with StorageClass]
         DEV_D --> SC_D[StorageClass]
         SC_D -->|"Calls provisioner"| PV_D[PV auto-created]
-        PV_D -->|"Binds"| BOUND_D[PVC: Bound]
+        PV_D -->|"Binds"| BOUND_D["PVC: Bound"]
     end
 ```
 
@@ -422,10 +427,16 @@ spec:
 ```
 
 ```bash
-# Install CSI snapshot controller (required for snapshots)
+# Snapshots need two parts: the snapshot CRDs and the snapshot-controller.
+# 1. Install the snapshot CRDs
 kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml
 kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml
 kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
+
+# 2. Install the snapshot-controller (RBAC + Deployment in kube-system).
+#    Without it, VolumeSnapshots never become ready.
+kubectl apply -k 'https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.7.1'
+kubectl -n kube-system rollout status deployment/snapshot-controller
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -441,7 +452,7 @@ kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snaps
 | Size mismatch | PVC doesn't bind to PV | PVC size must be ≤ PV size for static binding |
 | Access mode mismatch | PVC doesn't bind | PVC access modes must be subset of PV's modes |
 | `Delete` reclaim policy | Data lost on PVC delete | Change to `Retain` for important data |
-| Pod won't start after node move | Volume not found | local-path PVCs are node-local — don't reschedule to different nodes |
+| Pod won't start after node move | Pod `Pending`: `volume node affinity conflict` | local-path PVCs are node-local — don't reschedule to different nodes |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

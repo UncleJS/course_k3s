@@ -9,10 +9,21 @@
 ## Table of Contents
 
 - [etcd-snapshot Commands](#etcd-snapshot-commands)
+  - [On-Demand Snapshots](#on-demand-snapshots)
+  - [Restore from Snapshot](#restore-from-snapshot)
+  - [S3-Compatible Snapshot Storage](#s3-compatible-snapshot-storage)
 - [Scheduled Snapshots (config.yaml)](#scheduled-snapshots-configyaml)
 - [SQLite Backup Commands](#sqlite-backup-commands)
 - [Velero CLI](#velero-cli)
+  - [Install](#install)
+  - [Backup Operations](#backup-operations)
+  - [Restore Operations](#restore-operations)
+  - [Schedules](#schedules)
 - [Velero YAML Snippets](#velero-yaml-snippets)
+  - [Backup](#backup)
+  - [Schedule](#schedule)
+  - [Restore](#restore)
+  - [BackupStorageLocation](#backupstoragelocation)
 - [Pre-Upgrade Backup Checklist](#pre-upgrade-backup-checklist)
 - [Post-Restore Verification Commands](#post-restore-verification-commands)
 
@@ -54,6 +65,8 @@ k3s etcd-snapshot prune --name on-demand --snapshot-retention 5
 
 ```bash
 # IMPORTANT: Stop k3s BEFORE restoring
+# Back up the server token too (/var/lib/rancher/k3s/server/token): snapshot
+# data is encrypted with it, and a restore on a rebuilt node needs --token.
 
 # Step 1: Stop k3s server
 sudo systemctl stop k3s
@@ -61,7 +74,8 @@ sudo systemctl stop k3s
 # Step 2: Restore snapshot (resets etcd to snapshot state)
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/<snapshot-name>
+  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/<snapshot-name> \
+  --token=<original-server-token>
 
 # Step 3: Remove the cluster-reset flag and start normally
 sudo systemctl start k3s
@@ -73,14 +87,16 @@ kubectl get pods -A
 # If restoring on a different node/path
 sudo k3s server \
   --cluster-reset \
-  --cluster-reset-restore-path=/opt/k3s-snapshots/<snapshot-name>
+  --cluster-reset-restore-path=/opt/k3s-snapshots/<snapshot-name> \
+  --token=<original-server-token>
 ```
 
 ### S3-Compatible Snapshot Storage
 
 ```bash
-# Configure S3 in k3s config
-cat >> /etc/rancher/k3s/config.yaml <<'EOF'
+# Configure S3 in a k3s config drop-in
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/50-etcd-s3.yaml > /dev/null <<'EOF'
 etcd-s3: true
 etcd-s3-endpoint: s3.amazonaws.com
 etcd-s3-access-key: AKIAXXXXXXXXXXXXXXXX
@@ -98,13 +114,15 @@ k3s etcd-snapshot save --name pre-upgrade --etcd-s3
 # List S3 snapshots
 k3s etcd-snapshot ls --etcd-s3
 
-# Restore from S3
+# Restore from S3 (bare snapshot name; the folder comes from etcd-s3-folder)
 sudo systemctl stop k3s
 sudo k3s server \
   --cluster-reset \
   --etcd-s3 \
   --etcd-s3-bucket=my-k3s-backups \
-  --cluster-reset-restore-path=cluster1/<snapshot-name>
+  --etcd-s3-folder=cluster1/ \
+  --cluster-reset-restore-path=<snapshot-name> \
+  --token=<original-server-token>
 sudo systemctl start k3s
 ```
 
@@ -141,8 +159,8 @@ ls -lh /var/lib/rancher/k3s/server/db/state.db
 # Backup SQLite database
 # Method 1: Simple copy (stop k3s first for consistency)
 sudo systemctl stop k3s
-sudo cp /var/lib/rancher/k3s/server/db/state.db \
-  /opt/backups/k3s-state-$(date +%Y%m%d-%H%M%S).db
+# (k3s is stopped, so state.db alone is consistent; sh -c lets root expand the path)
+sudo sh -c 'cp /var/lib/rancher/k3s/server/db/state.db "/opt/backups/k3s-state-$(date +%Y%m%d-%H%M%S).db"'
 sudo systemctl start k3s
 
 # Method 2: SQLite online backup (no need to stop)
@@ -150,14 +168,15 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   ".backup '/opt/backups/k3s-state-$(date +%Y%m%d-%H%M%S).db'"
 
 # Method 3: Dump to SQL (portable)
-sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump \
-  > /opt/backups/k3s-dump-$(date +%Y%m%d-%H%M%S).sql
+sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump | \
+  sudo tee "/opt/backups/k3s-dump-$(date +%Y%m%d-%H%M%S).sql" > /dev/null
 
 # Verify backup integrity
-sqlite3 /opt/backups/k3s-state-*.db "PRAGMA integrity_check;"
+sudo sqlite3 /opt/backups/k3s-state-<timestamp>.db "PRAGMA integrity_check;"
 
 # Restore SQLite backup
 sudo systemctl stop k3s
+sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal /var/lib/rancher/k3s/server/db/state.db-shm
 sudo cp /opt/backups/k3s-state-<timestamp>.db \
   /var/lib/rancher/k3s/server/db/state.db
 sudo systemctl start k3s
@@ -193,6 +212,8 @@ velero install \
   --bucket velero \
   --backup-location-config \
     region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.seaweedfs.svc:8333 \
+  --use-node-agent \
+  --use-volume-snapshots=false \
   --secret-file ./credentials-velero
 
 # Check installation

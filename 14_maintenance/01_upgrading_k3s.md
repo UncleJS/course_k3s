@@ -6,17 +6,46 @@
 
 ## Table of Contents
 1. [Understanding k3s Version Strings](#understanding-k3s-version-strings)
+   - [What the `+k3s1` suffix means](#what-the-k3s1-suffix-means)
+   - [Version format in different contexts](#version-format-in-different-contexts)
 2. [k3s Versioning and Release Channels](#k3s-versioning-and-release-channels)
+   - [Release Channels](#release-channels)
+   - [Checking the Current Channel](#checking-the-current-channel)
+   - [Release Cadence](#release-cadence)
 3. [Pre-Upgrade Checklist](#pre-upgrade-checklist)
+   - [Checklist summary](#checklist-summary)
 4. [Upgrade Strategy — Decision Tree](#upgrade-strategy--decision-tree)
 5. [Manual Upgrade — Single Node](#manual-upgrade--single-node)
+   - [Plan for downtime](#plan-for-downtime)
+   - [Procedure](#procedure)
+   - [Expected output after upgrade](#expected-output-after-upgrade)
 6. [Manual Upgrade — HA Cluster](#manual-upgrade--ha-cluster)
+   - [Upgrading a Server Node](#upgrading-a-server-node)
+   - [Upgrading an Agent Node](#upgrading-an-agent-node)
 7. [Automated Upgrade with System Upgrade Controller](#automated-upgrade-with-system-upgrade-controller)
+   - [Installing the System Upgrade Controller](#installing-the-system-upgrade-controller)
+   - [How SUC Works](#how-suc-works)
 8. [The Plan CRD](#the-plan-crd)
+   - [Server Plan](#server-plan)
+   - [Agent Plan](#agent-plan)
+   - [Applying the Plans](#applying-the-plans)
+   - [Upgrading to Latest Stable Automatically](#upgrading-to-latest-stable-automatically)
 9. [Upgrade Rollback](#upgrade-rollback)
+   - [When to use each rollback option](#when-to-use-each-rollback-option)
+   - [Option A — Reinstall Previous Binary](#option-a--reinstall-previous-binary)
+   - [Option B — Restore etcd Snapshot (for API-level changes)](#option-b--restore-etcd-snapshot-for-api-level-changes)
+   - [Downgrade considerations](#downgrade-considerations)
 10. [Upgrading Bundled Components](#upgrading-bundled-components)
+   - [Bundled components and their update behaviour](#bundled-components-and-their-update-behaviour)
+   - [When bundled components do NOT automatically update](#when-bundled-components-do-not-automatically-update)
+   - [Manually updating Traefik after a k3s upgrade](#manually-updating-traefik-after-a-k3s-upgrade)
+   - [Checking component health post-upgrade](#checking-component-health-post-upgrade)
 11. [Upgrade Best Practices](#upgrade-best-practices)
 12. [Version Compatibility Matrix](#version-compatibility-matrix)
+   - [k3s and Kubernetes Version Relationship](#k3s-and-kubernetes-version-relationship)
+   - [Helm Chart Compatibility](#helm-chart-compatibility)
+   - [API Removal Warning](#api-removal-warning)
+13. [Further Reading](#further-reading)
 
 ---
 
@@ -24,13 +53,12 @@
 
 k3s version strings encode both the upstream Kubernetes version and the k3s-specific patch revision. Understanding them prevents confusion when reading release notes or specifying target versions.
 
-```
-v1.36.7+k3s1
- ^    ^ ^   ^
- |    | |   └── k3s patch revision (increments with k3s-specific fixes)
- |    | └─────── Kubernetes patch version
- |    └───────── Kubernetes minor version
- └────────────── Kubernetes major version (always 1 currently)
+```mermaid
+flowchart LR
+    V["v1.36.7+k3s1"] --> MAJ["1: Kubernetes major version (always 1 currently)"]
+    V --> MIN["36: Kubernetes minor version"]
+    V --> PAT["7: Kubernetes patch version"]
+    V --> REV["k3s1: k3s patch revision (increments with k3s-specific fixes)"]
 ```
 
 ### What the `+k3s1` suffix means
@@ -89,9 +117,11 @@ k3s follows the upstream Kubernetes versioning scheme with an additional k3s pat
 # What version is running?
 k3s --version
 
-# What version is available on the stable channel?
-# (use ctx_execute to avoid curl - handled via API)
+# What version is the API server running?
 kubectl version
+
+# What version is available on the stable channel?
+curl -sL https://update.k3s.io/v1-release/channels | jq -r '.data[] | select(.id=="stable") | .latest'
 ```
 
 ### Release Cadence
@@ -116,9 +146,17 @@ kubectl get nodes   # all nodes should be Ready
 # 2. Check for unhealthy pods — fix before upgrading
 kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 
-# 3. Take an etcd snapshot (ALWAYS before upgrading)
-sudo k3s etcd-snapshot save --name pre-upgrade-$(date +%Y%m%d-%H%M)
+# 3. Back up the datastore (ALWAYS before upgrading)
+# Embedded etcd (HA, or a server started with --cluster-init): take a snapshot
+sudo k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M)"
 sudo ls -lh /var/lib/rancher/k3s/server/db/snapshots/
+# Default single-node install (SQLite): etcd-snapshot does not work there.
+# Stop k3s, copy the db directory and the token, then start k3s again
+# (see Module 13, Lesson 01 "SQLite Backup for Single-Node Clusters"):
+#   sudo systemctl stop k3s
+#   sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M)"
+#   sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
+#   sudo systemctl start k3s
 
 # 4. Check disk space — upgrades need room for new binaries + snapshot
 df -h /var/lib/rancher/k3s /usr/local/bin
@@ -143,7 +181,7 @@ helm list -A
 
 - [ ] All nodes are `Ready`
 - [ ] No pods in `Error`, `CrashLoopBackOff`, or `Pending` state
-- [ ] etcd snapshot taken and verified
+- [ ] etcd snapshot (or SQLite copy) taken and verified
 - [ ] Disk space confirmed adequate
 - [ ] Release notes reviewed for breaking changes
 - [ ] Deprecated API usage checked with pluto or similar
@@ -172,7 +210,7 @@ flowchart TD
     Q3 -->|"Manual"| MAN_HA["Manual HA procedure<br/>servers first one at a time<br/>then agents"]
     Q3 -->|"Automated"| SUC_HA["System Upgrade Controller<br/>server Plan + agent Plan<br/>with prepare dependency"]
 
-    MAN_SINGLE --> SNAP["Take etcd snapshot first"]
+    MAN_SINGLE --> SNAP["Back up first<br/>etcd snapshot or SQLite copy"]
     MAN_HA --> SNAP
     SUC_SINGLE --> SNAP
     SUC_HA --> SNAP
@@ -205,13 +243,23 @@ TARGET_VERSION="v1.37.3+k3s1"
 kubectl get nodes
 k3s --version
 
-# Step 2: Take an etcd snapshot
-sudo k3s etcd-snapshot save --name pre-upgrade-$(date +%Y%m%d)
+# Step 2: Back up the datastore
+# A default single-node install uses SQLite: copy the db directory
+# (etcd-snapshot only works with embedded etcd)
+sudo systemctl stop k3s
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d)"
+sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
+sudo systemctl start k3s
+# If this server runs embedded etcd (--cluster-init), use a snapshot instead:
+# sudo k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d)"
 
 # Step 3: Run the k3s installer with the target version
-# The installer downloads the new binary and restarts the service
-sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" \
-  sh -c "$(curl -fsSL https://get.k3s.io)"
+# The installer downloads the new binary and restarts the service.
+# It also rewrites the systemd unit and its env file from what you pass NOW:
+# repeat every env var (K3S_*) and flag you used at install time.
+# Settings kept in /etc/rancher/k3s/config.yaml are not touched.
+curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" sh -s - server
+# Example with install-time flags: ... sh -s - server --disable traefik --tls-san my.host
 
 # Step 4: Verify the upgrade
 k3s --version
@@ -298,8 +346,9 @@ kubectl drain ${NODE} \
 
 # 2. On the server node itself, run the installer with the target version
 # (run this command ON the server node, not from your workstation)
-sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" \
-  sh -c "$(curl -fsSL https://get.k3s.io)"
+# Repeat the env vars and flags used at install time (the installer rewrites
+# the unit and env file); settings in /etc/rancher/k3s/config.yaml are kept.
+curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" sh -s - server
 # The installer updates the binary and restarts the service automatically
 
 # 3. Wait for the node to rejoin
@@ -330,9 +379,15 @@ kubectl drain ${NODE} \
 
 # 2. On the agent node, run the agent installer
 # (run ON the agent node)
-sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" \
-  INSTALL_K3S_EXEC="agent" \
-  sh -c "$(curl -fsSL https://get.k3s.io)"
+# Pass K3S_URL and K3S_TOKEN again: the installer rewrites
+# /etc/systemd/system/k3s-agent.service.env from the current environment,
+# and sudo does not keep your shell's variables. Without them the agent
+# will not start. Skip them only if server and token are in config.yaml.
+curl -sfL https://get.k3s.io | \
+  sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" \
+  K3S_URL="https://<server-ip>:6443" \
+  K3S_TOKEN="<node-token>" \
+  sh -s - agent
 
 # 3. Verify and uncordon
 kubectl wait --for=condition=Ready node/${NODE} --timeout=120s
@@ -385,7 +440,7 @@ flowchart TD
     PLAN["Plan CR<br/>upgrade k3s servers to v1.37.3+k3s1"] --> SUC["System Upgrade Controller"]
     SUC --> Q{"Node matches<br/>Plan selector?"}
     Q -->|"Yes"| J["Create upgrade Job<br/>for that node"]
-    J --> DRAIN["Drain node<br/>(if concurrency=1)"]
+    J --> DRAIN["Drain or cordon node<br/>(if drain: or cordon: is set)"]
     DRAIN --> UPGRADE["Run upgrade container<br/>with target version"]
     UPGRADE --> RESTART["Restart k3s service"]
     RESTART --> UNCORDON["Uncordon node"]
@@ -411,6 +466,10 @@ metadata:
   name: k3s-server-upgrade
   namespace: system-upgrade
 spec:
+  # Service account created by the SUC manifest; the upgrade Job needs its
+  # RBAC to drain/cordon the node
+  serviceAccountName: system-upgrade
+
   # Target k3s version — change this to your desired version
   version: v1.37.3+k3s1
 
@@ -441,7 +500,8 @@ spec:
     force: false
     ignoreDaemonSets: true
     deleteEmptydirData: true
-    timeout: 120
+    # timeout is optional; leave it unset unless a drain hangs. A duration string
+    # such as "timeout: 120s" is passed to kubectl drain (a bare number means ns).
 
   # The upgrade container — copies the k3s binary and restarts the service
   upgrade:
@@ -458,6 +518,7 @@ metadata:
   name: k3s-agent-upgrade
   namespace: system-upgrade
 spec:
+  serviceAccountName: system-upgrade
   version: v1.37.3+k3s1
   concurrency: 2   # Upgrade 2 agents at a time (adjust to your tolerance)
 
@@ -475,7 +536,8 @@ spec:
     force: false
     ignoreDaemonSets: true
     deleteEmptydirData: true
-    timeout: 120
+    # timeout is optional; leave it unset unless a drain hangs. A duration string
+    # such as "timeout: 120s" is passed to kubectl drain (a bare number means ns).
 
   upgrade:
     image: rancher/k3s-upgrade:v1.37.3-k3s1   # pin the tag; use the tag matching `version:` (+ becomes -)
@@ -535,9 +597,10 @@ k3s does not support automatic rollback. If an upgrade causes problems, you have
 kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
 
 # 2. On the node, reinstall the old version
+# Same rule as for upgrades: repeat the install-time env vars and flags
+# (on agents: K3S_URL and K3S_TOKEN, and `sh -s - agent`)
 PREVIOUS_VERSION="v1.36.7+k3s1"
-sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" \
-  sh -c "$(curl -fsSL https://get.k3s.io)"
+curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" sh -s - server
 
 # 3. Verify the node came back at the old version
 k3s --version
@@ -549,22 +612,35 @@ kubectl uncordon <node-name>
 
 ### Option B — Restore etcd Snapshot (for API-level changes)
 
-If the upgrade caused data corruption or breaking API changes that affect the entire cluster:
+If the upgrade caused data corruption or breaking API changes that affect the entire cluster, roll back the binaries AND the datastore. Restoring the snapshot alone leaves the cluster on the new version.
 
 ```bash
-# Stop k3s on all nodes first
+# 1. Stop k3s on all nodes
 sudo systemctl stop k3s       # on all server nodes
 sudo systemctl stop k3s-agent # on all agent nodes
 
-# On the primary server node, restore from the pre-upgrade snapshot
-sudo k3s server \
-  --cluster-reset \
-  --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/pre-upgrade-20260301
+# 2. On EVERY node, reinstall the previous version without starting it
+#    (repeat the install-time env vars and flags, as in Option A)
+curl -sfL https://get.k3s.io | \
+  sudo INSTALL_K3S_VERSION="v1.36.7+k3s1" INSTALL_K3S_SKIP_START=true sh -s - server
+#    agents: ... sudo INSTALL_K3S_VERSION=... INSTALL_K3S_SKIP_START=true \
+#      K3S_URL=... K3S_TOKEN=... sh -s - agent
 
-# Restart k3s normally after reset completes
+# 3. On ONE server, find the full snapshot file name
+#    (k3s appends -<node>-<unix-timestamp> to the name you gave)
+sudo ls -l /var/lib/rancher/k3s/server/db/snapshots/
+SNAPSHOT="/var/lib/rancher/k3s/server/db/snapshots/pre-upgrade-20260301-0930-server-1-1772357400"
+
+# 4. Reset the cluster from that snapshot, then start k3s normally
+sudo k3s server --cluster-reset --cluster-reset-restore-path="${SNAPSHOT}"
 sudo systemctl start k3s
 
-# Then restart agents
+# 5. On each OTHER server: remove the old etcd data, then start k3s
+#    so it rejoins from the restored member (one server at a time)
+sudo rm -rf /var/lib/rancher/k3s/server/db
+sudo systemctl start k3s
+
+# 6. Start the agents
 sudo systemctl start k3s-agent
 ```
 
@@ -587,8 +663,8 @@ k3s bundles several components that are versioned independently from Kubernetes.
 | Component | How it Updates | Notes |
 |---|---|---|
 | Traefik | Updates with k3s | Only if HelmChart resource is present; pinned to chart version in k3s release |
-| CoreDNS | Updates with k3s | Binary embedded in k3s; updates automatically |
-| local-path-provisioner | Updates with k3s | Binary embedded; updates automatically |
+| CoreDNS | Updates with k3s | Deployed from a packaged manifest with its own image; the image tag changes with the k3s release |
+| local-path-provisioner | Updates with k3s | Deployed from a packaged manifest with its own image; the image tag changes with the k3s release |
 | Klipper (ServiceLB) | Updates with k3s | Embedded; updates automatically |
 | containerd | Updates with k3s | Runtime embedded in k3s binary |
 | CNI plugins | Updates with k3s | Flannel CNI binary embedded |
@@ -605,8 +681,9 @@ kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik \
 # Check the HelmChart resource for Traefik
 kubectl get helmchart traefik -n kube-system -o yaml | grep version
 
-# If you pinned a specific chart version in HelmChartConfig, it won't auto-update
-kubectl get helmchartconfig traefik -n kube-system 2>/dev/null
+# A HelmChartConfig only changes chart values (valuesContent); it cannot pin
+# the chart version. Check it for values that pin an older image tag.
+kubectl get helmchartconfig traefik -n kube-system -o yaml 2>/dev/null
 ```
 
 ### Manually updating Traefik after a k3s upgrade
@@ -615,9 +692,11 @@ kubectl get helmchartconfig traefik -n kube-system 2>/dev/null
 # Check the version k3s wants to deploy
 sudo cat /var/lib/rancher/k3s/server/manifests/traefik.yaml | grep version
 
-# Force re-apply the Traefik HelmChart (triggers chart reconciliation)
-kubectl annotate helmchart traefik -n kube-system \
-  helm.cattle.io/chart-version-override="" --overwrite
+# k3s rewrites its packaged manifests when the server starts. If the chart
+# did not update, restart k3s on a server so the manifest is re-applied;
+# helm-controller then runs a new helm-install-traefik Job
+sudo systemctl restart k3s
+kubectl get jobs -n kube-system | grep helm-install-traefik
 ```
 
 ### Checking component health post-upgrade

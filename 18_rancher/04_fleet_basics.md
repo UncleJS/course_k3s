@@ -7,18 +7,49 @@
 ## Table of Contents
 - [What Fleet Is](#what-fleet-is)
 - [Fleet vs Flux vs ArgoCD](#fleet-vs-flux-vs-argocd)
+  - [Key Takeaway](#key-takeaway)
 - [Fleet Architecture](#fleet-architecture)
 - [Fleet Reconciliation Loop](#fleet-reconciliation-loop)
+  - [Key Reconciliation Behaviours](#key-reconciliation-behaviours)
 - [Core CRDs](#core-crds)
+  - [GitRepo](#gitrepo)
+  - [Bundle](#bundle)
+  - [BundleDeployment](#bundledeployment)
+  - [ClusterGroup](#clustergroup)
 - [Namespaces: fleet-local vs fleet-default](#namespaces-fleet-local-vs-fleet-default)
 - [Targeting Clusters](#targeting-clusters)
+  - [1. clusterSelector (Label Matching)](#1-clusterselector-label-matching)
+  - [2. clusterGroup (Named Group)](#2-clustergroup-named-group)
+  - [3. clusterGroupSelector (Dynamic Group Matching)](#3-clustergroupselector-dynamic-group-matching)
+  - [4. Default Targets (Empty Selector = All Clusters)](#4-default-targets-empty-selector--all-clusters)
+  - [Targets Priority](#targets-priority)
 - [Multi-Cluster Targeting Decision Tree](#multi-cluster-targeting-decision-tree)
 - [Fleet with Helm Charts](#fleet-with-helm-charts)
+  - [Pattern 1: Chart Directory in the Git Repo](#pattern-1-chart-directory-in-the-git-repo)
+  - [Pattern 2: External Helm Repo Reference](#pattern-2-external-helm-repo-reference)
+  - [Per-Cluster Values Overlays](#per-cluster-values-overlays)
 - [Fleet with Kustomize](#fleet-with-kustomize)
+  - [Directory Structure](#directory-structure)
+  - [GitRepo with Kustomize Overlays](#gitrepo-with-kustomize-overlays)
+  - [Combining Helm and Kustomize](#combining-helm-and-kustomize)
 - [Observing Fleet Status](#observing-fleet-status)
+  - [Level 1: GitRepo Status](#level-1-gitrepo-status)
+  - [Level 2: Bundle Status](#level-2-bundle-status)
+  - [Level 3: BundleDeployment Status](#level-3-bundledeployment-status)
+  - [Level 4: fleet-agent Logs on Downstream Cluster](#level-4-fleet-agent-logs-on-downstream-cluster)
+  - [Quick Status Dashboard](#quick-status-dashboard)
 - [Fleet Limitations](#fleet-limitations)
 - [Common Pitfalls](#common-pitfalls)
 - [Lab: Deploy a Fleet GitRepo](#lab-deploy-a-fleet-gitrepo)
+  - [Prerequisites](#prerequisites)
+  - [Step 1: Verify Cluster Labels](#step-1-verify-cluster-labels)
+  - [Step 2: Apply the GitRepo](#step-2-apply-the-gitrepo)
+  - [Step 3: Watch Fleet Reconcile](#step-3-watch-fleet-reconcile)
+  - [Step 4: Verify Resources on Downstream Cluster](#step-4-verify-resources-on-downstream-cluster)
+  - [Step 5: Test Drift Correction](#step-5-test-drift-correction)
+  - [Step 6: Check Status Commands](#step-6-check-status-commands)
+  - [Step 7: Update Git and Verify Propagation](#step-7-update-git-and-verify-propagation)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -34,7 +65,7 @@ Fleet can deploy:
 - **Kustomize bases and overlays** (with per-cluster or per-environment overlay directories)
 - **Combinations** of the above (Helm + Kustomize together via Fleet's built-in support)
 
-Fleet is not a separate install — it is a core component of Rancher and is automatically upgraded when you upgrade Rancher. The Fleet controllers run in `fleet-system` on the management cluster, and a `fleet-agent` runs in `cattle-fleet-system` (or `fleet-system` in older versions) on each downstream cluster.
+Fleet is not a separate install — it is a core component of Rancher and is automatically upgraded when you upgrade Rancher. The Fleet controllers run in `cattle-fleet-system` on the management cluster, and a `fleet-agent` runs in `cattle-fleet-system` on each downstream cluster (in `cattle-fleet-local-system` for the management cluster itself).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -52,7 +83,7 @@ If you are already familiar with Flux or Argo CD, here is how Fleet compares:
 | **Helm support** | Yes (built-in) | HelmRelease CRD | Application CRD |
 | **Kustomize support** | Yes (built-in) | Kustomization CRD | Native |
 | **Multi-cluster targeting** | `clusterSelector` + ClusterGroup | Manual per-cluster Kustomization | ApplicationSet generators |
-| **Drift detection** | Yes — reconciles on schedule | Yes | Yes |
+| **Drift detection** | Yes — detects; reverts only with `correctDrift` enabled | Yes | Yes |
 | **Secrets management** | External (SOPS, external-secrets) | SOPS, sealed-secrets | Vault plugin, sealed-secrets |
 | **RBAC** | Rancher RBAC layer | Kubernetes RBAC | Argo RBAC |
 | **Air-gap support** | Yes | Yes | Yes |
@@ -77,7 +108,7 @@ flowchart LR
     REPO["Git repo<br/>(manifests / Helm / Kustomize)"]
   end
 
-  subgraph "Management Cluster — fleet-system"
+  subgraph "Management Cluster — cattle-fleet-system"
     GR["GitRepo CRD<br/>(repo + branch + paths + targets)"]
     FC["Fleet Controller<br/>(polls Git, creates Bundles)"]
     BU["Bundle CRD<br/>(packaged manifests + targets)"]
@@ -158,7 +189,7 @@ sequenceDiagram
 
 ### Key Reconciliation Behaviours
 
-**Drift correction** — If someone manually modifies a resource that is managed by Fleet (e.g., manually scales a Deployment), Fleet's reconciliation loop detects the drift on the next cycle and reverts the change. This is the "drift correction" behaviour. It can be disabled per-GitRepo if you need managed resources to be editable in-cluster.
+**Drift correction** — If someone manually modifies a resource that is managed by Fleet (e.g., manually scales a Deployment), Fleet detects the drift and shows the BundleDeployment as `Modified`. By default it does **not** revert the change. To have Fleet put the Git state back, enable it per GitRepo with `spec.correctDrift.enabled: true`.
 
 **Forced remediation** — Fleet can be configured to force delete and re-create resources that cannot be patched (e.g., immutable fields changed in a Job spec). By default it uses server-side apply and will report a conflict error without force-deleting.
 
@@ -225,7 +256,7 @@ One BundleDeployment per (Bundle, cluster) pair. Created by Fleet controllers; r
 kubectl get bundledeployment -A
 # Shows per-cluster deployment status
 
-kubectl describe bundledeployment -n fleet-default my-app-xxxxx
+kubectl describe bundledeployment -n cluster-fleet-default-<cluster>-<hash> my-app-xxxxx
 # Shows detailed status, applied resources, and error messages
 ```
 
@@ -601,9 +632,11 @@ kubectl describe bundle -n fleet-default my-app-xxxxx
 kubectl get bundledeployment -A
 
 # For a specific failing cluster's deployment:
-kubectl describe bundledeployment -n fleet-default my-app-xxxxx-cluster-abc
+kubectl describe bundledeployment -n cluster-fleet-default-<cluster>-<hash> my-app-xxxxx
 # Check Status.Conditions and Status.Message for specific error
 ```
+
+Fleet installs every Bundle on the downstream cluster as a Helm release, even for plain YAML. On the downstream cluster, `helm list -A` shows these releases.
 
 ### Level 4: fleet-agent Logs on Downstream Cluster
 
@@ -703,13 +736,15 @@ kubectl apply -f - <<'EOF'
 apiVersion: fleet.cattle.io/v1alpha1
 kind: GitRepo
 metadata:
-  name: nginx-staging
+  name: guestbook-staging
   namespace: fleet-default
 spec:
   repo: https://github.com/rancher/fleet-examples
   branch: master
   paths:
-    - simple
+    - simple            # the Kubernetes guestbook sample (frontend + redis)
+  correctDrift:
+    enabled: true       # off by default; needed for Step 5
   targets:
     - name: staging
       clusterSelector:
@@ -727,15 +762,15 @@ kubectl get gitrepo -n fleet-default -w
 # Watch Bundle creation
 kubectl get bundle -n fleet-default -w
 
-# Watch BundleDeployment per cluster
-kubectl get bundledeployment -n fleet-default -w
+# Watch BundleDeployments (they live in per-cluster namespaces, cluster-fleet-default-<cluster>-<hash>)
+kubectl get bundledeployment -A -w
 ```
 
-Expected progression:
+Expected progression of `kubectl get gitrepo -n fleet-default`:
 ```
 NAME           REPO                                    COMMIT           BUNDLEDEPLOYMENTS READY
-nginx-staging  https://github.com/rancher/fleet-ex... abc123def456789  0/1
-nginx-staging  https://github.com/rancher/fleet-ex... abc123def456789  1/1
+guestbook-staging  https://github.com/rancher/fleet-ex... abc123def456789  0/1
+guestbook-staging  https://github.com/rancher/fleet-ex... abc123def456789  1/1
 ```
 
 ### Step 4: Verify Resources on Downstream Cluster
@@ -746,7 +781,7 @@ export KUBECONFIG=/path/to/downstream-kubeconfig.yaml
 
 # Check deployed resources
 kubectl get pods,svc -n default
-# Should show nginx deployment running
+# Should show the guestbook: frontend, redis-master and redis-slave
 ```
 
 ### Step 5: Test Drift Correction
@@ -754,10 +789,12 @@ kubectl get pods,svc -n default
 Manually modify the deployed resource to simulate drift:
 
 ```bash
-# Scale down nginx manually on the downstream cluster
-kubectl scale deployment nginx --replicas=0 -n default
+# Scale down the guestbook frontend manually on the downstream cluster
+kubectl scale deployment frontend --replicas=0 -n default
 
-# Watch — Fleet should reconcile back to the desired replica count within 15 seconds
+# Watch — because the GitRepo sets correctDrift.enabled: true, Fleet restores
+# the replica count from Git. Without it, Fleet only marks the BundleDeployment
+# "Modified" and leaves your change in place.
 kubectl get pods -n default -w
 ```
 
@@ -773,16 +810,16 @@ kubectl get bundle -A
 kubectl get bundledeployment -A
 
 # Detailed GitRepo conditions
-kubectl describe gitrepo nginx-staging -n fleet-default | grep -A 20 "Status:"
+kubectl describe gitrepo guestbook-staging -n fleet-default | grep -A 20 "Status:"
 ```
 
 ### Step 7: Update Git and Verify Propagation
 
-Make a change to the Git repository (e.g., update the nginx image tag). Within 15 seconds, Fleet detects the new commit and creates a new Bundle revision. BundleDeployments are updated on all target clusters automatically.
+Make a change to a Git repository you control (for example a fork of `rancher/fleet-examples`, with the GitRepo `repo` pointed at it), such as updating the frontend image tag. Within 15 seconds, Fleet detects the new commit and creates a new Bundle revision. BundleDeployments are updated on all target clusters automatically.
 
 ```bash
 # Watch commit hash update in GitRepo status
-kubectl get gitrepo -n fleet-default nginx-staging -w
+kubectl get gitrepo -n fleet-default guestbook-staging -w
 # The COMMIT column should update to the new SHA after the next poll
 ```
 

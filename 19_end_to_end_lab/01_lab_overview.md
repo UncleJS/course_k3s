@@ -66,15 +66,15 @@ A browser request enters through the k3s ServiceLB on ports 80/443, reaches Trae
 
 ```mermaid
 flowchart LR
-    U([Browser / curl]) -->|"https://podinfo.NODE-IP.sslip.io"| LB[ServiceLB<br/>:80 / :443]
-    LB --> T[Traefik<br/>kube-system]
+    U(["Browser / curl"]) -->|"https://podinfo.NODE-IP.sslip.io"| LB["ServiceLB<br/>:80 / :443"]
+    LB --> T["Traefik<br/>kube-system"]
     T -->|"HTTP :80 → 30x redirect"| U
-    T -->|"TLS ends here<br/>secret podinfo-tls"| S[Service podinfo<br/>port http]
-    S --> P1[podinfo pod 1<br/>:9898]
-    S --> P2[podinfo pod 2<br/>:9898]
-    PR[Prometheus<br/>monitoring] -->|"scrape :9797/metrics"| P1
+    T -->|"TLS ends here<br/>secret podinfo-tls"| S["Service podinfo<br/>port http"]
+    S --> P1["podinfo pod 1<br/>:9898"]
+    S --> P2["podinfo pod 2<br/>:9898"]
+    PR["Prometheus<br/>monitoring"] -->|"scrape :9797/metrics"| P1
     PR --> P2
-    NP{{NetworkPolicy<br/>default deny}} -. allows only .-> T
+    NP{{"NetworkPolicy<br/>default deny"}} -. allows only .-> T
     NP -. allows only .-> PR
 
     style T fill:#0ea5e9,color:#fff
@@ -112,9 +112,9 @@ The lab does not need public DNS or an open port 80. cert-manager runs a small p
 
 ```mermaid
 flowchart TD
-    B[ClusterIssuer<br/>selfsigned-bootstrap] -->|signs| CA[Certificate lab-root-ca<br/>isCA: true<br/>Secret in cert-manager ns]
-    CA -->|key pair used by| I[ClusterIssuer<br/>lab-ca]
-    I -->|signs| L[Certificate podinfo<br/>Secret podinfo-tls]
+    B["ClusterIssuer<br/>selfsigned-bootstrap"] -->|signs| CA["Certificate lab-root-ca<br/>isCA: true<br/>Secret in cert-manager ns"]
+    CA -->|key pair used by| I["ClusterIssuer<br/>lab-ca"]
+    I -->|signs| L["Certificate podinfo<br/>Secret podinfo-tls"]
     L -->|served by| T[Traefik]
     CA -.->|"export ca.crt → curl --cacert"| U([You])
 ```
@@ -227,7 +227,7 @@ flowchart LR
     A[02 Platform] --> B[03 App by hand]
     B --> C[04 GitOps]
     C --> D[05 Monitoring]
-    D --> E[06 Verify & break]
+    D --> E["06 Verify & break"]
     E --> F([Done])
     style F fill:#6366f1,color:#fff
 ```

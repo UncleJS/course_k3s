@@ -6,17 +6,48 @@
 
 ## Table of Contents
 1. [cordon vs drain — What's the Difference](#cordon-vs-drain--whats-the-difference)
+   - [When to use cordon only](#when-to-use-cordon-only)
+   - [When to use drain](#when-to-use-drain)
 2. [Node Cordon — Stop Scheduling](#node-cordon--stop-scheduling)
 3. [Node Drain — Evict Pods Safely](#node-drain--evict-pods-safely)
+   - [Drain Flags Explained](#drain-flags-explained)
 4. [PodDisruptionBudgets and Drain](#poddisruptionbudgets-and-drain)
+   - [How PDBs interact with drain](#how-pdbs-interact-with-drain)
+   - [PDB Fields](#pdb-fields)
+   - [PDB Examples](#pdb-examples)
+   - [Diagnosing a PDB-blocked drain](#diagnosing-a-pdb-blocked-drain)
+   - [Common PDB trap: `minAvailable` equals replica count](#common-pdb-trap-minavailable-equals-replica-count)
 5. [DaemonSet Pods During Drain](#daemonset-pods-during-drain)
+   - [Why `--ignore-daemonsets` is almost always required](#why---ignore-daemonsets-is-almost-always-required)
+   - [What happens to DaemonSet pods during maintenance](#what-happens-to-daemonset-pods-during-maintenance)
+   - [When DaemonSet pods DO prevent maintenance](#when-daemonset-pods-do-prevent-maintenance)
 6. [Pods with Local Storage During Drain](#pods-with-local-storage-during-drain)
+   - [Why local storage pods are special](#why-local-storage-pods-are-special)
+   - [Assessing the risk](#assessing-the-risk)
+   - [emptyDir use cases and their data loss implications](#emptydir-use-cases-and-their-data-loss-implications)
 7. [Drain Timeouts and Force](#drain-timeouts-and-force)
+   - [Timeout behaviour](#timeout-behaviour)
+   - [When to use `--force`](#when-to-use---force)
+   - [Drain decision flowchart](#drain-decision-flowchart)
 8. [Handling Pods That Won't Drain](#handling-pods-that-wont-drain)
+   - [Case 1 — PDB is too restrictive](#case-1--pdb-is-too-restrictive)
+   - [Case 2 — Pod ignores SIGTERM / long termination grace period](#case-2--pod-ignores-sigterm--long-termination-grace-period)
+   - [Case 3 — Orphaned pods (not managed by a controller)](#case-3--orphaned-pods-not-managed-by-a-controller)
+   - [Case 4 — Timeout exceeded](#case-4--timeout-exceeded)
 9. [Bringing a Node Back — Uncordon](#bringing-a-node-back--uncordon)
 10. [Maintenance Windows — Full Procedure](#maintenance-windows--full-procedure)
+   - [Step-by-step commands](#step-by-step-commands)
+   - [Maintenance scheduling tips](#maintenance-scheduling-tips)
 11. [Node Replacement](#node-replacement)
+   - [Procedure for permanent node removal](#procedure-for-permanent-node-removal)
+   - [PersistentVolume cleanup](#persistentvolume-cleanup)
+   - [RBAC and label cleanup](#rbac-and-label-cleanup)
+   - [Replacing with a new node of the same name](#replacing-with-a-new-node-of-the-same-name)
 12. [Draining Multiple Nodes in HA Clusters](#draining-multiple-nodes-in-ha-clusters)
+   - [Rules for HA Safety](#rules-for-ha-safety)
+   - [Rolling Maintenance Script](#rolling-maintenance-script)
+   - [HA etcd Quorum Reference](#ha-etcd-quorum-reference)
+13. [Further Reading](#further-reading)
 
 ---
 
@@ -126,7 +157,7 @@ kubectl drain <node-name> \
 | `--pod-selector` | Only evict pods matching this label selector |
 | `--grace-period` | Override pod termination grace period (seconds) |
 | `--dry-run=client` | Preview what would be drained without making changes |
-| `--disable-eviction` | Use DELETE instead of Eviction API (bypasses PDBs) — k8s 1.26+ |
+| `--disable-eviction` | Use DELETE instead of Eviction API (bypasses PDBs) |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -266,7 +297,7 @@ Without `--ignore-daemonsets`, `kubectl drain` will refuse to proceed if any Dae
 # Without the flag — drain fails if DaemonSet pods exist
 kubectl drain node-1 --delete-emptydir-data
 # error: cannot delete DaemonSet-managed Pods (use --ignore-daemonsets to ignore):
-#   kube-system/flannel-ds-abcde, kube-system/node-exporter-xyz12
+#   kube-system/svclb-traefik-abcde-x7k2p, monitoring/node-exporter-xyz12
 
 # With the flag — DaemonSet pods are skipped, everything else is evicted
 kubectl drain node-1 \
@@ -278,7 +309,7 @@ kubectl drain node-1 \
 
 DaemonSet pods **keep running** on the cordoned/drained node because:
 - The DaemonSet controller does not evict pods from cordoned nodes
-- CNI plugins (Flannel, Canal) must keep running even during maintenance — without them the node loses network connectivity entirely
+- Networking pods (ServiceLB `svclb-*`, or Calico/Cilium if you replaced flannel) must keep running during maintenance. k3s's default flannel is not a pod at all: it runs inside the k3s process
 - Log collectors must keep running to capture logs from the OS-level maintenance work
 
 After maintenance and uncordoning, DaemonSet pods continue running normally. Nothing needs to be done.
@@ -379,7 +410,8 @@ Unmanaged pods are dangerous to force-delete because:
 ```bash
 # Identify unmanaged pods before using --force
 kubectl get pods -A \
-  -o jsonpath='{range .items[?(@.metadata.ownerReferences==null)]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}'
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind' \
+  | grep '<none>'
 
 # If you accept the risk of losing unmanaged pods
 kubectl drain node-1 \
@@ -471,7 +503,8 @@ kubectl drain <node-name> \
 
 # Identify unmanaged pods before forcing:
 kubectl get pods -A \
-  -o jsonpath='{range .items[?(@.metadata.ownerReferences==null)]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}'
+  -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind' \
+  | grep '<none>'
 ```
 
 ### Case 4 — Timeout exceeded
@@ -559,8 +592,11 @@ NODE="worker-1"
 kubectl get nodes
 kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 
-# 3. Backup etcd
-sudo k3s etcd-snapshot save --name pre-maint-$(date +%Y%m%d-%H%M)
+# 3. Back up the datastore (on a server node)
+# Embedded etcd:
+sudo k3s etcd-snapshot save --name "pre-maint-$(date +%Y%m%d-%H%M)"
+# Single-server SQLite install: etcd-snapshot does not work; use the SQLite
+# backup from Module 13, Lesson 01 instead
 
 # 4. Dry-run drain to preview
 kubectl drain ${NODE} \
@@ -653,16 +689,17 @@ kubectl drain ${OLD_NODE} \
   --force    # needed if orphaned pods exist
 
 # Step 3: Verify the node is empty
-kubectl get pods -A -o wide | grep ${OLD_NODE}
+kubectl get pods -A -o wide | grep "${OLD_NODE}"
 
-# Step 4: Delete the node from the cluster
-kubectl delete node ${OLD_NODE}
-
-# Step 5: On the node being removed (if accessible), uninstall k3s
+# Step 4: On the node being removed (if accessible), uninstall k3s FIRST.
+# While k3s still runs there, the kubelet re-registers a deleted node.
 # For server nodes:
 sudo /usr/local/bin/k3s-uninstall.sh
 # For agent nodes:
 sudo /usr/local/bin/k3s-agent-uninstall.sh
+
+# Step 5: Delete the node from the cluster
+kubectl delete node "${OLD_NODE}"
 ```
 
 ### PersistentVolume cleanup
@@ -670,11 +707,16 @@ sudo /usr/local/bin/k3s-agent-uninstall.sh
 If the removed node had locally provisioned PersistentVolumes (from local-path-provisioner), those volumes are backed by local node storage. After node removal they become orphaned:
 
 ```bash
-# Find PVs that were on the removed node
-kubectl get pv -o wide | grep ${OLD_NODE}
+# Find PVs pinned to the removed node (the node name is only in
+# spec.nodeAffinity, not in the `kubectl get pv` columns)
+kubectl get pv -o json | jq -r --arg n "${OLD_NODE}" '
+  .items[]
+  | select(any(.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]?; .values[]? == $n))
+  | "\(.metadata.name)  \(.spec.persistentVolumeReclaimPolicy)  \(.spec.claimRef.namespace)/\(.spec.claimRef.name)"'
 
-# Check PV reclaim policy
-kubectl describe pv <pv-name> | grep "Reclaim Policy"
+# Delete the bound PVC. Pods that use it stay Pending until the PVC is gone
+# and recreated (local-path then provisions a new volume on a live node)
+kubectl delete pvc <pvc-name> -n <namespace>
 
 # For PVs with Retain policy (won't auto-delete), manually reclaim:
 kubectl delete pv <pv-name>
@@ -689,7 +731,9 @@ kubectl get node ${OLD_NODE} -o yaml | grep -A20 labels
 kubectl get node ${OLD_NODE} -o yaml | grep -A10 taints
 
 # If node-specific labels were used in NodeAffinity rules, update those deployments
-kubectl get deployments -A -o yaml | grep -l nodeAffinity
+kubectl get deployments -A -o json | jq -r '.items[]
+  | select(.spec.template.spec.affinity.nodeAffinity != null)
+  | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
 ### Replacing with a new node of the same name
@@ -723,7 +767,7 @@ When you need to drain more than one node (e.g., cluster-wide OS patching), work
 
 | Cluster Type | Max Nodes Drained Simultaneously |
 |---|---|
-| 3-node HA (all server) | **1** — draining 2+ loses etcd quorum |
+| 3-node HA (all server) | **1** — drain only moves pods, but the maintenance that follows (stopping k3s, rebooting) takes that etcd member down; 2 down loses quorum |
 | 3 servers + N workers | **1 server at a time**; workers can be drained in batches |
 | Single server + N workers | Server last; workers in batches (respect PDBs) |
 
@@ -732,6 +776,7 @@ When you need to drain more than one node (e.g., cluster-wide OS patching), work
 ```bash
 #!/usr/bin/env bash
 # Drain and maintain all worker nodes one at a time
+set -euo pipefail   # stop at the first failed drain
 NODES=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o name)
 
 for node in ${NODES}; do
@@ -751,7 +796,7 @@ for node in ${NODES}; do
     echo "==> Waiting 30s for pods to reschedule..."
     sleep 30
 
-    kubectl get pods -A -o wide | grep "${node_name}"
+    kubectl get pods -A -o wide | grep "${node_name}" || true
 done
 
 echo "==> All worker nodes maintained."
@@ -759,15 +804,15 @@ echo "==> All worker nodes maintained."
 
 ### HA etcd Quorum Reference
 
-During server node drains in a 3-node etcd cluster:
+Draining a server only evicts pods. Embedded etcd runs inside the k3s process, so the etcd member stays up until you stop k3s or reboot the node. Quorum is about how many k3s server processes are running in a 3-node etcd cluster:
 
-```
-Normal state:    Server-1 ✓   Server-2 ✓   Server-3 ✓   (quorum: 2/3)
-1 node drained:  Server-1 ✗   Server-2 ✓   Server-3 ✓   (quorum: 2/3 — SAFE)
-2 nodes drained: Server-1 ✗   Server-2 ✗   Server-3 ✓   (quorum: 1/3 — LOST ⚠)
+```mermaid
+flowchart LR
+    N["3 of 3 servers running<br/>quorum needs 2"] -->|"stop k3s or reboot 1 server"| ONE["2 of 3 members up<br/>quorum kept: SAFE"]
+    ONE -->|"stop k3s or reboot a 2nd server"| TWO["1 of 3 members up<br/>quorum LOST"]
 ```
 
-> Never drain two server nodes simultaneously in a 3-node HA cluster.
+> Never take two server nodes down (stop k3s or reboot) at the same time in a 3-node HA cluster. Finish one server and wait for it to be Ready before you start the next.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

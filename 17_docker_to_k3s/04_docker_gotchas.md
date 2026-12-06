@@ -8,11 +8,15 @@
 ## Table of Contents
 - [Overview](#overview)
 - [host.docker.internal — The Vanishing Hostname](#hostdockerinternal--the-vanishing-hostname)
+  - [Solutions](#solutions)
 - [Docker Socket Bind-Mount Anti-Pattern](#docker-socket-bind-mount-anti-pattern)
+  - [Kubernetes-Native Alternatives](#kubernetes-native-alternatives)
 - [Docker Desktop Port Forwarding](#docker-desktop-port-forwarding)
 - [Compose v1 vs v2 Differences](#compose-v1-vs-v2-differences)
 - [restart: Policies → Pod Restart and Job Policies](#restart-policies--pod-restart-and-job-policies)
 - [Environment Variable Precedence](#environment-variable-precedence)
+  - [Docker Compose Precedence (highest to lowest)](#docker-compose-precedence-highest-to-lowest)
+  - [Kubernetes Precedence (highest to lowest)](#kubernetes-precedence-highest-to-lowest)
 - [Build ARG vs ENV](#build-arg-vs-env)
 - [depends_on Conditions → Init Containers](#depends_on-conditions--init-containers)
 - [Multi-Stage Dockerfile Best Practices for k3s](#multi-stage-dockerfile-best-practices-for-k3s)
@@ -23,6 +27,9 @@
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 - [Lab](#lab)
+  - [Exercise 1: Reproduce the host.docker.internal Problem and Fix It](#exercise-1-reproduce-the-hostdockerinternal-problem-and-fix-it)
+  - [Exercise 2: Replace depends_on with Init Containers](#exercise-2-replace-depends_on-with-init-containers)
+  - [Exercise 3: Spot the Security Issue](#exercise-3-spot-the-security-issue)
 
 ---
 
@@ -67,10 +74,10 @@ In k3s (and Kubernetes in general), there is **no equivalent of `host.docker.int
 ```mermaid
 flowchart LR
     subgraph Docker Desktop
-        A[Container] -->|host.docker.internal:5432| B[Host PostgreSQL]
+        A[Container] -->|"host.docker.internal:5432"| B[Host PostgreSQL]
     end
     subgraph k3s
-        C[Pod] -->|postgres-svc.taskr.svc.cluster.local:5432| D[PostgreSQL Pod in cluster]
+        C[Pod] -->|"postgres-svc.taskr.svc.cluster.local:5432"| D[PostgreSQL Pod in cluster]
         C -. "❌ no equivalent" .-> E[Host PostgreSQL]
     end
     style E fill:#7f1d1d,color:#fca5a5
@@ -160,7 +167,7 @@ In k3s, the equivalent would be mounting the containerd socket or the CRI socket
 
 ```mermaid
 flowchart TD
-    A[Container with /var/run/docker.sock mounted] -->|docker run --privileged -v /:/host| B[Full host access ROOT ESCAPE]
+    A["Container with /var/run/docker.sock mounted"] -->|"docker run --privileged -v /:/host"| B[Full host access ROOT ESCAPE]
     style A fill:#7c2d12,color:#fed7aa
     style B fill:#7f1d1d,color:#fca5a5
 ```
@@ -219,13 +226,13 @@ In k3s, you need an explicit Service (and optionally Ingress or port-forward) to
 ```mermaid
 flowchart LR
     subgraph Docker Desktop
-        A[Container :3000] -->|"-p 8080:3000"| B[localhost:8080]
+        A["Container :3000"] -->|"-p 8080:3000"| B["localhost:8080"]
     end
     subgraph k3s
-        C[Pod :3000] -->|ClusterIP Service| D[internal only]
-        C -->|NodePort Service| E[nodeIP:30080]
-        C -->|Ingress / LoadBalancer| F[taskr.local]
-        C -->|kubectl port-forward| G[localhost:8080 dev only]
+        C["Pod :3000"] -->|ClusterIP Service| D[internal only]
+        C -->|NodePort Service| E["nodeIP:30080"]
+        C -->|"Ingress / LoadBalancer"| F["taskr.local"]
+        C -->|kubectl port-forward| G["localhost:8080 dev only"]
     end
 ```
 
@@ -276,7 +283,7 @@ spec:
                   number: 3000
 ```
 
-> **Local dev tip:** Add `127.0.0.1 taskr.local` to `/etc/hosts` and use `kubectl port-forward svc/traefik 80:80 -n kube-system` to route Ingress traffic locally.
+> **Local dev tip:** Add `127.0.0.1 taskr.local` to `/etc/hosts` and use `kubectl port-forward svc/traefik 8080:80 -n kube-system` and browse `http://taskr.local:8080` (a non-root user cannot bind port 80). On a single node with ServiceLB you can also just use the node IP on port 80.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -286,11 +293,11 @@ spec:
 
 Docker Compose v1 (`docker-compose`, Python-based) reached end of life in 2023. Its successor v2 (`docker compose`, Go-based plugin) is now at v5 and is what you get with Docker Engine 29. The two have subtle differences that matter when using tools like Kompose to convert to Kubernetes manifests.
 
-| Feature | Feature | Compose v1 | Compose v2+ | k3s impact |
+| Feature | Compose v1 | Compose v2+ | k3s impact |
 |---|---|---|---|
 | Binary | `docker-compose` (EOL) | `docker compose` (v2 through v5) | Kompose targets both; check your CI uses the right one |
 | `version:` field | Required (`"3.8"`) | Obsolete — ignored with a warning | Drop the key; Compose v2 and current v5 follow the Compose Specification, which has no version |
-| `deploy:` block | Swarm-only (ignored locally) | Swarm-only | Kompose converts `deploy.replicas` → `replicas` |
+| `deploy:` block | Ignored unless run with `--compatibility` | `replicas` and `resources` applied; `update_config`/`placement` Swarm-only | Kompose converts `deploy.replicas` → `replicas` |
 | `links:` field | Creates network alias | Deprecated | Use DNS service names in k3s; `links:` has no k8s equivalent |
 | `depends_on:` conditions | v2+ only | Fully supported | Translates to init containers in k3s |
 | Profiles | v1.28+ only | Supported | Translates to Kustomize overlays |
@@ -327,11 +334,11 @@ Docker Compose's `restart:` maps to `restartPolicy` in a Pod spec, but the seman
 
 ```mermaid
 flowchart TD
-    A[Container exits] --> B{restartPolicy?}
+    A[Container exits] --> B{"restartPolicy?"}
     B -->|Always| C[CrashLoopBackOff if repeated failures]
     B -->|OnFailure| D[Restart on non-zero exit stop on exit 0]
-    B -->|Never| E[Pod status: Completed or Failed — no restart]
-    C --> F[Exponential backoff 10s → 20s → 40s → 5min max]
+    B -->|Never| E["Pod status: Completed or Failed — no restart"]
+    C --> F["Exponential backoff 10s → 20s → 40s → 5min max"]
     style C fill:#7c2d12,color:#fed7aa
     style E fill:#14532d,color:#86efac
 ```
@@ -357,7 +364,7 @@ spec:
           command: ["node", "migrate.js"]
 ```
 
-> **CrashLoopBackOff vs Docker restart loops:** In Docker, a container in a restart loop just restarts immediately. In k3s, Kubernetes applies **exponential backoff** — the restart interval grows (10s, 20s, 40s, up to 5 minutes). This prevents runaway restart storms but can make debugging feel slower. Use `kubectl describe pod` to see restart count and last exit reason.
+> **CrashLoopBackOff vs Docker restart loops:** Docker also backs off between restarts (it starts at 100 ms and doubles). Kubernetes applies **exponential backoff** with longer delays — the restart interval grows (10s, 20s, 40s, up to 5 minutes). This prevents runaway restart storms but can make debugging feel slower. Use `kubectl describe pod` to see restart count and last exit reason.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -370,19 +377,23 @@ Docker and Kubernetes both support environment variables from multiple sources, 
 ### Docker Compose Precedence (highest to lowest)
 
 ```
-1. Compose file (environment:) ← wins
-2. Shell environment variables
-3. .env file
+1. docker compose run -e / --env flag ← wins
+2. environment: in the Compose file
+3. env_file: in the Compose file
 4. Default values in image (ENV in Dockerfile)
+
+(Shell variables and the .env file feed ${VAR} substitution inside the Compose file;
+they do not override environment: values.)
 ```
 
 ### Kubernetes Precedence (highest to lowest)
 
 ```
-1. Container spec env: (literal values) ← wins
-2. valueFrom: secretKeyRef / configMapKeyRef
-3. envFrom: secretRef / configMapRef (entire object)
-4. Image ENV instructions
+1. Container spec env: entries (literal or valueFrom) ← wins
+2. envFrom: secretRef / configMapRef (entire object; later sources win)
+3. Image ENV instructions
+
+(Duplicate names inside env: or envFrom: are resolved in favour of the later entry.)
 ```
 
 ```yaml
@@ -438,8 +449,7 @@ RUN curl -H "Authorization: $API_KEY" https://api.internal/init
 
 # ✅ Correct — use build-time secrets via BuildKit (not visible in history)
 RUN --mount=type=secret,id=api_key \
-    API_KEY=$(cat /run/secrets/api_key) \
-    curl -H "Authorization: $API_KEY" https://api.internal/init
+    curl -H "Authorization: $(cat /run/secrets/api_key)" https://api.internal/init
 ```
 
 ```bash
@@ -561,7 +571,7 @@ WORKDIR /app
 # Only copy package files — changes here invalidate npm ci cache
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --only=production
+    npm ci --omit=dev
 
 # =====================================================
 # Stage 2: Build (only needed if there's a compile step)
@@ -635,9 +645,9 @@ spec:
 
 ```mermaid
 flowchart TD
-    A[DinD / socket mount] -->|requires| B[privileged: true]
+    A["DinD / socket mount"] -->|requires| B["privileged: true"]
     B -->|grants| C[Full host access Kernel capabilities Mount any path]
-    C --> D[🚨 Security violation]
+    C --> D["🚨 Security violation"]
 
     E[Kaniko] -->|runs as| F[unprivileged container]
     F -->|reads| G[Dockerfile in context]
@@ -778,7 +788,7 @@ Docker volumes use paths on the host or named volumes managed by Docker. k3s use
 |---|---|---|
 | `./data:/var/lib/postgresql` (bind mount) | `hostPath` volume | Dangerous in multi-node; data is node-local |
 | `pgdata:/var/lib/postgresql` (named volume) | PersistentVolumeClaim | Recommended — managed by StorageClass |
-| `tmpfs:/tmp` | `emptyDir: {medium: Memory}` | In-memory, cleared on Pod restart |
+| `tmpfs:/tmp` | `emptyDir: {medium: Memory}` | In-memory; survives container restarts, lost when the Pod is deleted |
 | `/run/secrets/mysecret` (Docker secret) | Secret mounted as file | Nearly identical in k3s |
 
 ```yaml
@@ -803,7 +813,7 @@ spec:
       storage: 10Gi
 ```
 
-> **Docker named volume paths:** Docker stores named volumes in `/var/lib/docker/volumes/<name>/_data`. The k3s `local-path` StorageClass stores PV data in `/var/lib/rancher/k3s/storage/<pvc-uid>/`. These are not the same paths — you need to migrate data explicitly (see Module 17 Lesson 05).
+> **Docker named volume paths:** Docker stores named volumes in `/var/lib/docker/volumes/<name>/_data`. The k3s `local-path` StorageClass stores PV data in `/var/lib/rancher/k3s/storage/pvc-<uid>_<namespace>_<pvc-name>/`. These are not the same paths — you need to migrate data explicitly (see Module 17 Lesson 05).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -860,7 +870,7 @@ HOST_PID=$!
 # Step 2: Try to reach it from a Pod using host.docker.internal (will fail)
 kubectl run net-test --rm -it --restart=Never \
   --image=curlimages/curl:8.23.0 \
-  -- curl -s http://host.docker.internal:9090 || true
+  -- curl -sS http://host.docker.internal:9090 || true
 # Expected: curl: Could not resolve host
 
 # Step 3: Get the host's actual LAN IP
@@ -897,7 +907,7 @@ EOF
 kubectl run net-test --rm -it --restart=Never \
   -n lab-gotchas \
   --image=curlimages/curl:8.23.0 \
-  -- curl -s http://host-http:9090
+  -- curl -sS http://host-http:9090
 # Expected: directory listing from python HTTP server
 
 kill $HOST_PID
@@ -1011,7 +1021,7 @@ EOF
 #    Fix: Remove from Dockerfile; pass via Kubernetes Secret at runtime
 #
 # 2. No USER instruction — runs as root
-#    Fix: Add: RUN adduser -D appuser && chown -R appuser /app
+#    Fix: Add: RUN adduser -D appuser && chown -R appuser /app   (Alpine; on Debian/Ubuntu images use: useradd -r appuser)
 #         Add: USER appuser
 ```
 

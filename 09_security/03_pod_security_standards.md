@@ -7,10 +7,19 @@
 ## Table of Contents
 - [Overview](#overview)
 - [PSS vs PSP — What Changed and Why](#pss-vs-psp--what-changed-and-why)
+  - [Why PSP was removed](#why-psp-was-removed)
+  - [What PSA does differently](#what-psa-does-differently)
 - [The Three PSS Levels in Detail](#the-three-pss-levels-in-detail)
+  - [Privileged](#privileged)
+  - [Baseline](#baseline)
+  - [Restricted](#restricted)
 - [PSS Levels Comparison](#pss-levels-comparison)
 - [Pod Security Admission — How It Works](#pod-security-admission--how-it-works)
+  - [Three modes](#three-modes)
 - [Namespace Labels](#namespace-labels)
+  - [Apply labels to an existing namespace](#apply-labels-to-an-existing-namespace)
+  - [Why use different levels per mode](#why-use-different-levels-per-mode)
+  - [Progression strategy](#progression-strategy)
 - [SecurityContext Fields](#securitycontext-fields)
   - [runAsNonRoot](#runasnonroot)
   - [readOnlyRootFilesystem](#readonlyrootfilesystem)
@@ -18,11 +27,27 @@
   - [seccompProfile](#seccompprofile)
   - [allowPrivilegeEscalation](#allowprivilegeescalation)
 - [Common Violations and Fixes](#common-violations-and-fixes)
+  - [Decoding the error](#decoding-the-error)
 - [Exemptions](#exemptions)
+  - [Namespace exemptions (most common)](#namespace-exemptions-most-common)
+  - [Per-namespace exemption via label](#per-namespace-exemption-via-label)
 - [Migrating from PSP to PSS](#migrating-from-psp-to-pss)
+  - [Step 1 — Audit your existing PSPs](#step-1--audit-your-existing-psps)
+  - [Step 2 — Map PSP settings to PSS levels](#step-2--map-psp-settings-to-pss-levels)
+  - [Step 3 — Add PSA labels in audit/warn mode first](#step-3--add-psa-labels-in-auditwarn-mode-first)
+  - [Step 4 — Review audit logs for violations](#step-4--review-audit-logs-for-violations)
+  - [Step 5 — Fix violations and promote to enforce](#step-5--fix-violations-and-promote-to-enforce)
+  - [Step 6 — Remove PSP resources](#step-6--remove-psp-resources)
 - [PSS with Kyverno/OPA](#pss-with-kyvernoopa)
+  - [Kyverno (recommended for k3s)](#kyverno-recommended-for-k3s)
+  - [OPA/Gatekeeper](#opagatekeeper)
+  - [The relationship between PSS and Kyverno/OPA](#the-relationship-between-pss-and-kyvernoopa)
 - [Common Patterns for Secure Pods](#common-patterns-for-secure-pods)
+  - [Minimal web application](#minimal-web-application)
+  - [Namespace hardening template](#namespace-hardening-template)
+  - [Checking compliance](#checking-compliance)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -129,7 +154,7 @@ Restricted **requires:**
 - `runAsNonRoot: true`
 - `seccompProfile.type: RuntimeDefault` or `Localhost`
 - `allowPrivilegeEscalation: false`
-- `capabilities.drop: [ALL]` — no capability additions allowed
+- `capabilities.drop: [ALL]` — the only capability that may be added back is `NET_BIND_SERVICE`
 - Volume types limited to an allowlist (ConfigMap, downwardAPI, emptyDir, projected, PVC, ephemeral)
 
 Restricted **does not require** (but recommends):
@@ -189,7 +214,7 @@ graph LR
 
 ## Pod Security Admission — How It Works
 
-PSA operates as a built-in admission webhook that intercepts pod creation and modification requests. It reads the PSS labels on the target namespace and evaluates the incoming pod spec against the corresponding policy level.
+PSA is a built-in admission plugin of the API server (not a webhook) that intercepts pod creation and modification requests. It reads the PSS labels on the target namespace and evaluates the incoming pod spec against the corresponding policy level.
 
 ```mermaid
 flowchart TD
@@ -229,11 +254,11 @@ flowchart TD
 
 You can set each mode to a **different level**. A common migration progression:
 
-```
-audit=restricted           # Step 1: discover violations silently
-→ warn=restricted          # Step 2: notify developers via warnings
-→ enforce=baseline         # Step 3: block the most dangerous pods
-→ enforce=restricted       # Step 4: full hardening
+```mermaid
+flowchart LR
+    S1["Step 1<br/>audit=restricted<br/>discover violations silently"] --> S2["Step 2<br/>warn=restricted<br/>notify developers"]
+    S2 --> S3["Step 3<br/>enforce=baseline<br/>block the most dangerous pods"]
+    S3 --> S4["Step 4<br/>enforce=restricted<br/>full hardening"]
 ```
 
 ```mermaid
@@ -305,7 +330,7 @@ kubectl get namespace my-app -o yaml | grep pod-security
 # Dry-run to see which existing pods would violate a policy before enforcing
 kubectl label namespace my-app \
   pod-security.kubernetes.io/enforce=restricted \
-  --dry-run=server
+  --overwrite --dry-run=server
 ```
 
 ### Why use different levels per mode
@@ -374,7 +399,7 @@ securityContext:
   fsGroup: 2000           # volume files owned by this GID
 ```
 
-- `runAsNonRoot: true` causes the runtime to reject containers whose image would run as UID 0.
+- `runAsNonRoot: true` makes the kubelet refuse to start containers whose image would run as UID 0.
 - The image must have a non-root `USER` instruction, or `runAsUser` must be set to a non-zero value.
 - `fsGroup` ensures mounted volumes are writable by the group — important for shared volumes between init containers and app containers.
 
@@ -424,7 +449,7 @@ Common capabilities and when they are needed:
 | `SYS_ADMIN` | Almost everything dangerous — avoid |
 | `NET_ADMIN` | Network configuration — CNI plugins only |
 
-For the **Restricted** PSS level, `capabilities.drop: [ALL]` is required and no add is allowed.
+For the **Restricted** PSS level, `capabilities.drop: [ALL]` is required, and `NET_BIND_SERVICE` is the only capability that may be added.
 
 ### seccompProfile
 
@@ -497,7 +522,7 @@ Some workloads (monitoring agents, storage drivers, CNI pods) legitimately need 
 
 ### Namespace exemptions (most common)
 
-The `kube-system` namespace must be exempted, or k3s internal components (Traefik, CoreDNS, Flannel) will fail admission. k3s handles this automatically for `kube-system`, `kube-public`, and `kube-node-lease`.
+k3s sets no PSA defaults or exemptions of its own. `kube-system` works out of the box only because the cluster-wide default level is `privileged`. As soon as you raise the cluster default (for example `enforce: baseline` in the file below), you must exempt `kube-system` yourself, or k3s components such as Traefik and the local-path helper pods can fail admission.
 
 PodSecurity and NodeRestriction are enabled by default in the API server, so no plugin flag is needed. To change the cluster-wide PSA defaults and exemptions, point the API server at an admission configuration file (the same approach the k3s CIS hardening guide uses):
 
@@ -552,7 +577,7 @@ kubectl label namespace monitoring \
   --overwrite
 ```
 
-> **Note:** The `kube-system` namespace must always be exempted or k3s internal components (Traefik, CoreDNS, etc.) will fail admission. k3s handles this automatically.
+> **Note:** When you set stricter cluster defaults, list `kube-system` in `exemptions.namespaces` (as above) or label it `enforce=privileged`. k3s does not do this for you.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -598,7 +623,7 @@ done
 
 ```bash
 # Grep audit log for PSA-generated annotations (if audit logging is enabled)
-sudo grep 'pod-security' /var/log/kubernetes/audit.log | jq .
+sudo grep 'pod-security' /var/lib/rancher/k3s/server/logs/audit.log | jq .
 ```
 
 ### Step 5 — Fix violations and promote to enforce
@@ -610,8 +635,8 @@ After fixing all workloads to comply with the target level, promote from `audit`
 Once all namespaces are on PSA enforce and workloads are running correctly, remove PSP objects:
 
 ```bash
-# After upgrading to k3s 1.25+, PSP objects are automatically removed
-# On older clusters before upgrading:
+# From k3s 1.25 the PodSecurityPolicy API is no longer served, so do this
+# on the older cluster before upgrading:
 kubectl delete psp --all
 ```
 
@@ -648,7 +673,6 @@ kind: ClusterPolicy
 metadata:
   name: require-approved-registry
 spec:
-  validationFailureAction: Enforce
   rules:
     - name: check-registry
       match:
@@ -656,6 +680,7 @@ spec:
           - resources:
               kinds: [Pod]
       validate:
+        failureAction: Enforce   # rule-level; spec.validationFailureAction is deprecated
         message: "Images must come from registry.company.com"
         pattern:
           spec:
@@ -758,7 +783,8 @@ kubectl get deployment secure-webapp -n my-app -o yaml | \
 kubectl get namespaces -o custom-columns=\
 'NAME:.metadata.name,ENFORCE:.metadata.labels.pod-security\.kubernetes\.io/enforce,WARN:.metadata.labels.pod-security\.kubernetes\.io/warn'
 
-# Use kubescape for a comprehensive PSS audit
+# Use kubescape for a broader hardening scan (the NSA-CISA framework; it
+# overlaps with PSS but is not a PSS audit)
 kubescape scan framework nsa --include-namespaces my-app
 ```
 
@@ -841,7 +867,7 @@ kubectl run bad-pod-2 \
 # Expected: Forbidden error
 
 # Check audit events (if audit logging is enabled)
-# grep 'pod-security' /var/log/kubernetes/audit.log
+# sudo grep 'pod-security' /var/lib/rancher/k3s/server/logs/audit.log
 
 # Clean up
 kubectl delete namespace pss-demo
@@ -849,6 +875,7 @@ kubectl delete namespace pss-demo
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

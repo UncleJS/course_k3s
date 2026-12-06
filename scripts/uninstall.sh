@@ -31,7 +31,7 @@ for svc in "${SERVICES[@]}"; do
 done
 
 # Containers (by label, plus the fixed name).
-podman ps -a --filter "$LBL" --format '{{.ID}}' | xargs -r podman rm -f >/dev/null
+podman ps -a --filter "$LBL" --format '{{.ID}}' | xargs -r podman rm -f >/dev/null 2>&1 || true
 podman rm -f "$CONTAINER_NAME" "$SMOKE_CONTAINER" >/dev/null 2>&1 || true
 # Built image and its intermediate layers (the build cache of rootless podman):
 # every layer after the Containerfile's LABEL step carries the repo label.
@@ -42,13 +42,20 @@ podman image rm -f "$IMAGE" >/dev/null 2>&1 || true
 podman images -a --filter dangling=true --filter "$LBL" --format '{{.ID}}' | sort -u \
   | xargs -r podman rmi -f >/dev/null 2>&1 || true
 
-# Third-party images pulled for this repo (build base, k3s).
+# Third-party images pulled for this repo (build base, k3s). A JOB run shares
+# them with the main checkout and other jobs, so it leaves them alone.
+[[ -n "$JOB" ]] && log "kept ${PULLED_IMAGES[*]}: shared with the main checkout (JOB=$JOB)"
 for img in "${PULLED_IMAGES[@]}"; do
+  [[ -z "$JOB" ]] || break
   podman image exists "$img" || continue
   if [[ -n "$(podman ps -a --filter "ancestor=$img" --format '{{.ID}}')" ]]; then
     log "kept $img: still used by another container"
-  elif ! podman rmi "$img" >/dev/null 2>&1; then
-    log "kept $img: still referenced by another image"
+  elif ! err="$(podman rmi "$img" 2>&1 >/dev/null)"; then
+    if [[ "$err" == *"in use"* || "$err" == *"has dependent"* || "$err" == *"child images"* ]]; then
+      log "kept $img: still referenced by another image"
+    else
+      log "could not remove $img: $err"
+    fi
   else
     log "removed $img"
   fi
@@ -56,8 +63,8 @@ done
 
 if [[ $PURGE -eq 1 ]]; then
   for v in "${VOLUMES[@]}"; do
-    podman volume rm -f "$v" >/dev/null 2>&1 || true
-    log "removed volume $v"
+    podman volume exists "$v" || continue
+    if podman volume rm -f "$v" >/dev/null 2>&1; then log "removed volume $v"; else log "could not remove volume $v"; fi
   done
 else
   log "kept volumes ${VOLUMES[*]} (use --purge)"
@@ -65,6 +72,8 @@ fi
 
 if [[ $RMQ -eq 1 ]]; then
   for u in "${UNITS[@]}"; do rm -f "$QUADLET_DST_DIR/$u"; done
+  # Remove the unit directory too if this repo left it empty (install.sh may have created it).
+  rmdir --ignore-fail-on-non-empty "$QUADLET_DST_DIR" 2>/dev/null || true
   systemctl --user daemon-reload
   systemctl --user reset-failed "${SERVICES[@]}" 2>/dev/null || true
   log "removed Quadlet units from $QUADLET_DST_DIR"
@@ -75,20 +84,21 @@ fi
 # Leftover check.
 left=0
 chk() { local what="$1" out="$2"; if [[ -n "$out" ]]; then log "LEFTOVER $what: $out"; left=1; fi; }
-chk containers "$(podman ps -a --filter "$LBL" --format '{{.Names}}'; podman ps -a --filter "name=course-k3s" --format '{{.Names}}')"
+chk containers "$(podman ps -a --filter "$LBL" --format '{{.Names}}'; podman ps -a --filter "name=$NAME_RE" --format '{{.Names}}')"
 chk pods "$(podman pod ls --filter "$LBL" --format '{{.Name}}')"
 chk images "$(podman images -a --filter "$LBL" --format '{{.Repository}}:{{.Tag}} {{.ID}}')"
+[[ -n "$JOB" ]] || chk pulled-images "$(for img in "${PULLED_IMAGES[@]}"; do podman image exists "$img" && [[ -z "$(podman ps -a --filter "ancestor=$img" --format '{{.ID}}')" ]] && echo "$img"; done || true)"
 chk networks "$(podman network ls --filter "$LBL" --format '{{.Name}}')"
-chk secrets "$(podman secret ls --format '{{.Name}}' | grep '^course-k3s' || true)"
-if [[ $PURGE -eq 1 ]]; then chk volumes "$(podman volume ls --format '{{.Name}}' | grep 'course-k3s' || true)"; fi
+chk secrets "$(podman secret ls --format '{{.Name}}' | grep -E "$NAME_RE" || true)"
+if [[ $PURGE -eq 1 ]]; then chk volumes "$(podman volume ls --format '{{.Name}}' | grep -E "$NAME_RE" || true)"; fi
 if [[ $RMQ -eq 1 ]]; then
-  chk units "$(compgen -G "$QUADLET_DST_DIR/course-k3s*" || true)"
+  chk units "$(for u in "${UNITS[@]}"; do [[ -e "$QUADLET_DST_DIR/$u" ]] && echo "$u"; done || true)"
 fi
 # systemd user units still loaded (generated services, failed leftovers).
-chk systemd-units "$(systemctl --user list-units --all --no-legend --plain "$UNIT_GLOB" 2>/dev/null | awk '{print $1}' || true)"
+chk systemd-units "$(systemctl --user list-units --all --no-legend --plain "${SERVICES[@]}" 2>/dev/null | awk '{print $1}' || true)"
 if [[ $left -ne 0 ]]; then
   [[ $PURGE -eq 1 && $RMQ -eq 1 ]] && die "leftovers remain"
   log "leftovers listed above are expected without --purge/--remove-quadlets"
 else
-  log "clean: nothing from course_k3s remains (apart from what is reported as kept)"
+  log "clean: nothing from $REPO_LABEL_VAL remains (apart from what is reported as kept)"
 fi

@@ -370,7 +370,7 @@ spec:
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1          # parallelism: 1
-      maxUnavailable: 0    # failure_action: rollback equivalent — never remove old Pod before new is ready
+      maxUnavailable: 0    # never remove an old Pod before the new one is ready (a failed rollout is undone with: kubectl rollout undo)
   template:
     metadata:
       labels:
@@ -443,7 +443,7 @@ spec:
                   key: app-secret-key
           ports:
             - containerPort: 3000
-          # Docker Compose: healthcheck (wget /health)
+          # Docker Compose: healthcheck (the app's /health endpoint)
           livenessProbe:
             httpGet:
               path: /health
@@ -453,7 +453,7 @@ spec:
             timeoutSeconds: 5
           readinessProbe:
             httpGet:
-              path: /ready
+              path: /health
               port: 3000
             initialDelaySeconds: 5
             periodSeconds: 5

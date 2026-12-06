@@ -8,16 +8,49 @@
 1. [Diagnostic Decision Tree](#diagnostic-decision-tree)
 2. [Log Source Map](#log-source-map)
 3. [k3s System Logs — journalctl](#k3s-system-logs--journalctl)
+   - [Basic Usage](#basic-usage)
+   - [Agent Node Logs](#agent-node-logs)
+   - [Log Levels](#log-levels)
+   - [What to Look For in k3s Logs](#what-to-look-for-in-k3s-logs)
+   - [Common k3s Log Messages and Their Meaning](#common-k3s-log-messages-and-their-meaning)
 4. [Pod Logs — kubectl logs](#pod-logs--kubectl-logs)
+   - [Basic Usage](#basic-usage-1)
+   - [Essential Flags](#essential-flags)
+   - [Init Container Logs](#init-container-logs)
+   - [Multi-Pod Log Streaming](#multi-pod-log-streaming)
+   - [Getting Logs for Completed / Evicted Pods](#getting-logs-for-completed--evicted-pods)
 5. [Pod Log Lifecycle](#pod-log-lifecycle)
+   - [Log File Location on Node](#log-file-location-on-node)
+   - [When Logs Are Lost](#when-logs-are-lost)
 6. [Kubernetes Events](#kubernetes-events)
+   - [Basic Commands](#basic-commands)
+   - [Sorting Events by Most Recent First](#sorting-events-by-most-recent-first)
+   - [Custom Columns for Events](#custom-columns-for-events)
+   - [Important Event Reasons and Their Meaning](#important-event-reasons-and-their-meaning)
 7. [Node Logs and dmesg](#node-logs-and-dmesg)
+   - [dmesg — Kernel Ring Buffer](#dmesg--kernel-ring-buffer)
+   - [journalctl for Node-Level Issues](#journalctl-for-node-level-issues)
+   - [When to Check Node Logs](#when-to-check-node-logs)
+   - [Checking Node Conditions](#checking-node-conditions)
 8. [Audit Logging in k3s](#audit-logging-in-k3s)
+   - [Enabling Audit Logging in k3s](#enabling-audit-logging-in-k3s)
+   - [Reading Audit Logs](#reading-audit-logs)
+   - [Example Audit Policy for Compliance](#example-audit-policy-for-compliance)
 9. [Container Runtime Logs — containerd](#container-runtime-logs--containerd)
 10. [Structured Log Querying with jq](#structured-log-querying-with-jq)
+   - [Practical jq Examples](#practical-jq-examples)
+   - [Parsing k3s Journal Logs as JSON](#parsing-k3s-journal-logs-as-json)
+   - [Using kubectl with Custom Columns](#using-kubectl-with-custom-columns)
 11. [Log Aggregation with Loki (Preview)](#log-aggregation-with-loki-preview)
+   - [How Loki Works](#how-loki-works)
+   - [Installing Loki + Alloy on k3s](#installing-loki--alloy-on-k3s)
+   - [Querying Logs with LogQL](#querying-logs-with-logql)
+   - [Alloy Configuration for k3s](#alloy-configuration-for-k3s)
 12. [Cluster-Level Logging Options](#cluster-level-logging-options)
+   - [Popular Stacks](#popular-stacks)
+   - [Fluent Bit (Lightweight Alternative)](#fluent-bit-lightweight-alternative)
 13. [Command Reference Table](#command-reference-table)
+14. [Further Reading](#further-reading)
 
 ---
 
@@ -83,7 +116,7 @@ graph LR
         C2["kubectl logs pod-name"]
         C3["kubectl get events -A"]
         C4["dmesg -T or journalctl -k"]
-        C5["cat /var/log/k3s-audit.log"]
+        C5["cat /var/lib/rancher/k3s/server/logs/audit.log"]
         C6["k3s crictl logs container-id"]
     end
 
@@ -311,7 +344,7 @@ sequenceDiagram
     Note over Node: /var/log/pods/ns/pod/container/0.log
     K8s->>Node: reads log file via kubelet API
     Note over Node: Log retained while pod exists
-    Note over Node: Rotation: default 10 files / 100 MiB per container
+    Note over Node: Rotation: kubelet default 5 files / 10 MiB per container
     Note over Node: Deleted when pod is GC'd
 ```
 
@@ -407,7 +440,7 @@ kubectl get events -A -o custom-columns=\
 | `Failed` | Warning | Container or operation failed |
 | `FailedScheduling` | Warning | Scheduler could not place the pod |
 | `FailedMount` | Warning | Volume mount failed |
-| `OOMKilling` | Warning | Container OOM killed |
+| `OOMKilling` | Warning | Container OOM killed (only if node-problem-detector is installed; otherwise check `dmesg` and the pod's `lastState`) |
 | `EvictionThresholdMet` | Warning | Node under memory/disk pressure |
 | `NodeNotReady` | Warning | Node reporting not ready |
 | `Unhealthy` | Warning | Readiness/liveness probe failed |
@@ -454,7 +487,8 @@ sudo journalctl -k -b
 sudo journalctl -k | grep -i "oom\|out of memory"
 
 # Systemd unit failures
-sudo journalctl -p err -b
+systemctl --failed
+sudo journalctl -p err -b --no-pager | tail -50
 
 # Disk / filesystem errors
 sudo journalctl -b | grep -iE "ext4|xfs|btrfs|I/O error|disk full"
@@ -505,16 +539,8 @@ k3s passes audit flags directly to the embedded kube-apiserver via the `--kube-a
 apiVersion: audit.k8s.io/v1
 kind: Policy
 rules:
-  # Log all requests at the Metadata level (who, what resource, response code — no request body)
-  - level: Metadata
-    omitStages:
-      - RequestReceived
-
-  # Log full RequestResponse for Secrets and ConfigMaps (captures data changes)
-  - level: RequestResponse
-    resources:
-      - group: ""
-        resources: ["secrets", "configmaps"]
+  # Rules are checked in order and the FIRST match wins,
+  # so the specific rules come before the catch-all.
 
   # Ignore noisy read-only requests from system components
   - level: None
@@ -527,15 +553,41 @@ rules:
       - "/readyz*"
       - "/livez*"
       - "/metrics"
+
+  # Secrets: Metadata only. RequestResponse would write secret values
+  # into the audit log in plain text.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets"]
+    omitStages:
+      - RequestReceived
+
+  # ConfigMap changes: log the full request and response
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources: ["configmaps"]
+    verbs: ["create", "update", "patch", "delete"]
+    omitStages:
+      - RequestReceived
+
+  # Everything else at the Metadata level (who, what resource, response code)
+  - level: Metadata
+    omitStages:
+      - RequestReceived
 ```
 
 **Step 2: Configure k3s to use the audit policy.**
 
 ```bash
-# Create the k3s configuration file (or add to existing)
-cat >> /etc/rancher/k3s/config.yaml <<'EOF'
+# Use a drop-in file: appending to config.yaml can create a duplicate
+# kube-apiserver-arg key. (If config.yaml already has kube-apiserver-arg,
+# use "kube-apiserver-arg+:" here so the lists are merged.)
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/50-audit.yaml > /dev/null <<'EOF'
 kube-apiserver-arg:
-  - "audit-log-path=/var/log/k3s-audit.log"
+  - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
   - "audit-policy-file=/etc/k3s/audit-policy.yaml"
   - "audit-log-maxage=30"       # Keep audit logs for 30 days
   - "audit-log-maxbackup=10"    # Keep 10 rotated audit log files
@@ -548,8 +600,8 @@ sudo systemctl restart k3s
 **Step 3: Verify audit logging is active.**
 
 ```bash
-ls -la /var/log/k3s-audit.log
-sudo tail -5 /var/log/k3s-audit.log | jq .
+sudo ls -la /var/lib/rancher/k3s/server/logs/audit.log
+sudo tail -5 /var/lib/rancher/k3s/server/logs/audit.log | jq .
 ```
 
 ### Reading Audit Logs
@@ -559,15 +611,15 @@ Audit log entries are JSON objects, one per line. Key fields:
 ```bash
 # Who deleted something in the last hour?
 sudo jq 'select(.verb == "delete") | {time: .requestReceivedTimestamp, user: .user.username, resource: .objectRef.resource, name: .objectRef.name}' \
-  /var/log/k3s-audit.log
+  /var/lib/rancher/k3s/server/logs/audit.log
 
 # All failed requests (responseStatus.code >= 400)
 sudo jq 'select(.responseStatus.code >= 400) | {time: .requestReceivedTimestamp, code: .responseStatus.code, user: .user.username, url: .requestURI}' \
-  /var/log/k3s-audit.log
+  /var/lib/rancher/k3s/server/logs/audit.log
 
 # Who created or modified Secrets?
 sudo jq 'select(.objectRef.resource == "secrets" and (.verb == "create" or .verb == "update" or .verb == "patch"))' \
-  /var/log/k3s-audit.log
+  /var/lib/rancher/k3s/server/logs/audit.log
 ```
 
 ### Example Audit Policy for Compliance
@@ -577,14 +629,19 @@ sudo jq 'select(.objectRef.resource == "secrets" and (.verb == "create" or .verb
 apiVersion: audit.k8s.io/v1
 kind: Policy
 rules:
-  - level: RequestResponse
-    users: ["admin"]          # Full audit trail for admin users
-  - level: Metadata
-    verbs: ["create", "update", "patch", "delete"]  # All mutations
+  # First match wins: put exclusions and the secrets rule first
   - level: None
     resources:
       - group: ""
         resources: ["events"]   # Events are noisy, skip them
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets"]  # Never log secret values
+  - level: RequestResponse
+    users: ["admin"]          # Full audit trail for admin users
+  - level: Metadata
+    verbs: ["create", "update", "patch", "delete"]  # All mutations
   - level: Metadata             # Everything else at metadata level
 ```
 
@@ -860,21 +917,21 @@ helm install fluent-bit fluent/fluent-bit \
 | Watch events live | `kubectl get events -A -w` |
 | k3s server logs | `sudo journalctl -u k3s -f` |
 | k3s agent logs | `sudo journalctl -u k3s-agent -f` |
-| k3s error logs only | `sudo journalctl -u k3s -p err` |
+| k3s error lines only | `sudo journalctl -u k3s --no-pager \| grep -E 'level=(error\|fatal)'` |
 | Kernel OOM messages | `dmesg -T | grep -i oom` |
 | Node conditions | `kubectl describe node <node> | grep -A20 Conditions` |
 | List CRI containers | `sudo k3s crictl ps -a` |
 | CRI container logs | `sudo k3s crictl logs <container-id>` |
 | CRI image list | `sudo k3s crictl images` |
 | Pod restart counts | `kubectl get pods -A -o json | jq '...'` |
-| Audit log (recent) | `sudo tail -f /var/log/k3s-audit.log | jq .` |
+| Audit log (recent) | `sudo tail -f /var/lib/rancher/k3s/server/logs/audit.log | jq .` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 
 ## Further Reading
 
-- [k3s — Troubleshooting](https://docs.k3s.io/installation/troubleshooting)
+- [k3s — Troubleshooting](https://docs.k3s.io/known-issues)
 - [Kubernetes — Troubleshooting Applications](https://kubernetes.io/docs/tasks/debug/debug-application/)
 - [Troubleshooting Cheatsheet](../cheatsheets/troubleshooting-cheatsheet.md)
 

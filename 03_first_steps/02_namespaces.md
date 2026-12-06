@@ -9,13 +9,28 @@
 
 - [What Are Namespaces?](#what-are-namespaces)
 - [Namespace-Scoped vs Cluster-Scoped Resources](#namespace-scoped-vs-cluster-scoped-resources)
+  - [Comprehensive Resource Scope Table](#comprehensive-resource-scope-table)
+  - [Practical Implication](#practical-implication)
 - [Default Namespaces in k3s](#default-namespaces-in-k3s)
+  - [What Lives in Each Default Namespace](#what-lives-in-each-default-namespace)
 - [Creating Namespaces](#creating-namespaces)
+  - [Namespace YAML template](#namespace-yaml-template)
+  - [Namespace Labels for Pod Security Standards](#namespace-labels-for-pod-security-standards)
 - [Working with Namespaces](#working-with-namespaces)
+  - [kubens — Namespace Switcher](#kubens--namespace-switcher)
 - [Resource Isolation with Namespaces](#resource-isolation-with-namespaces)
 - [Cross-Namespace Communication](#cross-namespace-communication)
+  - [DNS Search Domains](#dns-search-domains)
 - [Namespace Quotas and LimitRanges](#namespace-quotas-and-limitranges)
+  - [ResourceQuota](#resourcequota)
+  - [LimitRange](#limitrange)
+  - [ResourceQuota + LimitRange Together](#resourcequota--limitrange-together)
 - [Namespace-Based Multi-Tenancy Patterns](#namespace-based-multi-tenancy-patterns)
+  - [Pattern 1: By Environment](#pattern-1-by-environment)
+  - [Pattern 2: By Team](#pattern-2-by-team)
+  - [Pattern 3: By Application (Recommended for microservices)](#pattern-3-by-application-recommended-for-microservices)
+  - [Pattern 4: Combination (team-environment)](#pattern-4-combination-team-environment)
+  - [Multi-Tenancy Trade-offs Table](#multi-tenancy-trade-offs-table)
 - [Namespace Best Practices](#namespace-best-practices)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
@@ -40,25 +55,25 @@ graph TB
         SC["StorageClass: local-path"]
         CR["ClusterRole"]
 
-        subgraph "namespace: dev"
+        subgraph dev ["namespace: dev"]
             D_APP["app-v2 Deployment"]
             D_DB["postgres StatefulSet"]
             D_SVC["Service: api"]
             D_CM["ConfigMap: app-config"]
         end
-        subgraph "namespace: staging"
+        subgraph staging ["namespace: staging"]
             S_APP["app-v1 Deployment"]
             S_DB["postgres StatefulSet"]
             S_SVC["Service: api"]
             S_CM["ConfigMap: app-config"]
         end
-        subgraph "namespace: prod"
+        subgraph prod ["namespace: prod"]
             P_APP["app-v1 Deployment"]
             P_DB["postgres StatefulSet"]
             P_SVC["Service: api"]
             P_PVC["PVC: db-data"]
         end
-        subgraph "namespace: kube-system"
+        subgraph ks ["namespace: kube-system"]
             CORE["CoreDNS"]
             TR["Traefik"]
             LP["local-path-provisioner"]
@@ -68,7 +83,7 @@ graph TB
     style dev fill:#dcfce7
     style staging fill:#fef3c7
     style prod fill:#fee2e2
-    style "kube-system" fill:#e0e7ff
+    style ks fill:#e0e7ff
 ```
 
 The key insight: **resources with the same name can coexist in different namespaces**. A `ConfigMap` named `app-config` can exist independently in `dev`, `staging`, and `prod` with different values. A `Deployment` named `api` in `dev` is completely separate from `api` in `prod`. This is what makes namespace-based isolation practical.
@@ -135,7 +150,7 @@ graph TB
 | ServiceAccount | MutatingWebhookConfiguration |
 | Ingress | APIService |
 | NetworkPolicy | PriorityClass |
-| Role | RuntimeClass |
+| Role | ValidatingAdmissionPolicy |
 | RoleBinding | CSIDriver |
 | ResourceQuota | CSINode |
 | LimitRange | VolumeAttachment |
@@ -377,7 +392,7 @@ flowchart LR
 **What namespace isolation does NOT provide:**
 - **Network isolation:** By default, pods in any namespace can reach pods in any other namespace. You must apply NetworkPolicy to restrict this.
 - **Security isolation:** A pod with `hostNetwork: true` or a privileged container can escape namespace boundaries at the OS level
-- **Storage isolation:** PersistentVolumes are cluster-scoped; a PVC in `production` can bind to a PV that was provisioned for a deleted `staging` PVC
+- **Storage isolation:** PersistentVolumes are cluster-scoped, and anyone who can create PVs (or a pod with `hostPath`) can reach data on a node regardless of namespace. A `Released` PV keeps its old `claimRef` and is not rebound to a new claim automatically, but an admin can clear that reference and hand the data to a PVC in another namespace
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -413,7 +428,7 @@ wget -qO- http://api.backend/health
 
 ### DNS Search Domains
 
-CoreDNS configures each pod's DNS search path to include:
+The kubelet writes each pod's `/etc/resolv.conf`, and its DNS search path includes:
 1. `<pod-namespace>.svc.cluster.local`
 2. `svc.cluster.local`
 3. `cluster.local`
@@ -479,7 +494,7 @@ kubectl describe resourcequota production-quota -n production
 # requests.memory          2Gi   8Gi
 ```
 
-**Important:** When a ResourceQuota is active in a namespace, **every Pod must specify resource requests and limits**. Pods without requests/limits will be rejected. This is often an unexpected side effect of adding a quota.
+**Important:** When a ResourceQuota on compute resources (`requests.cpu`, `limits.memory`, …) is active in a namespace, **every Pod must have a value for each resource the quota tracks**. Pods without them are rejected, unless a LimitRange in the namespace fills in defaults. This is often an unexpected side effect of adding a quota.
 
 ### LimitRange
 
@@ -732,10 +747,12 @@ This means your namespace boundary is also your team/environment/application bou
 | Too many or too few namespaces | Both extremes cause problems; design the structure deliberately |
 
 ```bash
-# Fix stuck namespace (remove finalizers)
-kubectl patch namespace stuck-ns \
-  -p '{"spec":{"finalizers":[]}}' \
-  --type=merge
+# Fix stuck namespace (last resort: remove the namespace finalizer).
+# spec.finalizers can only be changed through the /finalize subresource.
+# First look for the resources that are blocking deletion and fix those.
+kubectl get namespace stuck-ns -o json \
+  | jq '.spec.finalizers = []' \
+  | kubectl replace --raw "/api/v1/namespaces/stuck-ns/finalize" -f -
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

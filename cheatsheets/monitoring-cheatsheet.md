@@ -10,6 +10,7 @@
 
 - [Prometheus Stack Install](#prometheus-stack-install)
 - [Key PromQL Queries](#key-promql-queries)
+  - [Useful PromQL Patterns](#useful-promql-patterns)
 - [kubectl for Monitoring Resources](#kubectl-for-monitoring-resources)
 - [Grafana Access](#grafana-access)
 - [PrometheusRule Template](#prometheusrule-template)
@@ -33,7 +34,7 @@ kubectl -n monitoring create secret generic grafana-admin \
   --from-literal=admin-user=admin --from-literal=admin-password="$(openssl rand -base64 24)"
 
 # Install kube-prometheus-stack (Prometheus + Grafana + Alertmanager + node-exporter)
-helm install prometheus prometheus-community/kube-prometheus-stack \
+helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   --version 94.5.0 \
   --namespace monitoring \
   --set grafana.admin.existingSecret=grafana-admin \
@@ -44,13 +45,13 @@ helm install prometheus prometheus-community/kube-prometheus-stack \
   --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage=50Gi
 
 # Install with values file
-helm install prometheus prometheus-community/kube-prometheus-stack \
+helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   --version 94.5.0 -n monitoring --create-namespace \
   -f prometheus-values.yaml
 
 # Upgrade (CRDs are NOT upgraded by Helm: apply the new chart version's CRDs
 # with `kubectl apply --server-side` first, see the chart README)
-helm upgrade prometheus prometheus-community/kube-prometheus-stack \
+helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   --version 94.5.0 -n monitoring -f prometheus-values.yaml
 
 # Check CRDs installed
@@ -64,7 +65,7 @@ kubectl get crd | grep monitoring.coreos.com
 | Query | Description |
 |-------|-------------|
 | `up` | All scrape targets (1=up, 0=down) |
-| `up{job="kubernetes-nodes"}` | Node scrape health |
+| `up{job="node-exporter"}` | Node scrape health |
 | `node_cpu_seconds_total` | CPU time by mode |
 | `100 - (avg by(instance)(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)` | CPU usage % per node |
 | `node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes * 100` | Available memory % |
@@ -107,7 +108,8 @@ rate(node_network_transmit_bytes_total{device!="lo"}[5m])
 # PVC usage %
 (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) * 100
 
-# Etcd leader exists
+# Etcd leader exists (embedded etcd only; k3s does not expose etcd metrics to
+# Prometheus by default, enable it with the etcd-expose-metrics server option)
 etcd_server_has_leader == 1
 ```
 
@@ -131,7 +133,7 @@ kubectl logs -n monitoring -l app.kubernetes.io/name=grafana
 kubectl get pods -n monitoring -l app.kubernetes.io/name=alertmanager
 
 # Node exporter
-kubectl get pods -n monitoring -l app.kubernetes.io/name=node-exporter
+kubectl get pods -n monitoring -l app.kubernetes.io/name=prometheus-node-exporter
 
 # PVCs
 kubectl get pvc -n monitoring
@@ -148,7 +150,8 @@ kubectl get podmonitors -n monitoring
 kubectl get scrapeconfigs -n monitoring
 
 # Check Prometheus targets via API
-kubectl exec -n monitoring deploy/prometheus-kube-prometheus-prometheus \
+# Prometheus runs as a StatefulSet pod created by the operator, not a Deployment
+kubectl exec -n monitoring prometheus-kube-prometheus-stack-prometheus-0 -c prometheus \
   -- wget -qO- localhost:9090/api/v1/targets | python3 -m json.tool | head -50
 ```
 
@@ -158,17 +161,19 @@ kubectl exec -n monitoring deploy/prometheus-kube-prometheus-prometheus \
 
 ```bash
 # Port-forward
-kubectl port-forward svc/prometheus-grafana 3000:80 -n monitoring
-# Visit: http://localhost:3000  (admin/admin or set password)
+kubectl port-forward svc/kube-prometheus-stack-grafana 3000:80 -n monitoring
+# Visit: http://localhost:3000  (user admin, password from the secret below)
 
-# Get admin password
-kubectl get secret prometheus-grafana -n monitoring \
+# Get admin password (course setup: grafana.admin.existingSecret=grafana-admin)
+kubectl get secret grafana-admin -n monitoring \
   -o jsonpath='{.data.admin-password}' | base64 -d
+# Without existingSecret, the chart stores it in <release>-grafana:
+# kubectl get secret kube-prometheus-stack-grafana -n monitoring -o jsonpath='{.data.admin-password}' | base64 -d
 
 # NodePort access (temporary)
-kubectl patch svc prometheus-grafana -n monitoring \
+kubectl patch svc kube-prometheus-stack-grafana -n monitoring \
   -p '{"spec":{"type":"NodePort"}}'
-kubectl get svc prometheus-grafana -n monitoring
+kubectl get svc kube-prometheus-stack-grafana -n monitoring
 
 # Create Ingress for Grafana
 kubectl apply -f - <<'EOF'
@@ -187,7 +192,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: prometheus-grafana
+                name: kube-prometheus-stack-grafana
                 port:
                   number: 80
 EOF
@@ -204,7 +209,7 @@ metadata:
   name: app-alerts
   namespace: monitoring
   labels:
-    release: prometheus   # must match the Prometheus ruleSelector (chart default)
+    release: kube-prometheus-stack   # must match the Prometheus ruleSelector (chart default)
 spec:
   groups:
     - name: app.rules
@@ -280,6 +285,14 @@ spec:
               *Severity:* {{ .Labels.severity }}
             {{ end }}
 
+    # PagerDuty receiver (used by the critical route above)
+    - name: 'pagerduty'
+      pagerdutyConfigs:
+        - routingKey:
+            name: pagerduty-secret
+            key: routing-key
+          sendResolved: true
+
     # Email receiver
     - name: 'email-ops'
       emailConfigs:
@@ -302,7 +315,7 @@ spec:
 
 ```bash
 # Port-forward Alertmanager
-kubectl port-forward svc/prometheus-kube-prometheus-alertmanager 9093:9093 -n monitoring
+kubectl port-forward svc/kube-prometheus-stack-alertmanager 9093:9093 -n monitoring
 
 # Create silence via amtool
 amtool --alertmanager.url=http://localhost:9093 silence add \
@@ -317,13 +330,14 @@ amtool --alertmanager.url=http://localhost:9093 silence query
 # Expire silence
 amtool --alertmanager.url=http://localhost:9093 silence expire <silence-id>
 
-# Via API (curl)
+# Via API (curl); set startsAt/endsAt to the current time and a time after it
+# (a silence whose endsAt is in the past is expired immediately)
 curl -X POST http://localhost:9093/api/v2/silences \
   -H "Content-Type: application/json" \
   -d '{
     "matchers": [{"name": "alertname", "value": "HighErrorRate", "isRegex": false}],
-    "startsAt": "2026-01-01T00:00:00Z",
-    "endsAt": "2026-01-01T02:00:00Z",
+    "startsAt": "2026-12-06T10:00:00Z",
+    "endsAt": "2026-12-06T12:00:00Z",
     "createdBy": "ops",
     "comment": "Investigating"
   }'
@@ -339,6 +353,8 @@ kind: ServiceMonitor
 metadata:
   name: my-app
   namespace: monitoring
+  labels:
+    release: kube-prometheus-stack   # your Helm release name; the chart only selects matching objects
 spec:
   selector:
     matchLabels:
@@ -359,17 +375,17 @@ spec:
 
 ```bash
 # Check Prometheus targets
-kubectl port-forward svc/prometheus-kube-prometheus-prometheus 9090:9090 -n monitoring
+kubectl port-forward svc/kube-prometheus-stack-prometheus 9090:9090 -n monitoring
 # Visit: http://localhost:9090/targets
 
 # Check active alerts
 curl http://localhost:9090/api/v1/alerts | python3 -m json.tool
 
 # Test alert expression (PromQL label values must be double-quoted)
-curl "http://localhost:9090/api/v1/query?query=ALERTS{alertstate=\"firing\"}" | python3 -m json.tool
+curl -sG http://localhost:9090/api/v1/query --data-urlencode 'query=ALERTS{alertstate="firing"}' | python3 -m json.tool
 
 # Check Alertmanager alerts
-kubectl port-forward svc/prometheus-kube-prometheus-alertmanager 9093:9093 -n monitoring
+kubectl port-forward svc/kube-prometheus-stack-alertmanager 9093:9093 -n monitoring
 curl http://localhost:9093/api/v2/alerts | python3 -m json.tool
 
 # Send test alert to Alertmanager

@@ -10,9 +10,14 @@
 
 - [Service Overview](#service-overview)
 - [ClusterIP — Deep Dive](#clusterip--deep-dive)
+  - [How iptables implements ClusterIP](#how-iptables-implements-clusterip)
 - [NodePort — Deep Dive](#nodeport--deep-dive)
+  - [NodePort traffic flow](#nodeport-traffic-flow)
 - [LoadBalancer & Klipper — Deep Dive](#loadbalancer--klipper--deep-dive)
+  - [How Klipper works](#how-klipper-works)
 - [MetalLB: Production Load Balancing](#metallb-production-load-balancing)
+  - [L2 mode (simpler, most common)](#l2-mode-simpler-most-common)
+  - [BGP mode (advanced, data-centre)](#bgp-mode-advanced-data-centre)
 - [ExternalName](#externalname)
 - [Headless Services](#headless-services)
 - [Service Discovery](#service-discovery)
@@ -21,6 +26,9 @@
 - [Multi-Port Services](#multi-port-services)
 - [Common Pitfalls](#common-pitfalls)
 - [Lab](#lab)
+  - [Exercise 1 — Compare all Service types](#exercise-1--compare-all-service-types)
+  - [Exercise 2 — Headless service + DNS](#exercise-2--headless-service--dns)
+  - [Clean up](#clean-up)
 - [Further Reading](#further-reading)
 
 ---
@@ -76,30 +84,32 @@ The default Service type. Only reachable from inside the cluster. Every other Se
 apiVersion: v1
 kind: Service
 metadata:
-  name: my-backend
+  name: demo-clusterip
   namespace: default
 spec:
   selector:
-    app: my-backend
+    app: demo
   ports:
     - name: http
       port: 80          # Port on the Service (ClusterIP)
-      targetPort: 8080  # Port on the Pod
+      targetPort: 80    # Port on the Pod (can differ, e.g. 8080)
       protocol: TCP
   type: ClusterIP       # default — can be omitted
 ```
 
+The lab file `labs/clusterip-service.yaml` contains this Service plus the `demo` Deployment it selects (nginx on port 80).
+
 ```bash
-kubectl apply -f clusterip-service.yaml
-kubectl get svc my-backend
-# NAME         TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
-# my-backend   ClusterIP   10.43.0.55    <none>        80/TCP    5s
+kubectl apply -f labs/clusterip-service.yaml
+kubectl get svc demo-clusterip
+# NAME             TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
+# demo-clusterip   ClusterIP   10.43.0.55    <none>        80/TCP    5s
 
 # Access from another pod (three equivalent forms)
-kubectl exec -it some-pod -- curl http://my-backend             # short DNS name (same namespace)
-kubectl exec -it some-pod -- curl http://my-backend.default     # namespace-qualified
-kubectl exec -it some-pod -- curl http://my-backend.default.svc.cluster.local  # FQDN
-kubectl exec -it some-pod -- curl http://10.43.0.55             # direct ClusterIP
+kubectl exec -it some-pod -- curl http://demo-clusterip             # short DNS name (same namespace)
+kubectl exec -it some-pod -- curl http://demo-clusterip.default     # namespace-qualified
+kubectl exec -it some-pod -- curl http://demo-clusterip.default.svc.cluster.local  # FQDN
+kubectl exec -it some-pod -- curl http://10.43.0.55                 # direct ClusterIP
 ```
 
 ### How iptables implements ClusterIP
@@ -123,7 +133,7 @@ sequenceDiagram
 
 The ClusterIP `10.43.0.55` is never assigned to any network interface — it exists only as an iptables DNAT rule. All load balancing happens in the kernel before any packet leaves the node.
 
-> **iptables vs nftables vs IPVS:** k3s defaults to iptables. Larger clusters can switch to IPVS mode for better performance with thousands of services, since IPVS uses hash tables (O(1)) rather than linear iptables chain traversal.
+> **iptables vs nftables vs IPVS:** k3s defaults to iptables. Larger clusters can switch kube-proxy to **nftables** mode (`--kube-proxy-arg=proxy-mode=nftables`), which uses map lookups instead of linear iptables chain traversal and scales to thousands of services. IPVS mode is deprecated upstream since Kubernetes 1.35; don't choose it for new clusters.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -137,10 +147,10 @@ NodePort extends ClusterIP by binding a port on **every node** in the cluster (i
 apiVersion: v1
 kind: Service
 metadata:
-  name: my-app-nodeport
+  name: demo-nodeport
 spec:
   selector:
-    app: my-app
+    app: demo
   ports:
     - port: 80
       targetPort: 80
@@ -148,11 +158,13 @@ spec:
   type: NodePort
 ```
 
+This is the lab file `labs/nodeport-service.yaml`. It selects the `demo` Deployment from `labs/clusterip-service.yaml`, so apply that first:
+
 ```bash
-kubectl apply -f nodeport-service.yaml
-kubectl get svc my-app-nodeport
-# NAME               TYPE       CLUSTER-IP     PORT(S)        AGE
-# my-app-nodeport    NodePort   10.43.0.88     80:30080/TCP   5s
+kubectl apply -f labs/nodeport-service.yaml
+kubectl get svc demo-nodeport
+# NAME            TYPE       CLUSTER-IP     EXTERNAL-IP   PORT(S)        AGE
+# demo-nodeport   NodePort   10.43.0.88     <none>        80:30080/TCP   5s
 
 # Access from outside the cluster — any node's IP works
 curl http://192.168.1.10:30080   # node 1
@@ -199,44 +211,45 @@ metadata:
   name: my-app-lb
 spec:
   selector:
-    app: my-app
+    app: demo          # the demo Deployment from labs/clusterip-service.yaml
   ports:
-    - port: 80
+    - port: 8080       # not 80: Traefik's LoadBalancer already holds 80 and 443
       targetPort: 80
   type: LoadBalancer
 ```
 
 ```bash
-kubectl apply -f loadbalancer-service.yaml
+# Save the YAML above as my-app-lb.yaml, then:
+kubectl apply -f my-app-lb.yaml
 kubectl get svc my-app-lb
-# NAME        TYPE           CLUSTER-IP    EXTERNAL-IP     PORT(S)        AGE
-# my-app-lb   LoadBalancer   10.43.0.99   192.168.1.10    80:31234/TCP   10s
-#                                         ^^^^^^^^^^^^
-#                                         Klipper assigns the node's IP
+# NAME        TYPE           CLUSTER-IP    EXTERNAL-IP     PORT(S)          AGE
+# my-app-lb   LoadBalancer   10.43.0.99    192.168.1.10    8080:31234/TCP   10s
+# EXTERNAL-IP lists the IP of every node that runs an svclb pod
+# (on a single node, that's the node's own IP)
 
-# Access directly on port 80
-curl http://192.168.1.10:80
+# Access directly on port 8080
+curl http://192.168.1.10:8080
 ```
 
 ### How Klipper works
 
 ```mermaid
 flowchart LR
-    EXT["External Client<br/>http://192.168.1.10:80"] --> HOST["Node network interface<br/>192.168.1.10"]
-    HOST -->|"iptables DNAT :80"| KLIPPER["Klipper LB pod<br/>(DaemonSet)<br/>hostNetwork: true"]
-    KLIPPER -->|"forwards to"| SVC["ClusterIP Service<br/>10.43.0.99:80"]
+    EXT["External Client<br/>http://192.168.1.10:8080"] --> HOST["Node network interface<br/>192.168.1.10"]
+    HOST -->|"hostPort :8080"| KLIPPER["svclb pod<br/>(DaemonSet in kube-system)"]
+    KLIPPER -->|"iptables DNAT"| SVC["ClusterIP Service<br/>10.43.0.99:8080"]
     SVC -->|"iptables DNAT"| P1["Pod 1"]
     SVC -->|"iptables DNAT"| P2["Pod 2"]
 ```
 
-Klipper runs a DaemonSet pod with `hostNetwork: true` — it binds to the node's real IP. When you create a `LoadBalancer` service, Klipper creates a DaemonSet pod on each node that forwards the port. The external IP assigned is the node's IP.
+When you create a `LoadBalancer` service, the ServiceLB controller (Klipper) creates a DaemonSet named `svclb-<service>-<hash>` in `kube-system`. Each svclb pod claims the service port on its node with a **hostPort** (not `hostNetwork`) and uses iptables rules to forward the traffic to the Service's ClusterIP. The Service status then lists the IPs of **all** nodes that run an svclb pod as `EXTERNAL-IP`.
 
 **Klipper limitations:**
 
-- On a single-node cluster: assigns the node's IP — works perfectly
-- On multi-node: runs pods on all nodes but assigns only **one** node's IP as `EXTERNAL-IP`
-- No floating VIP — if the assigned node fails, the external IP becomes unreachable
-- No BGP routing — purely L2/ARP based
+- On a single-node cluster: the node's IP — works perfectly
+- On multi-node: every node's IP is listed; clients (or DNS) must pick one and handle node failure themselves
+- No floating VIP, no ARP announcements and no BGP — Klipper only opens host ports
+- One port per node: a second LoadBalancer Service on the same port leaves its svclb pods `Pending` (for example, ports 80 and 443 are taken by Traefik)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -391,8 +404,9 @@ graph LR
 kubectl exec -it some-pod -- nslookup my-headless
 # Server:    10.43.0.10
 # Name:      my-headless.default.svc.cluster.local
-# Address 1: 10.42.0.5 pod1.my-headless.default.svc.cluster.local
-# Address 2: 10.42.0.6 pod2.my-headless.default.svc.cluster.local
+# Address 1: 10.42.0.5 10-42-0-5.my-headless.default.svc.cluster.local
+# Address 2: 10.42.0.6 10-42-0-6.my-headless.default.svc.cluster.local
+# (Deployment pods get IP-based names; only StatefulSet pods get stable names, see below)
 ```
 
 **StatefulSet + headless service:** When a StatefulSet named `mysql` uses a headless service named `mysql`, each pod gets a stable DNS name:
@@ -431,10 +445,12 @@ my-service.other-namespace.svc                # explicit svc subdomain
 my-service.other-namespace.svc.cluster.local  # fully qualified (FQDN)
 
 # Test DNS from pod
-kubectl run -it --rm dns-test --image=busybox:1.38 --restart=Never -- nslookup kubernetes
-# Server:    10.43.0.10
-# Name:      kubernetes.default.svc.cluster.local
-# Address 1: 10.43.0.1
+kubectl run -it --rm dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- nslookup kubernetes
+# Server:		10.43.0.10
+# Address:	10.43.0.10#53
+#
+# Name:	kubernetes.default.svc.cluster.local
+# Address: 10.43.0.1
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -447,6 +463,7 @@ The **Endpoints** object is the live list of pod IPs backing a Service. It's upd
 
 ```bash
 # View endpoints (pod IPs behind a service)
+# The Endpoints API is deprecated since Kubernetes 1.33: this still works but prints a warning
 kubectl get endpoints my-service
 # NAME         ENDPOINTS                         AGE
 # my-service   10.42.0.5:80,10.42.0.6:80         5m
@@ -524,10 +541,10 @@ Named ports offer an additional benefit: you can reference the port name in Prob
 
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
-| Selector mismatch | Endpoints shows `<none>` | `kubectl get endpoints` + compare selector vs pod labels |
+| Selector mismatch | EndpointSlice ENDPOINTS shows `<unset>` | `kubectl get endpointslices` + compare selector vs pod labels |
 | `port` vs `targetPort` confusion | Connection refused | `port` = service port; `targetPort` = container port |
 | NodePort range violation | Validation error on create | NodePort must be 30000–32767 |
-| Klipper on multi-node | Only one node's IP assigned as EXTERNAL-IP | Disable Klipper (`--disable servicelb`), use MetalLB |
+| Klipper on multi-node | EXTERNAL-IP lists every node's IP; no single VIP and no failover | Disable Klipper (`--disable servicelb`), use MetalLB for a floating VIP |
 | ClusterIP from outside cluster | Connection timeout | ClusterIP is internal-only; use NodePort, LoadBalancer, or Ingress |
 | DNS short name fails cross-namespace | `Name or service not known` | Use full FQDN: `svc.namespace.svc.cluster.local` |
 | `externalTrafficPolicy: Local` with zero local pods | Connections dropped silently | Ensure at least one pod runs on nodes receiving external traffic, or use `Cluster` mode |
@@ -542,10 +559,34 @@ Named ports offer an additional benefit: you can reference the port name in Prob
 ### Exercise 1 — Compare all Service types
 
 ```bash
-# 1. Create a test deployment
-kubectl create deployment echo --image=hashicorp/http-echo:1.0 \
-  --port=5678 -- -text="hello from echo"
-kubectl scale deployment echo --replicas=3
+# 1. Create a test deployment. http-echo needs "-text=..." as an argument;
+#    "kubectl create deployment ... -- <args>" would set the container command
+#    instead, so use a manifest with args:
+kubectl apply -f - <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  labels:
+    app: echo
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: echo
+  template:
+    metadata:
+      labels:
+        app: echo
+    spec:
+      containers:
+        - name: echo
+          image: hashicorp/http-echo:1.0
+          args: ["-text=hello from echo"]
+          ports:
+            - containerPort: 5678
+EOF
+kubectl rollout status deployment/echo
 
 # 2. ClusterIP (internal)
 kubectl expose deployment echo --port=5678 --name=echo-clusterip
@@ -565,7 +606,7 @@ curl http://$NODE_IP:$NODE_PORT
 # 4. LoadBalancer (Klipper)
 kubectl expose deployment echo --port=5678 --type=LoadBalancer --name=echo-lb
 kubectl get svc echo-lb
-# Watch for EXTERNAL-IP (may take a few seconds)
+# Watch for EXTERNAL-IP (may take a few seconds); press Ctrl+C once it appears
 kubectl get svc echo-lb -w
 EXT_IP=$(kubectl get svc echo-lb -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
 curl http://$EXT_IP:5678
@@ -579,8 +620,8 @@ kubectl expose deployment echo --port=5678 --name=echo-headless \
   --cluster-ip=None
 
 # 2. Compare DNS resolution
-kubectl run -it --rm dnstest --image=busybox:1.38 --restart=Never -- sh
-# Inside busybox:
+kubectl run -it --rm dnstest --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- sh
+# Inside the pod (agnhost has a full nslookup; busybox's can mislead):
 # nslookup echo-clusterip    → single A record (ClusterIP)
 # nslookup echo-headless     → multiple A records (one per pod)
 ```

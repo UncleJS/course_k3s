@@ -9,12 +9,24 @@
 - [Overview](#overview)
 - [What is GitOps?](#what-is-gitops)
 - [The Four Principles](#the-four-principles)
+  - [1. Declarative](#1-declarative)
+  - [2. Versioned and Immutable](#2-versioned-and-immutable)
+  - [3. Pulled Automatically](#3-pulled-automatically)
+  - [4. Continuously Reconciled](#4-continuously-reconciled)
 - [Pull vs Push Deployments](#pull-vs-push-deployments)
 - [The Reconciliation Loop](#the-reconciliation-loop)
+  - [Reconciliation interval](#reconciliation-interval)
 - [GitOps vs Traditional CD](#gitops-vs-traditional-cd)
+  - [Key difference: CI vs CD separation](#key-difference-ci-vs-cd-separation)
 - [Benefits of GitOps](#benefits-of-gitops)
+  - [Auditability and compliance](#auditability-and-compliance)
+  - [Disaster recovery](#disaster-recovery)
+  - [Rollback as a first-class operation](#rollback-as-a-first-class-operation)
+  - [Reduced blast radius](#reduced-blast-radius)
+  - [Developer self-service](#developer-self-service)
 - [Trade-offs and Limitations](#trade-offs-and-limitations)
 - [GitOps Tooling Landscape](#gitops-tooling-landscape)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -35,17 +47,17 @@ GitOps was coined by Weaveworks in 2017 and has since become a CNCF-recognized p
 ```mermaid
 flowchart LR
     subgraph Developer["Developer Workflow"]
-        D[Developer] -->|git commit + push| REPO[(Git Repository github.com/org/infra)]
+        D[Developer] -->|"git commit + push"| REPO[("Git Repository github.com/org/infra")]
     end
 
     subgraph Cluster["k3s Cluster"]
-        RC[Reconciler Flux / ArgoCD] -->|git pull / watch| REPO
+        RC["Reconciler Flux / ArgoCD"] -->|"git pull / watch"| REPO
         RC -->|compare desired vs actual| STATE[Cluster State]
-        RC -->|kubectl apply / helm upgrade| STATE
+        RC -->|"kubectl apply / helm upgrade"| STATE
     end
 
     subgraph Audit["Audit Trail"]
-        REPO -->|git log| LOG[Full change history who, what, when, why]
+        REPO -->|git log| LOG["Full change history who, what, when, why"]
     end
 
     style REPO fill:#f59e0b,color:#000
@@ -102,17 +114,17 @@ flowchart TD
     subgraph Push["Push Model (Traditional CD)"]
         direction LR
         DEV1[Developer pushes code] --> CI1[CI Pipeline builds image]
-        CI1 --> PUSH[Pipeline kubectl apply / helm upgrade]
+        CI1 --> PUSH["Pipeline kubectl apply / helm upgrade"]
         PUSH -->|direct write| K8S1[Kubernetes Cluster]
         K8S1 -.->|requires outbound network access from CI to cluster| PUSH
     end
 
     subgraph Pull["Pull Model (GitOps)"]
         direction LR
-        DEV2[Developer pushes code] --> CI2[CI Pipeline builds + pushes image updates image tag in Git]
+        DEV2[Developer pushes code] --> CI2["CI Pipeline builds + pushes image updates image tag in Git"]
         CI2 -->|commits to| REPO[(Git Repo)]
         AGENT[GitOps Agent inside cluster] -->|watches| REPO
-        AGENT -->|pulls + applies| K8S2[Kubernetes Cluster]
+        AGENT -->|"pulls + applies"| K8S2[Kubernetes Cluster]
     end
 
     style PUSH fill:#ef4444,color:#fff
@@ -140,10 +152,10 @@ The reconciler runs a continuous control loop:
 flowchart TD
     START([Start]) --> FETCH[Fetch desired state from Git]
     FETCH --> OBSERVE[Observe actual state from Kubernetes API]
-    OBSERVE --> DIFF{Drift detected?}
+    OBSERVE --> DIFF{"Drift detected?"}
     DIFF -->|No drift| SLEEP[Wait for interval or Git change event]
     SLEEP --> FETCH
-    DIFF -->|Drift found| APPLY[Apply diff kubectl apply / helm upgrade]
+    DIFF -->|Drift found| APPLY["Apply diff kubectl apply / helm upgrade"]
     APPLY --> VERIFY[Verify health check rollout status]
     VERIFY --> NOTIFY[Notify alert if unhealthy]
     NOTIFY --> SLEEP
@@ -171,16 +183,16 @@ Both Flux and ArgoCD support configurable reconciliation intervals:
 ```mermaid
 flowchart LR
     subgraph Traditional["Traditional CI/CD"]
-        T1[Code commit] --> T2[CI: build + test]
-        T2 --> T3[CD: kubectl apply from pipeline]
+        T1[Code commit] --> T2["CI: build + test"]
+        T2 --> T3["CD: kubectl apply from pipeline"]
         T3 --> T4[Cluster]
         T5[Config change] -->|direct kubectl| T4
         T6[Manual hotfix] -->|kubectl edit| T4
     end
 
     subgraph GitOps["GitOps CI/CD"]
-        G1[Code commit] --> G2[CI: build + test push image]
-        G2 --> G3[CI: update image tag in Git repo]
+        G1[Code commit] --> G2["CI: build + test push image"]
+        G2 --> G3["CI: update image tag in Git repo"]
         G3 --> G4[(Git Repo Single Source of Truth)]
         G4 --> G5[GitOps Agent reconciles]
         G5 --> G6[Cluster]

@@ -27,16 +27,16 @@ The monitoring objects were already in Git and deployed in Lesson 04: `servicemo
 ```mermaid
 flowchart LR
     subgraph git["Your Git repo: app/"]
-        SM[servicemonitor.yaml]
-        PRR[prometheusrule.yaml]
-        DB[dashboard-configmap.yaml]
+        SM["servicemonitor.yaml"]
+        PRR["prometheusrule.yaml"]
+        DB["dashboard-configmap.yaml"]
     end
     git -->|Flux| K8S[(k3s API)]
     K8S -->|watched by| OP[Prometheus Operator]
-    OP -->|scrape config + rules| P[Prometheus]
-    K8S -->|ConfigMap label grafana_dashboard=1| GS[Grafana sidecar]
+    OP -->|"scrape config + rules"| P[Prometheus]
+    K8S -->|"ConfigMap label grafana_dashboard=1"| GS[Grafana sidecar]
     GS --> G[Grafana]
-    P -->|scrape :9797/metrics| POD[podinfo pods]
+    P -->|"scrape :9797/metrics"| POD[podinfo pods]
     P -->|firing alerts| AM[Alertmanager]
     G -->|PromQL| P
 ```

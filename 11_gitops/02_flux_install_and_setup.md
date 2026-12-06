@@ -8,16 +8,38 @@
 ## Table of Contents
 - [Overview](#overview)
 - [Flux v2 Architecture](#flux-v2-architecture)
+  - [Controllers explained](#controllers-explained)
 - [Flux Component CRD Map](#flux-component-crd-map)
 - [Bootstrap Sequence](#bootstrap-sequence)
 - [GitRepository to Kustomization Chain](#gitrepository-to-kustomization-chain)
 - [Installing the Flux CLI](#installing-the-flux-cli)
+  - [Linux / macOS](#linux--macos)
+  - [Using Homebrew (macOS)](#using-homebrew-macos)
+  - [Using asdf](#using-asdf)
+  - [Pre-flight check](#pre-flight-check)
 - [Bootstrapping with GitHub](#bootstrapping-with-github)
+  - [Prerequisites](#prerequisites)
+  - [Create the PAT](#create-the-pat)
+  - [Bootstrap](#bootstrap)
+  - [What bootstrap does](#what-bootstrap-does)
+  - [Verify bootstrap](#verify-bootstrap)
 - [Bootstrapping with GitLab](#bootstrapping-with-gitlab)
 - [GitRepository and Kustomization Sources](#gitrepository-and-kustomization-sources)
+  - [GitRepository](#gitrepository)
+  - [Kustomization](#kustomization)
+  - [HelmRepository + HelmRelease](#helmrepository--helmrelease)
 - [Watching for Changes](#watching-for-changes)
+  - [Polling (default)](#polling-default)
+  - [Webhook-triggered reconciliation (recommended)](#webhook-triggered-reconciliation-recommended)
 - [Useful Flux CLI Commands](#useful-flux-cli-commands)
+  - [Viewing status](#viewing-status)
+  - [Triggering reconciliation](#triggering-reconciliation)
+  - [Viewing logs](#viewing-logs)
+  - [Suspending and resuming](#suspending-and-resuming)
+  - [Debugging](#debugging)
+  - [Uninstalling Flux](#uninstalling-flux)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -134,7 +156,7 @@ flowchart TD
     style IAC_CRDS fill:#b45309,color:#fff
 ```
 
-When debugging Flux issues, match the failing resource type to its controller using this map, then check that controller's logs with `flux logs --kind=<controller>`.
+When debugging Flux issues, match the failing resource type to its controller using this map, then check the logs for that resource kind with `flux logs --kind=<Kind>` (for example `flux logs --kind=Kustomization --name=my-app`).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -250,9 +272,9 @@ brew install fluxcd/tap/flux
 ### Using asdf
 
 ```bash
-asdf plugin-add flux2 https://github.com/tableflip/asdf-flux2
+asdf plugin add flux2 https://github.com/tableflip/asdf-flux2
 asdf install flux2 2.10.1
-asdf global flux2 2.10.1
+asdf set -u flux2 2.10.1
 ```
 
 ### Pre-flight check
@@ -295,13 +317,16 @@ export GITHUB_USER=my-github-username
 # --path       : where Flux commits its manifests
 # --personal   : use a personal token (vs an org token)
 # --token-auth : use HTTPS with the token (vs an SSH deploy key)
+# --components-extra : also install the image automation controllers,
+#                      needed for image updates in Lesson 04
 flux bootstrap github \
-  --owner=${GITHUB_USER} \
+  --owner="${GITHUB_USER}" \
   --repository=fleet-infra \
   --branch=main \
   --path=clusters/my-cluster \
   --personal \
-  --token-auth
+  --token-auth \
+  --components-extra=image-reflector-controller,image-automation-controller
 ```
 
 > **SSH alternative:** Omit `--token-auth` and Flux will generate an SSH deploy key and print the public key. Add it to the repository's deploy keys in GitHub settings.
@@ -343,7 +368,8 @@ flux bootstrap gitlab \
   --repository=fleet-infra \
   --branch=main \
   --path=clusters/my-cluster \
-  --token-auth
+  --token-auth \
+  --components-extra=image-reflector-controller,image-automation-controller
 ```
 
 For self-hosted GitLab:
@@ -358,6 +384,7 @@ flux bootstrap gitlab \
   --branch=main \
   --path=clusters/my-cluster \
   --token-auth \
+  --components-extra=image-reflector-controller,image-automation-controller \
   --ca-file=/path/to/ca.crt
 ```
 
@@ -516,7 +543,31 @@ kubectl get receiver -n flux-system github-receiver \
 # /hook/sha256:<hash>
 ```
 
-3. Add the webhook in GitHub:
+3. Expose the notification controller's `webhook-receiver` Service so GitHub can reach it. Without
+   this, the Receiver exists but nothing can call it. A Traefik Ingress works on k3s:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flux-webhook
+  namespace: flux-system
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: flux.example.com
+      http:
+        paths:
+          - path: /hook/
+            pathType: Prefix
+            backend:
+              service:
+                name: webhook-receiver
+                port:
+                  number: 80
+```
+
+4. Add the webhook in GitHub:
    - Repository → Settings → Webhooks → Add webhook
    - Payload URL: `https://flux.example.com/hook/sha256:<hash>`
    - Content type: `application/json`
@@ -596,18 +647,25 @@ kubectl describe kustomization my-app -n flux-system
 # Check conditions
 flux get kustomization my-app -v
 
-# Export the current inventory (what Flux thinks is deployed)
-flux get all --all-namespaces -o yaml
+# Show the inventory (what Flux has deployed from a Kustomization)
+flux tree kustomization flux-system
+
+# Export the Flux objects as YAML (`flux get` has no -o yaml)
+flux export kustomization --all
 ```
 
 ### Uninstalling Flux
 
 ```bash
-# Remove Flux controllers (keeps CRDs and resources)
+# Remove the Flux controllers, the Flux CRDs and the Flux custom resources.
+# Workloads Flux deployed stay in the cluster (finalizers are removed first).
 flux uninstall --namespace=flux-system
 
-# Remove CRDs too
-flux uninstall --namespace=flux-system --crds
+# Preview without deleting anything
+flux uninstall --namespace=flux-system --dry-run
+
+# Keep the flux-system namespace
+flux uninstall --namespace=flux-system --keep-namespace
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -629,13 +687,15 @@ export GITHUB_TOKEN=your-token-here
 export GITHUB_USER=your-username
 
 # 4. Bootstrap Flux into your k3s cluster
+#    (--components-extra adds the image automation controllers used in Lesson 04)
 flux bootstrap github \
-  --owner=${GITHUB_USER} \
+  --owner="${GITHUB_USER}" \
   --repository=k3s-gitops-demo \
   --branch=main \
   --path=clusters/my-k3s \
   --personal \
-  --token-auth
+  --token-auth \
+  --components-extra=image-reflector-controller,image-automation-controller
 
 # 5. Verify Flux is running
 kubectl get pods -n flux-system

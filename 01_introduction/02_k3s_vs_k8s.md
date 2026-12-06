@@ -10,13 +10,24 @@
 - [Side-by-Side Comparison](#side-by-side-comparison)
 - [Component Comparison Diagram](#component-comparison-diagram)
 - [What k3s Removes from Upstream Kubernetes](#what-k3s-removes-from-upstream-kubernetes)
+  - [Detailed Removal Table](#detailed-removal-table)
 - [What k3s Replaces](#what-k3s-replaces)
+  - [A Closer Look: SQLite vs etcd](#a-closer-look-sqlite-vs-etcd)
+  - [A Closer Look: Klipper LoadBalancer](#a-closer-look-klipper-loadbalancer)
 - [What k3s Adds Over Upstream k8s](#what-k3s-adds-over-upstream-k8s)
 - [Component Mapping](#component-mapping)
 - [API Compatibility](#api-compatibility)
+  - [Which APIs Work](#which-apis-work)
+  - [Which APIs Do Not Work](#which-apis-do-not-work)
+  - [Conformance Testing](#conformance-testing)
 - [Datastore Differences](#datastore-differences)
+  - [Migrating from SQLite to Embedded etcd](#migrating-from-sqlite-to-embedded-etcd)
 - [Networking Differences](#networking-differences)
+  - [Flannel Backend Options](#flannel-backend-options)
 - [Migrating Workloads from k8s to k3s](#migrating-workloads-from-k8s-to-k3s)
+  - [What to Check Before Migration](#what-to-check-before-migration)
+  - [Migration Checklist](#migration-checklist)
+  - [Gotchas](#gotchas)
 - [Migration Decision Tree](#migration-decision-tree)
 - [When to Choose k3s vs Full k8s](#when-to-choose-k3s-vs-full-k8s)
 - [Common Pitfalls](#common-pitfalls)
@@ -175,7 +186,7 @@ k3s also adds functionality that upstream Kubernetes does not have:
 |----------|-------------|
 | `HelmChart` CRD | Deploy Helm charts declaratively via Kubernetes manifests — no Helm CLI needed |
 | `HelmChartConfig` CRD | Override values of existing `HelmChart` resources without modifying them |
-| `AddonsJob` CRD | Run one-time jobs to install manifests at cluster startup |
+| `Addon` CRD (`addons.k3s.cattle.io`) | Tracks each auto-deployed manifest from the server `manifests/` folder |
 | Auto-deploying manifests | Drop YAML files in `/var/lib/rancher/k3s/server/manifests/` and they are applied automatically |
 | Klipper LoadBalancer | Built-in bare-metal service load balancer — no cloud provider needed |
 | Embedded etcd operator | Built-in etcd cluster management for HA without external tooling |
@@ -305,13 +316,13 @@ flowchart TD
 
 ### Migrating from SQLite to Embedded etcd
 
-If you start with a single-node SQLite k3s cluster and later need HA, you cannot migrate in-place. You must:
+If you start with a single-node SQLite k3s cluster and later need HA, you can convert it in place:
 
-1. Back up your workloads (`kubectl get all -A -o yaml > backup.yaml`)
-2. Stand up a new 3-node k3s cluster with `--cluster-init`
-3. Re-apply your workloads to the new cluster
+1. Back up the server first: stop k3s and copy `/var/lib/rancher/k3s/server/db/` (and the token file `/var/lib/rancher/k3s/server/token`). `kubectl get all -o yaml` is **not** a backup: it skips Secrets, ConfigMaps, PVCs, CRDs and more.
+2. Restart the server with `--cluster-init` (or `cluster-init: true` in `config.yaml`). k3s migrates the SQLite data into embedded etcd on that start.
+3. Join two more servers with `--server https://<first-server>:6443` to reach a 3-server quorum.
 
-This is a known limitation and a strong reason to start with `--cluster-init` if you anticipate needing HA later.
+Starting with `--cluster-init` from day one still saves you this step if you expect to need HA later.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -342,11 +353,11 @@ graph TD
 ```
 
 You can **replace** Flannel with Calico or Cilium in k3s if you need:
-- Network policies with enforcement (Flannel alone doesn't enforce them)
+- Advanced policy features beyond the standard `NetworkPolicy` API (Calico/Cilium policy CRDs, L7 rules)
 - eBPF-based networking
 - Advanced security features
 
-> **Note:** k3s includes a basic `NetworkPolicy` controller via Flannel + kube-router, but for full NetworkPolicy support, replace Flannel with Calico or Cilium.
+> **Note:** k3s enforces standard Kubernetes `NetworkPolicy` out of the box with its embedded kube-router policy controller (Flannel itself does not). You only need Calico or Cilium for their extra policy features. When you install them, start k3s with `--disable-network-policy` so the two controllers don't fight.
 
 ### Flannel Backend Options
 
@@ -535,7 +546,7 @@ flowchart TD
 | Pitfall | Detail |
 |---------|--------|
 | Assuming Docker commands work | k3s uses containerd. Use `k3s crictl` not `docker` |
-| Expecting Calico NetworkPolicy | Flannel's network policy support is limited; install Calico if needed |
+| Expecting Calico policy CRDs | k3s enforces standard `NetworkPolicy` via kube-router; Calico/Cilium-specific policy CRDs need that CNI installed |
 | Using k3s in 1000-node clusters | k3s is tested and recommended for up to ~100 nodes |
 | Mixing k3s and k8s configs | Keep kubeconfig files separate; use `KUBECONFIG` env var to switch |
 | Migrating etcd snapshots from upstream k8s | k3s embedded etcd is not compatible with upstream etcd snapshot formats for cross-distro restore |

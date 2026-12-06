@@ -8,14 +8,41 @@
 ## Table of Contents
 - [Overview](#overview)
 - [PrometheusRule CRD](#prometheusrule-crd)
+  - [Basic structure](#basic-structure)
+  - [Label matching](#label-matching)
 - [Alert Rule Examples](#alert-rule-examples)
+  - [High CPU usage](#high-cpu-usage)
+  - [Pod crashlooping](#pod-crashlooping)
+  - [Disk usage high](#disk-usage-high)
+  - [Memory pressure](#memory-pressure)
+  - [Deployment not fully available](#deployment-not-fully-available)
 - [Alertmanager Concepts](#alertmanager-concepts)
+  - [Routes](#routes)
+  - [Receivers](#receivers)
+  - [Groups](#groups)
+  - [Inhibitions](#inhibitions)
 - [Alertmanager Configuration](#alertmanager-configuration)
+  - [Global alertmanager.yaml (Helm values)](#global-alertmanageryaml-helm-values)
 - [Slack and Email Receivers](#slack-and-email-receivers)
+  - [Slack receiver — full example](#slack-receiver--full-example)
+  - [Email receiver — full example](#email-receiver--full-example)
+  - [Webhook receiver (generic)](#webhook-receiver-generic)
 - [Silences and Inhibitions](#silences-and-inhibitions)
+  - [Silences](#silences)
+  - [Inhibitions — production patterns](#inhibitions--production-patterns)
 - [Testing Alerts](#testing-alerts)
+  - [Method 1: Check rule evaluation in Prometheus UI](#method-1-check-rule-evaluation-in-prometheus-ui)
+  - [Method 2: Force an alert to fire (test environment only)](#method-2-force-an-alert-to-fire-test-environment-only)
+  - [Method 3: amtool check-config](#method-3-amtool-check-config)
+  - [Method 4: promtool check rules](#method-4-promtool-check-rules)
+  - [Method 5: Alertmanager test notification](#method-5-alertmanager-test-notification)
 - [Alert Fatigue Best Practices](#alert-fatigue-best-practices)
+  - [The golden rules](#the-golden-rules)
+  - [Severity tier definitions](#severity-tier-definitions)
+  - [Reducing default kube-prometheus-stack noise](#reducing-default-kube-prometheus-stack-noise)
+  - [Alert deduplication with Alertmanager](#alert-deduplication-with-alertmanager)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -215,12 +242,12 @@ Routes define a tree of matchers. Alertmanager walks the tree top-to-bottom and 
 
 ```mermaid
 flowchart TD
-    IN[Incoming alert] --> ROOT[Root route receiver: default]
-    ROOT --> R1{severity=critical?}
-    R1 -->|yes| C[Critical route receiver: slack-critical + email]
-    R1 -->|no| R2{severity=warning?}
-    R2 -->|yes| W[Warning route receiver: slack-warnings]
-    R2 -->|no| D[Default route receiver: slack-general]
+    IN[Incoming alert] --> ROOT["Root route receiver: default"]
+    ROOT --> R1{"severity=critical?"}
+    R1 -->|yes| C["Critical route receiver: slack-critical + email"]
+    R1 -->|no| R2{"severity=warning?"}
+    R2 -->|yes| W["Warning route receiver: slack-warnings"]
+    R2 -->|no| D["Default route receiver: slack-general"]
 ```
 
 ### Receivers
@@ -245,10 +272,10 @@ An inhibition rule **suppresses** one alert when another is already firing. Exam
 
 ```yaml
 inhibit_rules:
-  - source_match:
-      severity: critical
-    target_match:
-      severity: warning
+  - source_matchers:
+      - severity = "critical"
+    target_matchers:
+      - severity = "warning"
     equal: [namespace, alertname]
 ```
 
@@ -287,7 +314,7 @@ alertmanager:
       routes:
         - matchers:
             - severity =~ "critical"
-          receiver: pagerduty-critical
+          receiver: slack-critical
           continue: true
         - matchers:
             - severity = "critical"
@@ -301,7 +328,7 @@ alertmanager:
             title: '{{ template "slack.default.title" . }}'
             text: '{{ template "slack.default.text" . }}'
 
-      - name: pagerduty-critical
+      - name: slack-critical
         slack_configs:
           - channel: "#alerts-critical"
             send_resolved: true
@@ -474,9 +501,10 @@ inhibit_rules:
 Artificially spike CPU to trigger `HighNodeCPUUsage`:
 
 ```bash
-# Run a CPU-intensive job
-kubectl run cpu-stress --image=busybox --restart=Never -- \
-  sh -c "while true; do :; done"
+# Run a CPU-intensive pod: one busy loop per core, because the alert uses the
+# node's average CPU and a single loop only fills one core
+kubectl run cpu-stress --image=busybox:1.38 --restart=Never -- \
+  sh -c 'for i in $(seq "$(nproc)"); do (while true; do :; done) & done; wait'
 
 # After ~5 minutes, check Prometheus /alerts for FIRING state
 # Clean up
@@ -493,7 +521,9 @@ amtool check-config /path/to/alertmanager.yaml
 ### Method 4: promtool check rules
 
 ```bash
-# Validate PrometheusRule syntax
+# promtool reads plain Prometheus rule files, not the PrometheusRule CR
+# (it fails on apiVersion, kind and spec). Extract .spec first with yq:
+yq '.spec' /path/to/prometheusrule.yaml > /path/to/rules.yaml
 promtool check rules /path/to/rules.yaml
 
 # Example output:
@@ -503,7 +533,7 @@ promtool check rules /path/to/rules.yaml
 
 ### Method 5: Alertmanager test notification
 
-In the Alertmanager web UI, go to **Status** → **Send Test Notification** (if configured) or use the API:
+The Alertmanager web UI has no "send test notification" button. Post a test alert to the API instead:
 
 ```bash
 # Send a test alert to Alertmanager (v2 API; the v1 /api/v1/alerts endpoint
@@ -568,11 +598,12 @@ The chart ships with many default alerts, some of which are not appropriate for 
 defaultRules:
   rules:
     etcd: false                  # not applicable for k3s embedded etcd
-    kubeApiserver: false         # sometimes too noisy on small clusters
+    kubeApiserverSlos: false     # SLO burn-rate rules are often too noisy on small clusters
     kubeControllerManager: false # not exposed in k3s
-    kubeScheduler: false         # not exposed in k3s
+    kubeSchedulerAlerting: false # not exposed in k3s
+    kubeSchedulerRecording: false
   disabled:
-    KubeAPIErrorsHigh: true      # too noisy on small clusters
+    KubeAPIErrorBudgetBurn: true # too noisy on small clusters
     KubeClientErrors: true
 ```
 

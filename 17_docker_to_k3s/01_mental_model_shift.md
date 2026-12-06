@@ -19,6 +19,7 @@
 - [The Declarative Mindset](#the-declarative-mindset)
 - [Common Pitfalls](#common-pitfalls)
 - [Mindset Checklist](#mindset-checklist)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -38,7 +39,7 @@ graph LR
     subgraph K3sWorld["k3s World"]
         direction TB
         K1[kubectl apply] --> POD[Pod]
-        K2[Deployment] --> RS[ReplicaSet → Pods]
+        K2[Deployment] --> RS["ReplicaSet → Pods"]
         K3[Service] --> NET[Network endpoint]
         K4[Helm chart] --> APP[Full application]
     end
@@ -69,7 +70,7 @@ graph TD
         COMPOSE[docker-compose] --> DAEMON
         DAEMON --> OCI1[OCI container 1]
         DAEMON --> OCI2[OCI container 2]
-        DAEMON --> REGISTRY[Registry pull/push]
+        DAEMON --> REGISTRY["Registry pull/push"]
     end
     subgraph k3s
         KUBECTL[kubectl] --> APISERVER[kube-apiserver]
@@ -85,7 +86,7 @@ graph TD
 | Aspect | Docker | k3s / containerd |
 |---|---|---|
 | Central daemon | `dockerd` (always running) | No single daemon — kubelet + containerd |
-| Root requirement | `dockerd` runs as root | k3s components run as root; pods run as non-root by default |
+| Root requirement | `dockerd` runs as root | k3s components run as root; pods run as the image's user (often root) unless `securityContext` or Pod Security says otherwise |
 | Image store | `~/.docker/` or `/var/lib/docker` | `/var/lib/rancher/k3s/agent/containerd` |
 | Build tool | `docker build` (BuildKit) | Build happens *outside* the cluster (Podman, Buildah, Docker) |
 | CLI entry point | `docker run/ps/logs` | `kubectl get/describe/logs` |
@@ -146,12 +147,12 @@ graph LR
         DRM[docker rm web]
     end
     subgraph kubectl
-        KA[kubectl run web --image=nginx kubectl apply -f deploy.yaml]
+        KA["kubectl run web --image=nginx kubectl apply -f deploy.yaml"]
         KP[kubectl get pods]
-        KL[kubectl logs pod/web-xxx]
-        KE[kubectl exec -it pod/web-xxx -- sh]
-        KS[kubectl scale deploy/web --replicas=0]
-        KRM[kubectl delete pod web-xxx or: kubectl delete deploy web]
+        KL["kubectl logs pod/web-xxx"]
+        KE["kubectl exec -it pod/web-xxx -- sh"]
+        KS["kubectl scale deploy/web --replicas=0"]
+        KRM["kubectl delete pod web-xxx or: kubectl delete deploy web"]
     end
     DR --> KA
     DP --> KP
@@ -265,7 +266,7 @@ graph TD
         SM --> SNET[Overlay network]
     end
     subgraph k3s
-        KS[k3s server API + etcd + scheduler] --> KA1[agent 1]
+        KS["k3s server API + etcd + scheduler"] --> KA1[agent 1]
         KS --> KA2[agent 2]
         KS --> FLANNEL[Flannel VXLAN]
     end
@@ -285,12 +286,12 @@ Many Docker-based workflows mount the Docker socket (`/var/run/docker.sock`) int
 ```mermaid
 graph TD
     subgraph Dangerous["⚠️ Docker socket mount"]
-        HOST[Host root] <-->|full access| SOCK[/var/run/docker.sock]
-        SOCK --> CONTAINER[Container with --volume /var/run/docker.sock:/var/run/docker.sock]
+        HOST[Host root] <-->|full access| SOCK["/var/run/docker.sock"]
+        SOCK --> CONTAINER["Container with --volume /var/run/docker.sock:/var/run/docker.sock"]
         CONTAINER --> ESCAPE[Container escape Root on host]
     end
     subgraph K3sSafe["✅ k3s alternative"]
-        BUILD[Kaniko / Buildah / img] --> REGISTRY[Push to registry]
+        BUILD["Kaniko / Buildah / img"] --> REGISTRY[Push to registry]
         REGISTRY --> K3SCLUSTER[k3s pulls image]
     end
 ```
@@ -309,7 +310,7 @@ graph TD
 > **Kaniko is archived** (Google, 2025; a Chainguard fork exists). Rootless BuildKit or Buildah are the safer choice for new in-cluster builds.
 
 ```yaml
-# k3s secure alternative: Kaniko for in-cluster image builds
+# In-cluster build with Kaniko (archived project: shown for reference only)
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -352,12 +353,12 @@ Docker's BuildKit produces OCI images. k3s / containerd consumes OCI images. The
 ```mermaid
 flowchart LR
     subgraph BuildTools["Build (your CI machine)"]
-        DK[docker buildx build --cache-from / --cache-to]
+        DK["docker buildx build --cache-from / --cache-to"]
         PO[podman build --layers]
-        BA[buildah bake]
+        BA[buildah build]
     end
     subgraph Registry
-        GH[ghcr.io/myorg/taskr-web:2.1.0]
+        GH["ghcr.io/myorg/taskr-web:2.1.0"]
     end
     subgraph k3s
         CT[containerd pulls OCI image]
@@ -375,7 +376,7 @@ FROM node:26-alpine AS deps
 WORKDIR /app
 # These layers only rebuild when package.json changes
 COPY package.json package-lock.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 FROM node:26-alpine AS build
 WORKDIR /app
@@ -457,10 +458,10 @@ The biggest mental shift is not technical — it is philosophical. Docker is **i
 ```mermaid
 flowchart LR
     subgraph Imperative["Imperative (Docker)"]
-        D1[docker run nginx] --> D2[docker stop nginx] --> D3[docker rm nginx] --> D4[docker run nginx:1.30]
+        D1[docker run nginx] --> D2[docker stop nginx] --> D3[docker rm nginx] --> D4["docker run nginx:1.30"]
     end
     subgraph Declarative["Declarative (k8s)"]
-        K1[spec:   image: nginx:1.29] -->|change to| K2[spec:   image: nginx:1.30]
+        K1["spec:   image: nginx:1.29"] -->|change to| K2["spec:   image: nginx:1.30"]
         K2 -->|controller reconciles| K3[RollingUpdate old pod removed new pod started]
     end
 ```
@@ -484,7 +485,7 @@ flowchart LR
 | Expecting `docker run` to work on k3s | `command not found: docker` on k3s node | Build image separately; push to registry; apply manifest |
 | Using `localhost` for service-to-service calls | `connection refused` | Use Kubernetes Service DNS: `<service>.<namespace>.svc.cluster.local` |
 | `host.docker.internal` in app config | DNS resolution fails in pods | Replace with the k8s Service name |
-| Mounting Docker socket in k3s pod | `no such file: /var/run/docker.sock` (and a security risk) | Use Kaniko or build outside the cluster |
+| Mounting Docker socket in k3s pod | `no such file: /var/run/docker.sock` (and a security risk) | Build outside the cluster, or use rootless BuildKit/Buildah in a pod |
 | Expecting bind mounts to work (`-v ./data:/data`) | Paths don't exist on the k3s node | Use PVC with `local-path` StorageClass |
 | `latest` tag with `imagePullPolicy: IfNotPresent` | Old image used after push | Always update the image tag; use `Always` only for dev |
 | Swarm YAML used as k8s manifest | `unknown field "deploy"` error | Re-write as Deployment + Service — not backwards compatible |

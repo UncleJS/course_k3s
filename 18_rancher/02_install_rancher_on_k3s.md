@@ -6,19 +6,37 @@
 
 ## Table of Contents
 - [Prerequisites](#prerequisites)
+  - [Resource Sizing Quick Reference](#resource-sizing-quick-reference)
 - [Choosing Rancher Version for Your k3s Cluster](#choosing-rancher-version-for-your-k3s-cluster)
+  - [Determine Your k3s Version](#determine-your-k3s-version)
+  - [Compatibility Table](#compatibility-table)
+  - [Pinning the Version](#pinning-the-version)
 - [Choose a Hostname and TLS Strategy](#choose-a-hostname-and-tls-strategy)
 - [TLS Strategy Decision Tree](#tls-strategy-decision-tree)
+  - [Creating a BYO Certificate Secret](#creating-a-byo-certificate-secret)
 - [Install cert-manager](#install-cert-manager)
 - [Install Rancher with Helm](#install-rancher-with-helm)
+  - [1. Add the Rancher Helm Repo](#1-add-the-rancher-helm-repo)
+  - [2. Create the Rancher Namespace](#2-create-the-rancher-namespace)
+  - [3. Install Using Helm](#3-install-using-helm)
+  - [Key Helm Values Explained](#key-helm-values-explained)
 - [Install Flow Sequence](#install-flow-sequence)
 - [Upgrade Path](#upgrade-path)
+  - [Rancher Upgrade Steps](#rancher-upgrade-steps)
+  - [Supported Upgrade Paths](#supported-upgrade-paths)
 - [Verify the Installation](#verify-the-installation)
 - [Post-Install Checklist](#post-install-checklist)
 - [Production Considerations](#production-considerations)
+  - [Replica Count and HA](#replica-count-and-ha)
+  - [Persistence](#persistence)
+  - [Resource Sizing for Production](#resource-sizing-for-production)
+  - [Backup](#backup)
 - [Lab Scripts](#lab-scripts)
+  - [`install-rancher.sh`](#install-ranchersh)
+  - [`uninstall-rancher.sh`](#uninstall-ranchersh)
 - [Uninstall](#uninstall)
 - [Common Issues](#common-issues)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -269,7 +287,8 @@ helm upgrade --install rancher rancher-stable/rancher \
 | `replicas` | `3` | Number of Rancher server pods; use `1` for labs |
 | `ingress.tls.source` | `rancher` | TLS certificate source |
 | `privateCA` | `false` | Set `true` if using a private/enterprise CA |
-| `auditLog.level` | `0` | Audit log verbosity (0=off, 1-3=increasing detail) |
+| `auditLog.enabled` | `false` | Turn on the API audit log |
+| `auditLog.level` | `0` | Audit log detail when enabled (0=metadata only, 1-3=more detail) |
 | `resources.requests.cpu` | `250m` | CPU request per Rancher pod |
 | `resources.requests.memory` | `512Mi` | Memory request per Rancher pod |
 
@@ -297,7 +316,7 @@ sequenceDiagram
   CM->>CM: Issue self-signed cert (or ACME challenge)
   CM->>K: Store cert in tls-rancher-ingress Secret
   K->>R: Schedule Rancher pods (image pull ~1-2 min)
-  R->>R: Initialize database (SQLite / embedded)
+  R->>R: Initialize state in the cluster datastore
   R->>K: Register Rancher CRDs
   R->>K: Start Fleet controllers
   R-->>K: Readiness probe passes
@@ -388,7 +407,7 @@ kubectl -n cattle-system get certificate
 # Expected: tls-rancher-ingress Certificate with READY=True
 
 # Check Fleet controllers are running
-kubectl -n fleet-system get pods
+kubectl -n cattle-fleet-system get pods
 # Expected: fleet-controller, fleet-webhook pods Running
 ```
 
@@ -410,11 +429,11 @@ Run through these eight steps after every new Rancher installation:
 
 3. **Verify TLS certificate** — Check the padlock in your browser. For self-signed certs, accept the warning only if the CA is known. For Let's Encrypt, the cert should be valid with no warnings.
 
-4. **Check Fleet controllers** — `kubectl -n fleet-system get pods`. All Fleet controller pods must be Running before you import clusters.
+4. **Check Fleet controllers** — `kubectl -n cattle-fleet-system get pods`. All Fleet controller pods must be Running before you import clusters.
 
 5. **Set up authentication** — Navigate to Users & Authentication → Auth Provider. Configure LDAP, OIDC, or GitHub SSO if required. Do not rely solely on the local `admin` account in production.
 
-6. **Configure audit logging** — In Rancher UI → Global Settings → `audit-log`. Enable at level 1 or 2 for production. Audit logs are written to the Rancher pod's stdout and should be captured by your log aggregation system.
+6. **Configure audit logging** — Audit logging is a Helm value, not a UI setting: set `auditLog.enabled=true` and `auditLog.level=1` (or 2) with `helm upgrade --reuse-values`. By default the log goes to a sidecar container (`rancher-audit-log`) in the Rancher pods; capture it with your log aggregation system.
 
 7. **Review resource limits** — `kubectl -n cattle-system top pods`. For production, add resource limits/requests to the Helm values to prevent Rancher pods from starving other workloads on the management cluster.
 
@@ -462,9 +481,16 @@ Rancher running on k3s stores its state as Kubernetes objects in the **managemen
 Install the Rancher Backup Operator and configure automated backups to S3 or a local PVC:
 
 ```bash
-helm upgrade --install rancher-backup rancher-stable/rancher-backup \
+# rancher-backup lives in the rancher-charts repo, not in rancher-stable
+helm repo add rancher-charts https://charts.rancher.io
+helm repo update
+
+# Install the CRD chart first, then the operator
+helm upgrade --install rancher-backup-crd rancher-charts/rancher-backup-crd \
   --namespace cattle-resources-system \
   --create-namespace
+helm upgrade --install rancher-backup rancher-charts/rancher-backup \
+  --namespace cattle-resources-system
 ```
 
 Configure a Backup CRD to snapshot Rancher's state daily. Without backups, a management cluster failure means losing all cluster registrations, Projects, and role assignments.
@@ -625,12 +651,12 @@ kubectl patch namespace cattle-system \
 |---------|-----------|-----|
 | **Ingress not reachable — connection refused** | Traefik is not running or has no external IP | `kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik`; check service type and node port binding |
 | **Certificate stuck in Pending state** | cert-manager webhook not ready; or ACME HTTP-01 challenge failing because port 80 is blocked | `kubectl describe certificate -n cattle-system`; check cert-manager pod logs; for Let's Encrypt verify port 80 is open and DNS resolves |
-| **Rancher pods CrashLoopBackOff on startup** | Image pull failure, insufficient memory, or missing PVC | `kubectl describe pod -n cattle-system <pod>` → check Events; increase memory limit or fix storage class |
+| **Rancher pods CrashLoopBackOff on startup** | Image pull failure, insufficient memory, or a missing secret/ConfigMap | `kubectl describe pod -n cattle-system <pod>` → check Events; increase memory limit or fix the missing resource |
 | **PodSecurity admission blocking Rancher pods** | Management cluster has a restrictive PodSecurity admission policy | Label `cattle-system` namespace with `pod-security.kubernetes.io/enforce: privileged` |
 | **Downstream agents reject Rancher TLS cert — x509 error** | Rancher uses a self-signed or private CA cert not trusted by the agent's OS trust store | Set `privateCA: true` in Helm values; create `tls-ca` Secret with the CA bundle in `cattle-system` |
 | **First login fails — incorrect password** | Bootstrap password was not set correctly or a previous install left state | `kubectl -n cattle-system exec -it <rancher-pod> -- reset-password` |
 | **`helm upgrade --install` fails with "rendered manifests contain a resource already exists"** | Previous partial install left orphaned resources | `helm -n cattle-system uninstall rancher` then retry; or use `kubectl delete` to remove the conflicting resources |
-| **Fleet controllers not starting** | Usually a symptom of Rancher pod not fully ready | Wait for Rancher pod readiness; check `kubectl -n fleet-system logs -l app=fleet-controller` |
+| **Fleet controllers not starting** | Usually a symptom of Rancher pod not fully ready | Wait for Rancher pod readiness; check `kubectl -n cattle-fleet-system logs -l app=fleet-controller` |
 | **Ingress reports TLS cert from wrong hostname** | Multiple Ingress objects exist for `cattle-system` from previous attempts | `kubectl -n cattle-system get ingress`; delete stale Ingress resources |
 | **Memory OOMKilled after hours of operation** | Default memory limit too low for clusters with many resources | Increase `resources.limits.memory` in Helm values to at least `4Gi` per pod for production |
 

@@ -8,21 +8,40 @@
 ## Table of Contents
 - [Overview](#overview)
 - [CIS Benchmark Basics](#cis-benchmark-basics)
+  - [Running kube-bench](#running-kube-bench)
+  - [CIS check categories](#cis-check-categories)
 - [k3s-Specific Hardening Flags](#k3s-specific-hardening-flags)
   - [API Server Hardening](#api-server-hardening)
   - [Controller Manager Flags](#controller-manager-flags)
   - [Scheduler Flags](#scheduler-flags)
   - [kubelet Flags via k3s](#kubelet-flags-via-k3s)
-  - [Audit Logging](#audit-logging)
+- [Audit Logging](#audit-logging)
+  - [Audit policy file](#audit-policy-file)
 - [Node OS Hardening](#node-os-hardening)
   - [Firewall Configuration](#firewall-configuration)
   - [SSH Hardening](#ssh-hardening)
   - [Minimal Package Surface](#minimal-package-surface)
 - [Limiting API Server Exposure](#limiting-api-server-exposure)
+  - [Using a bastion / jump host](#using-a-bastion--jump-host)
+  - [API server RBAC for kubeconfig](#api-server-rbac-for-kubeconfig)
 - [Image Scanning with Trivy](#image-scanning-with-trivy)
+  - [Trivy in CI/CD](#trivy-in-cicd)
+  - [Image best practices](#image-best-practices)
 - [Runtime Security with Falco](#runtime-security-with-falco)
+  - [Installing Falco](#installing-falco)
+  - [Key Falco rules](#key-falco-rules)
+  - [Custom rule example](#custom-rule-example)
 - [Hardening Checklist](#hardening-checklist)
+  - [API Server & k3s Configuration](#api-server--k3s-configuration)
+  - [RBAC](#rbac)
+  - [Network](#network)
+  - [Pod Security](#pod-security)
+  - [Secrets](#secrets)
+  - [Node OS](#node-os)
+  - [Images & Runtime](#images--runtime)
+  - [Monitoring & Response](#monitoring--response)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -65,7 +84,9 @@ k3s ships with a companion [CIS Hardening Guide](https://docs.k3s.io/security/ha
 `kube-bench` is the de facto tool for automated CIS Benchmark scanning:
 
 ```bash
-# Run kube-bench as a Job in the cluster
+# Run kube-bench as a Job in the cluster. The generic job.yaml auto-detects the
+# benchmark and looks for kubeadm file paths, so on k3s it reports many false
+# FAIL/WARN results; prefer the local run with the k3s benchmark below.
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 
 # View results
@@ -131,13 +152,16 @@ kube-apiserver-arg:
   # admission configuration file, as in the k3s CIS hardening guide.
   # (EventRateLimit is intentionally not enabled: it needs its own Configuration
   #  inside this same file, or the apiserver fails to start.)
+  # Create psa.yaml BEFORE restarting k3s (see the note below the block).
   - "admission-control-config-file=/var/lib/rancher/k3s/server/psa.yaml"
 
   # Disable profiling endpoint (reduces attack surface)
   - "profiling=false"
 
-  # Enable audit logging (see Audit Logging section below)
-  - "audit-log-path=/var/log/k3s/audit.log"
+  # Enable audit logging (see Audit Logging section below); the path is the
+  # one the k3s hardening guide uses (create the directory first:
+  # sudo mkdir -p -m 700 /var/lib/rancher/k3s/server/logs)
+  - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
   - "audit-log-maxage=30"
   - "audit-log-maxbackup=10"
   - "audit-log-maxsize=100"
@@ -160,13 +184,14 @@ kube-apiserver-arg:
 
   # Service account token security
   - "service-account-lookup=true"        # verify SA tokens against the datastore on every request
-  - "service-account-issuer=https://kubernetes.default.svc"
+  # Keep the k3s default service-account-issuer; changing it can make existing
+  # projected tokens fail validation, and CIS does not require it.
 
   # Request timeout
   - "request-timeout=300s"
 ```
 
-The PSA admission file referenced above (`/var/lib/rancher/k3s/server/psa.yaml`) uses the same `AdmissionConfiguration` format shown in `03_pod_security_standards.md` (defaults `enforce: baseline`, `warn`/`audit: restricted`, plus exemptions for `kube-system` and friends).
+The PSA admission file referenced above (`/var/lib/rancher/k3s/server/psa.yaml`) uses the same `AdmissionConfiguration` format shown in `03_pod_security_standards.md` (defaults `enforce: baseline`, `warn`/`audit: restricted`, plus exemptions for `kube-system` and friends). This lesson does not create it: write that file first. If the path in `admission-control-config-file` or `audit-policy-file` does not exist, the API server does not start.
 
 ### Controller Manager Flags
 
@@ -201,7 +226,9 @@ kube-scheduler-arg:
 ```yaml
 kubelet-arg:
   # CIS Benchmark: protect kernel defaults
-  # Ensures sysctl settings required by Kubernetes match expectations
+  # Ensures sysctl settings required by Kubernetes match expectations.
+  # Set the sysctls FIRST (see the note below), or the kubelet will not start.
+  # (k3s also offers this as a top-level option: protect-kernel-defaults: true)
   - "protect-kernel-defaults=true"
 
   # Disable the read-only port (10255) — exposes pod/node info without auth
@@ -220,19 +247,23 @@ kubelet-arg:
   # Rotate kubelet certificates automatically
   - "rotate-certificates=true"
 
-  # Only allow images from trusted registries (optional — set your registry)
-  # - "pod-infra-container-image=registry.example.com/pause:3.9"
+  # The sandbox (pause) image is NOT a kubelet arg in k3s and is not a registry
+  # allowlist; set it with the top-level k3s option if you mirror images:
+  #   pause-image: registry.example.com/pause:3.10
 
   # Streaming connection timeout
   - "streaming-connection-idle-timeout=5m"
 ```
 
-> **Note on `protect-kernel-defaults`:** This flag requires that the OS kernel parameters match what Kubernetes expects. You may need to set sysctl values before enabling this:
+> **Note on `protect-kernel-defaults`:** With this flag the kubelet exits if the kernel parameters differ from what it expects, and most distros ship different values. Set them persistently **before** you enable the flag (as the k3s hardening guide does); `sysctl -w` alone is lost at the next reboot:
 > ```bash
-> sudo sysctl -w vm.panic_on_oom=0
-> sudo sysctl -w vm.overcommit_memory=1
-> sudo sysctl -w kernel.panic=10
-> sudo sysctl -w kernel.panic_on_oops=1
+> sudo tee /etc/sysctl.d/90-kubelet.conf <<'EOF'
+> vm.panic_on_oom=0
+> vm.overcommit_memory=1
+> kernel.panic=10
+> kernel.panic_on_oops=1
+> EOF
+> sudo sysctl --system
 > ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -248,7 +279,7 @@ flowchart LR
     REQ(["kubectl / API Client"])
     API["kube-apiserver"]
     POL["Audit Policy<br/>(rules: level, verb, resource)"]
-    LOG["Audit Log File<br/>/var/log/k3s/audit.log"]
+    LOG["Audit Log File<br/>/var/lib/rancher/k3s/server/logs/audit.log"]
     SIEM["SIEM / Log Aggregator<br/>(Loki, Splunk, Elastic)"]
     ALERT["Alert / Dashboard"]
 
@@ -300,14 +331,6 @@ rules:
         resources: ["endpoints", "services", "services/status"]
 
   - level: None
-    users: ["system:unsecured"]
-    namespaces: ["kube-system"]
-    verbs: ["get"]
-    resources:
-      - group: ""
-        resources: ["configmaps"]
-
-  - level: None
     userGroups: ["system:nodes"]
     verbs: ["get"]
     resources:
@@ -322,11 +345,11 @@ rules:
 
 ```bash
 # Query audit logs for secret reads
-grep '"resource":"secrets"' /var/log/k3s/audit.log | \
+sudo grep '"resource":"secrets"' /var/lib/rancher/k3s/server/logs/audit.log | \
   jq 'select(.verb=="get") | {user: .user.username, secret: .objectRef.name, ns: .objectRef.namespace, time: .requestReceivedTimestamp}'
 
-# Check for privileged pod creations
-grep '"resource":"pods"' /var/log/k3s/audit.log | \
+# List pod creations (who created which pod)
+sudo grep '"resource":"pods"' /var/lib/rancher/k3s/server/logs/audit.log | \
   jq 'select(.verb=="create") | {user: .user.username, pod: .objectRef.name, ns: .objectRef.namespace}'
 ```
 
@@ -342,7 +365,7 @@ The k3s binary and API are only as secure as the OS they run on. Node hardening 
 
 ```mermaid
 flowchart TD
-    subgraph "k3s Single-Node Required Ports"
+    subgraph "k3s Node Ports"
         P1[":6443 — API server (kubectl, agents)"]
         P2[":10250 — kubelet API (metrics-server)"]
         P3[":8472/UDP — Flannel VXLAN (multi-node)"]
@@ -367,16 +390,25 @@ sudo ufw default deny incoming
 sudo ufw default allow outgoing
 
 # Allow SSH from your management network only
-sudo ufw allow from 192.168.1.0/24 to any port 22
+sudo ufw allow from 192.168.1.0/24 to any port 22 proto tcp
 
-# Allow API server from kubectl workstations
-sudo ufw allow from 192.168.1.0/24 to any port 6443
+# Allow the API server from kubectl workstations and from the other nodes
+sudo ufw allow from 192.168.1.0/24 to any port 6443 proto tcp
+sudo ufw allow from 10.0.0.0/8 to any port 6443 proto tcp
 
-# Allow kubelet from other nodes
-sudo ufw allow from 10.0.0.0/8 to any port 10250
+# Pods and Services must reach the node: in-cluster clients call 10.43.0.1,
+# which is DNAT'd to node:6443 with a pod source IP. Without these two rules
+# CoreDNS, Traefik and metrics-server lose API access (the k3s docs require them).
+sudo ufw allow from 10.42.0.0/16 to any
+sudo ufw allow from 10.43.0.0/16 to any
 
-# Allow Flannel VXLAN between nodes
+# Allow kubelet and Flannel VXLAN between nodes
+sudo ufw allow from 10.0.0.0/8 to any port 10250 proto tcp
 sudo ufw allow from 10.0.0.0/8 to any port 8472 proto udp
+
+# Only if used: embedded etcd (HA servers) and Flannel WireGuard
+# sudo ufw allow from 10.0.0.0/8 to any port 2379:2380 proto tcp
+# sudo ufw allow from 10.0.0.0/8 to any port 51820 proto udp
 
 # Enable firewall
 sudo ufw enable
@@ -384,43 +416,54 @@ sudo ufw status verbose
 ```
 
 ```bash
-# Using nftables (RHEL/Rocky/AlmaLinux)
-sudo tee /etc/nftables.d/k3s.conf <<'EOF'
-table inet k3s {
-    chain input {
-        type filter hook input priority 0; policy drop;
+# Using firewalld (RHEL/Rocky/AlmaLinux; on Fedora Server/Workstation first run
+# "sudo firewall-cmd --set-default-zone=public", their default zones are looser)
+# firewalld is on by default on RHEL. Keep it, and give each source network its
+# own zone: a packet goes to the zone of its source address, and anything that
+# matches no source lands in the default zone (public), which we lock down.
+# Run firewall-cmd --reload only while setting up: on a live cluster, add rules
+# with --permanent AND without it (runtime) instead of reloading.
 
-        # Allow established/related
-        ct state established,related accept
+# 1. Pod and Service CIDRs go to the trusted zone (accept everything).
+#    In-cluster clients reach the API via 10.43.0.1, DNAT'd to node:6443 with a
+#    pod source IP; CoreDNS, Traefik and metrics-server need this (k3s docs).
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
 
-        # Allow loopback
-        iifname lo accept
+# 2. Management network: SSH and the API server from kubectl workstations
+sudo firewall-cmd --permanent --new-zone=k3s-mgmt
+sudo firewall-cmd --permanent --zone=k3s-mgmt --add-source=192.168.1.0/24
+sudo firewall-cmd --permanent --zone=k3s-mgmt --add-service=ssh
+sudo firewall-cmd --permanent --zone=k3s-mgmt --add-port=6443/tcp
 
-        # ICMP (ping)
-        ip protocol icmp accept
-        ip6 nexthdr icmpv6 accept
+# 3. Node network: API server, kubelet and Flannel VXLAN between nodes.
+#    Use your real node subnet. It must not overlap the pod/service CIDRs
+#    (10.42/16, 10.43/16): with overlapping sources firewalld may match the
+#    wrong zone and drop pod traffic. 10.0.0.0/8 would overlap, so don't use it.
+sudo firewall-cmd --permanent --new-zone=k3s-nodes
+sudo firewall-cmd --permanent --zone=k3s-nodes --add-source=10.0.1.0/24
+sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=6443/tcp
+sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=10250/tcp
+sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=8472/udp
+#    Only if used: embedded etcd (HA servers) and Flannel WireGuard
+# sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=2379-2380/tcp
+# sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=51820/udp
 
-        # SSH — management network only
-        ip saddr 192.168.1.0/24 tcp dport 22 accept
+# 4. Everyone else (default zone public): no SSH, no Cockpit.
+#    A bastion host or VPN that runs kubectl or SSH needs its address in
+#    k3s-mgmt too:  --zone=k3s-mgmt --add-source=<bastion-ip>/32
+sudo firewall-cmd --permanent --zone=public --remove-service=ssh
+sudo firewall-cmd --permanent --zone=public --remove-service=cockpit
 
-        # k3s API server — management network only
-        ip saddr 192.168.1.0/24 tcp dport 6443 accept
-
-        # kubelet, Flannel — node network only
-        ip saddr 10.0.0.0/8 tcp dport 10250 accept
-        ip saddr 10.0.0.0/8 udp dport 8472 accept
-    }
-    chain forward {
-        type filter hook forward priority 0; policy accept;
-    }
-    chain output {
-        type filter hook output priority 0; policy accept;
-    }
-}
-EOF
-sudo nft -f /etc/nftables.d/k3s.conf
-sudo systemctl enable --now nftables
+# Apply and check (make sure your own SSH source is in 192.168.1.0/24 first!)
+sudo firewall-cmd --reload
+sudo firewall-cmd --get-active-zones
+sudo firewall-cmd --zone=k3s-nodes --list-all
 ```
+
+> **Zones do not filter Service traffic.** NodePorts (30000-32767) and the ServiceLB ports Traefik uses (80/443) are DNAT'd by kube-proxy before firewalld's input rules run, and firewalld accepts DNAT'd packets. So they stay reachable from every network, whatever the zones say. To restrict them, put a firewall in front of the nodes, limit NodePorts with the kube-proxy `nodeport-addresses` setting, or (firewalld 2.3+) set `StrictForwardPorts=yes` in `/etc/firewalld/firewalld.conf`.
+
+> The k3s docs suggest turning firewalld off as the simplest option. Keeping it with zones as above works too, and keeps the host firewall managed by the OS tools. Don't mix the two: either firewalld manages the host rules, or a hand-written nftables ruleset does, never both.
 
 ### SSH Hardening
 
@@ -429,7 +472,7 @@ sudo systemctl enable --now nftables
 sudo tee /etc/ssh/sshd_config.d/hardening.conf <<'EOF'
 # Disable password authentication — key-based only
 PasswordAuthentication no
-ChallengeResponseAuthentication no
+KbdInteractiveAuthentication no
 PermitRootLogin no
 
 # Use modern key exchange algorithms only
@@ -445,6 +488,7 @@ LoginGraceTime 30
 # Disable unused features
 X11Forwarding no
 AllowAgentForwarding no
+# Not on the bastion: the SSH tunnel below needs TCP forwarding there
 AllowTcpForwarding no
 
 # Log level
@@ -490,26 +534,27 @@ The API server (port 6443) should never be exposed to the internet:
 
 ```bash
 # Check current exposure
-curl -k https://$(hostname -I | awk '{print $1}'):6443/version
+curl -k "https://$(hostname -I | awk '{print $1}'):6443/version"
+sudo ss -tlnp | grep 6443    # 0.0.0.0:6443 or *:6443 means every interface
 
-# Verify the API server is not listening on 0.0.0.0 in production
-# In k3s config.yaml, restrict bind address:
-# kube-apiserver-arg:
-#   - "bind-address=10.0.1.5"   # your node's internal IP
+# Listen on the internal interface only. Use the k3s flags, not
+# kube-apiserver-arg (see the note in the API server flags above).
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml <<'EOF'
+bind-address: 10.0.1.5        # your node's internal IP
+advertise-address: 10.0.1.5
+EOF
+sudo systemctl restart k3s
 ```
+
+> After this change the API no longer answers on 127.0.0.1, so point `server:` in any kubeconfig you copied off the node at `https://10.0.1.5:6443`. k3s rewrites `/etc/rancher/k3s/k3s.yaml` itself on restart.
 
 ### Using a bastion / jump host
 
-```
-External workstation
-        |
-        | SSH tunnel (port forwarding)
-        v
-   Bastion host (DMZ)
-        |
-        | Private network
-        v
-   k3s node (API server :6443)
+```mermaid
+flowchart TD
+    WS["External workstation"] -->|"SSH tunnel (port forwarding)"| BH["Bastion host (DMZ)"]
+    BH -->|"Private network"| NODE["k3s node (API server :6443)"]
 ```
 
 ```bash
@@ -519,7 +564,7 @@ ssh -L 6443:10.0.1.5:6443 bastion.example.com -N &
 # Configure kubeconfig to use localhost
 kubectl config set-cluster my-k3s \
   --server=https://127.0.0.1:6443 \
-  --kubeconfig=~/.kube/config-k3s
+  --kubeconfig="$HOME/.kube/config-k3s"
 ```
 
 ### API server RBAC for kubeconfig
@@ -529,8 +574,9 @@ kubectl config set-cluster my-k3s \
 # (delete their client certificate — requires CA key rotation for full revocation)
 # Better practice: use short-lived tokens or OIDC with instant revocation capability
 
-# Check who has kubeconfig credentials
-kubectl config view --raw | grep "name:"
+# List the users and clusters in YOUR local kubeconfig. It cannot show who
+# else holds credentials; for that, review RBAC bindings and issued certs.
+kubectl config view -o jsonpath='{range .users[*]}{.name}{"\n"}{end}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -550,13 +596,13 @@ sequenceDiagram
     participant K8S as "k3s Cluster"
 
     DEV->>CI: "git push (triggers build)"
-    CI->>CI: "docker build myapp:sha"
+    CI->>CI: "podman build -t myapp:sha ."
     CI->>TRIVY: "trivy image myapp:sha"
     TRIVY-->>CI: "Scan results (CVEs)"
     alt "HIGH/CRITICAL found"
         CI-->>DEV: "Build FAILED — fix CVEs"
     else "Clean scan"
-        CI->>REG: "docker push myapp:sha"
+        CI->>REG: "podman push myapp:sha"
         CI->>K8S: "kubectl set image..."
         K8S-->>DEV: "Deployment updated"
     end
@@ -565,7 +611,7 @@ sequenceDiagram
 ```bash
 # Install Trivy
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sh -s -- -b /usr/local/bin v0.77.0
+  sudo sh -s -- -b /usr/local/bin v0.77.0
 
 # Scan a single image
 trivy image nginx:1.30-alpine
@@ -584,7 +630,8 @@ trivy image "$POD_IMAGE"
 trivy image --format spdx-json --output sbom.json myapp:1.0.0
 
 # Scan all images currently running in the cluster
-kubectl get pods --all-namespaces -o jsonpath='{range .items[*]}{.spec.containers[*].image}{"\n"}{end}' | \
+kubectl get pods --all-namespaces \
+  -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' | \
   sort -u | \
   while read -r img; do
     echo "=== Scanning: $img ==="
@@ -617,11 +664,14 @@ jobs:
 
 ### Image best practices
 
-```dockerfile
-# Use minimal base images
-FROM gcr.io/distroless/static-debian13   # no shell, no package manager
-# or
-FROM alpine:3.25                          # minimal shell for debugging
+```containerfile
+# Containerfile
+# Use minimal base images. Containerfile syntax has no inline comments,
+# so every comment sits on its own line.
+# distroless: no shell, no package manager
+FROM gcr.io/distroless/static-debian13
+# or alpine: a minimal shell for debugging
+FROM alpine:3.25
 
 # Run as non-root
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
@@ -687,12 +737,13 @@ Falco's default ruleset detects many common attack patterns:
 | Rule | What it detects |
 |---|---|
 | `Terminal shell in container` | `exec /bin/bash` or `/bin/sh` in a running container |
-| `Write below etc` | Any write to `/etc/` in a container |
 | `Read sensitive file untrusted` | Reading `/etc/shadow`, `/etc/passwd`, SSH keys |
 | `Contact K8S API Server From Container` | Pod calling the Kubernetes API directly |
-| `Unexpected outbound connection` | Connections to IPs not in an allowlist |
-| `Privilege escalation via setuid` | setuid binary execution |
-| `Container started with new privileges` | `--privileged` or `SYS_ADMIN` at runtime |
+| `Drop and execute new binary in container` | A binary written to the container filesystem and then run |
+| `Netcat Remote Code Execution in Container` | `nc` used to open a remote shell |
+| `Clear Log Activities` | Log files truncated or deleted |
+
+These rules ship in Falco's stable ruleset. Rules such as `Write below etc` live in the incubating or sandbox rulesets and are off by default. Check the rule list of your Falco version with `kubectl exec -n falco ds/falco -c falco -- falco -L`.
 
 ### Custom rule example
 
@@ -747,7 +798,7 @@ Use this checklist as a baseline before promoting a cluster to production:
 - [ ] `deny-all` NetworkPolicy in every application namespace
 - [ ] API server port (6443) not exposed to the internet
 - [ ] `allow-dns` NetworkPolicy present in deny-all namespaces
-- [ ] Firewall configured on each node (UFW or nftables)
+- [ ] Firewall configured on each node (UFW or firewalld)
 - [ ] Unused ports closed
 
 ### Pod Security
@@ -764,7 +815,7 @@ Use this checklist as a baseline before promoting a cluster to production:
 - [ ] No plain Secret YAMLs committed to Git
 - [ ] Sealed Secrets or External Secrets Operator in use
 - [ ] Secrets mounted as volumes (not env vars) where possible
-- [ ] Volume mounts use `defaultMode: 0400`
+- [ ] Volume mounts use `defaultMode: 0400` (non-root pods: `fsGroup` + `0440`)
 - [ ] RBAC restricts `get/list secrets` to only required subjects
 - [ ] etcd backups encrypted and access-controlled
 
@@ -804,16 +855,30 @@ Use this checklist as a baseline before promoting a cluster to production:
 curl -Lo kube-bench.tar.gz \
   https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
 tar xzf kube-bench.tar.gz
-sudo install -m 755 kube-bench /usr/local/bin/
 
-# Run against k3s using the native k3s benchmark (kube-bench v0.17.0)
-sudo kube-bench --benchmark k3s-cis-1.11
+# Run against k3s using the native k3s benchmark (kube-bench v0.17.0).
+# The tarball holds the binary and its cfg/ directory; run it from here.
+sudo ./kube-bench --config-dir cfg --config cfg/config.yaml --benchmark k3s-cis-1.11
 
-# Apply the hardening configuration to k3s
+# Persist the kernel parameters that protect-kernel-defaults checks.
+# Without them the kubelet refuses to start after the restart below.
+sudo tee /etc/sysctl.d/90-kubelet.conf <<'EOF'
+vm.panic_on_oom=0
+vm.overcommit_memory=1
+kernel.panic=10
+kernel.panic_on_oops=1
+EOF
+sudo sysctl --system
+
+# Apply the hardening configuration as a drop-in file. Do NOT overwrite
+# /etc/rancher/k3s/config.yaml: it may hold token/server (HA and joined nodes),
+# secrets-encryption (lesson 04), disable and tls-san settings.
+# The "+" suffix appends to args set in other files instead of replacing them.
 # (Review each flag carefully before applying to production)
-sudo tee /etc/rancher/k3s/config.yaml <<'EOF'
-kubelet-arg:
-  - "protect-kernel-defaults=true"
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/99-hardening.yaml <<'EOF'
+protect-kernel-defaults: true
+kubelet-arg+:
   - "read-only-port=0"
   - "anonymous-auth=false"
   - "authentication-token-webhook=true"
@@ -821,16 +886,16 @@ kubelet-arg:
   - "streaming-connection-idle-timeout=5m"
   - "event-qps=5"
   - "rotate-certificates=true"
-kube-apiserver-arg:
+kube-apiserver-arg+:
   - "anonymous-auth=false"
   - "profiling=false"
   - "service-account-lookup=true"
   - "tls-min-version=VersionTLS12"
-kube-controller-manager-arg:
+kube-controller-manager-arg+:
   - "profiling=false"
   - "bind-address=127.0.0.1"
   - "use-service-account-credentials=true"
-kube-scheduler-arg:
+kube-scheduler-arg+:
   - "profiling=false"
   - "bind-address=127.0.0.1"
 EOF
@@ -840,7 +905,7 @@ sudo systemctl restart k3s
 
 # Install Trivy and scan a common image
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sh -s -- -b /usr/local/bin v0.77.0
+  sudo sh -s -- -b /usr/local/bin v0.77.0
 trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 
 # Install Falco (requires Helm)
@@ -852,7 +917,8 @@ helm install falco falcosecurity/falco \
   --create-namespace \
   --set driver.kind=modern_ebpf
 
-# Watch Falco logs for detections
+# Watch Falco logs for detections (this blocks: run the next steps in a
+# second terminal)
 kubectl logs -n falco daemonset/falco -f
 
 # Trigger a Falco alert (terminal shell in container)
@@ -866,6 +932,7 @@ kubectl delete pod test-shell
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

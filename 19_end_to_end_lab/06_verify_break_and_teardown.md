@@ -158,7 +158,7 @@ sed -i 's/port: 9898}   # the container port, not the Service port/port: 80}    
 grep -n 'port: 80' app/networkpolicy.yaml
 ```
 
-**Symptoms:** the browser spins for about 30 seconds, then shows `504 Gateway Timeout` from Traefik. Pods are Running, endpoints are fine, monitoring is fine.
+**Symptoms:** Traefik answers `504 Gateway Timeout` after a delay, or `502 Bad Gateway` straight away, depending on whether the blocked packets are dropped or rejected. Pods are Running, endpoints are fine, monitoring is fine.
 
 <details>
 <summary>Solution</summary>
@@ -170,7 +170,7 @@ kubectl get networkpolicy allow-traefik-to-app -n podinfo -o yaml | grep -A3 por
 kubectl get svc podinfo -n podinfo -o jsonpath='{.spec.ports[?(@.name=="http")]}'; echo
 ```
 
-**Lesson:** timeouts (not refusals) point at a dropped packet: NetworkPolicy, firewall, or a dead route. In a NetworkPolicy, always use the container port, or its name (`port: http`), which can never drift.
+**Lesson:** a 502/504 from Traefik while pods and endpoints look healthy points at the path between them: NetworkPolicy, firewall, or a dead route. In a NetworkPolicy, always use the container port, or its name (`port: http`), which can never drift.
 
 </details>
 
@@ -234,15 +234,15 @@ All five faults are found fastest by following the request from the outside in, 
 
 ```mermaid
 flowchart TD
-    A{Does Flux show Ready<br/>at my commit?} -->|no| A1[kubectl describe kustomization<br/>→ apply error or health check]
-    A -->|yes| B{DNS + TLS OK?<br/>openssl s_client}
-    B -->|no| B1[Certificate dnsNames,<br/>Ingress tls.hosts, Secret]
-    B -->|yes| C{HTTP status from Traefik?}
-    C -->|404| C1[Ingress host / path / class]
-    C -->|503| C2[Service has no endpoints:<br/>selector vs labels]
-    C -->|502 / 504| C3[Traefik cannot reach pod:<br/>NetworkPolicy, targetPort]
-    C -->|200| D{Metrics present?}
-    D -->|no| D1[ServiceMonitor selector + port name,<br/>Prometheus selector, NetworkPolicy]
+    A{"Does Flux show Ready<br/>at my commit?"} -->|no| A1["kubectl describe kustomization<br/>→ apply error or health check"]
+    A -->|yes| B{"DNS + TLS OK?<br/>openssl s_client"}
+    B -->|no| B1["Certificate dnsNames,<br/>Ingress tls.hosts, Secret"]
+    B -->|yes| C{"HTTP status from Traefik?"}
+    C -->|404| C1["Ingress host / path / class"]
+    C -->|503| C2["Service has no endpoints:<br/>selector vs labels"]
+    C -->|"502 / 504"| C3["Traefik cannot reach pod:<br/>NetworkPolicy, targetPort"]
+    C -->|200| D{"Metrics present?"}
+    D -->|no| D1["ServiceMonitor selector + port name,<br/>Prometheus selector, NetworkPolicy"]
     D -->|yes| E([Healthy])
     style E fill:#22c55e,color:#fff
 ```
@@ -271,6 +271,7 @@ kubectl delete -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/inst
 # 3. Monitoring (Helm does not remove CRDs or PVCs)
 helm uninstall kube-prometheus-stack -n monitoring
 kubectl delete namespace monitoring
+kubectl delete service kube-prometheus-stack-kubelet -n kube-system --ignore-not-found   # left behind by the operator
 kubectl get crd -o name | grep monitoring.coreos.com | xargs -r kubectl delete
 
 # 4. Lab CA and cert-manager

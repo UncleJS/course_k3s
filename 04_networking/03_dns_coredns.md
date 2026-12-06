@@ -11,15 +11,28 @@
 - [How DNS Works in k3s](#how-dns-works-in-k3s)
 - [CoreDNS Architecture & Plugin Chain](#coredns-architecture--plugin-chain)
 - [The kubernetes Plugin](#the-kubernetes-plugin)
+  - [What the kubernetes plugin serves](#what-the-kubernetes-plugin-serves)
 - [DNS Name Formats](#dns-name-formats)
 - [Configuring CoreDNS](#configuring-coredns)
+  - [Forward to custom DNS servers](#forward-to-custom-dns-servers)
+  - [Multiple upstream resolvers with health checking](#multiple-upstream-resolvers-with-health-checking)
 - [Adding Custom DNS Entries](#adding-custom-dns-entries)
+  - [Method 1: hosts plugin (static entries)](#method-1-hosts-plugin-static-entries)
+  - [Method 2: rewrite plugin (DNS aliasing)](#method-2-rewrite-plugin-dns-aliasing)
+  - [Method 3: file plugin (custom zone file)](#method-3-file-plugin-custom-zone-file)
 - [Stub Zones for On-Prem Environments](#stub-zones-for-on-prem-environments)
 - [DNS for Pods](#dns-for-pods)
+  - [DNS policy options](#dns-policy-options)
+  - [Custom DNS configuration per pod](#custom-dns-configuration-per-pod)
+  - [Pod hostname and subdomain (StatefulSet DNS)](#pod-hostname-and-subdomain-statefulset-dns)
 - [ndots & Search Domains — Performance Impact](#ndots--search-domains--performance-impact)
+  - [Reducing ndots overhead](#reducing-ndots-overhead)
 - [Debugging DNS Issues](#debugging-dns-issues)
 - [Common Pitfalls](#common-pitfalls)
 - [Lab](#lab)
+  - [Exercise 1 — Explore DNS resolution](#exercise-1--explore-dns-resolution)
+  - [Exercise 2 — Add a custom hosts entry](#exercise-2--add-a-custom-hosts-entry)
+  - [Exercise 3 — Stub zone for on-prem](#exercise-3--stub-zone-for-on-prem)
 - [Further Reading](#further-reading)
 
 ---
@@ -98,35 +111,48 @@ flowchart TD
     style FORWARD fill:#22c55e,color:#fff
 ```
 
+> **Plugin order:** the diagram follows the Corefile from top to bottom to show what each plugin does. At runtime CoreDNS runs plugins in a fixed order compiled into the binary, not in the order you write them. For example, `cache` answers before `kubernetes` and `forward` are asked, and `forward` is last.
+
 The default CoreDNS configuration (Corefile) in k3s:
 
 ```
 .:53 {
     errors
-    health {
-       lameduck 5s
-    }
+    health
     ready
     kubernetes cluster.local in-addr.arpa ip6.arpa {
-       pods insecure
-       fallthrough in-addr.arpa ip6.arpa
-       ttl 30
+      pods insecure
+      fallthrough in-addr.arpa ip6.arpa
+    }
+    hosts /etc/coredns/NodeHosts {
+      ttl 60
+      reload 15s
+      fallthrough
     }
     prometheus :9153
-    forward . /etc/resolv.conf
     cache 30
     loop
     reload
     loadbalance
+    import /etc/coredns/custom/*.override
+    forward . /etc/resolv.conf
 }
+import /etc/coredns/custom/*.server
 ```
 
-View and edit the live config:
+Three parts of this are k3s-specific:
+
+- **`hosts /etc/coredns/NodeHosts`**: k3s keeps a `NodeHosts` key in the `coredns` ConfigMap with one line per node (`<node-ip> <node-name>`), so pods can resolve node names.
+- **`import /etc/coredns/custom/*.override`**: extra plugins from the optional `coredns-custom` ConfigMap, loaded inside the main `.:53` block.
+- **`import /etc/coredns/custom/*.server`**: extra server blocks (for example, other zones) from the same `coredns-custom` ConfigMap.
+
+View the live config:
 
 ```bash
 kubectl get configmap coredns -n kube-system -o yaml
-kubectl edit configmap coredns -n kube-system
 ```
+
+> **Don't edit the `coredns` ConfigMap.** It starts with `# File managed by k3s. DO NOT EDIT.` k3s re-applies its packaged `coredns.yaml` manifest when the server starts (and when the file changes), so your edits are reverted. Put your changes in the `coredns-custom` ConfigMap instead; see [Configuring CoreDNS](#configuring-coredns).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -199,7 +225,7 @@ nslookup kubernetes
 nslookup kubernetes.default
 nslookup kubernetes.default.svc
 nslookup kubernetes.default.svc.cluster.local
-nslookup coredns.kube-system.svc.cluster.local
+nslookup kube-dns.kube-system.svc.cluster.local   # the CoreDNS Service is named kube-dns
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -208,34 +234,61 @@ nslookup coredns.kube-system.svc.cluster.local
 
 ## Configuring CoreDNS
 
-All CoreDNS configuration lives in the `coredns` ConfigMap in `kube-system`. The `reload` plugin watches this ConfigMap and automatically reloads CoreDNS when it changes — no pod restart needed.
+In k3s you customize CoreDNS through a second ConfigMap, **`coredns-custom`** in `kube-system`. It doesn't exist by default. The CoreDNS pod mounts it (as optional) at `/etc/coredns/custom/`, and the default Corefile imports its keys by name:
+
+| Key name | Where it goes | Use it for |
+|----------|---------------|------------|
+| `<name>.override` | Inside the main `.:53` block | Extra plugins for all queries, such as `log` or `rewrite` |
+| `<name>.server` | As its own server block | Other zones, such as stub zones or a `hosts` zone |
+| any other key | Not imported, but mounted | Data files, such as a zone file for the `file` plugin |
 
 ```bash
-kubectl edit configmap coredns -n kube-system
-# After saving, CoreDNS reloads within ~30 seconds (reload plugin)
+# Example: log every query (handy while debugging)
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  log.override: |
+    log
+EOF
 
-# Or restart explicitly for immediate effect
+# The reload plugin picks up changes after the kubelet syncs the mounted
+# ConfigMap (about a minute). Restart CoreDNS for an immediate effect:
 kubectl rollout restart deployment/coredns -n kube-system
+kubectl rollout status deployment/coredns -n kube-system
 ```
+
+Each `kubectl apply` of `coredns-custom` replaces the whole `data` section, so keep all your keys in one manifest.
 
 ### Forward to custom DNS servers
 
-Replace or supplement the upstream resolvers:
+The default `forward . /etc/resolv.conf` sends external queries to the nameservers in the resolv.conf that the kubelet passes to CoreDNS. To change the upstream servers for everything, point k3s at a different resolv.conf instead of editing the Corefile:
 
+```bash
+printf 'nameserver 192.168.1.1\nnameserver 192.168.1.2\n' | sudo tee /etc/rancher/k3s/resolv.conf
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+echo 'resolv-conf: /etc/rancher/k3s/resolv.conf' | sudo tee /etc/rancher/k3s/config.yaml.d/60-resolv-conf.yaml
+sudo systemctl restart k3s
+kubectl rollout restart deployment/coredns -n kube-system
 ```
-forward . 192.168.1.1 8.8.8.8 {
-    prefer_udp
-    policy random   # default is sequential; random gives better distribution
-}
-```
+
+The main block already has a `forward` plugin, so don't add a second one through a `.override` key (CoreDNS rejects the duplicate). Use a `.server` key with its own `forward` for specific zones; see [Stub Zones](#stub-zones-for-on-prem-environments).
 
 ### Multiple upstream resolvers with health checking
 
+These `forward` options work in any server block, for example a stub zone in a `.server` key:
+
 ```
-forward . 10.0.0.53 10.0.0.54 {
-    max_fails 3        # mark unhealthy after 3 consecutive failures
-    expire 10s         # time to wait before rechecking a failed upstream
-    health_check 5s    # how often to check upstream health
+corp.internal:53 {
+    forward . 10.0.0.53 10.0.0.54 {
+        policy sequential   # default is random; sequential always tries 10.0.0.53 first
+        max_fails 3         # mark an upstream down after 3 failed health checks (default 2)
+        expire 10s          # close cached upstream connections after 10s idle (default 10s)
+        health_check 5s     # health check interval (default 0.5s)
+    }
 }
 ```
 
@@ -247,59 +300,59 @@ forward . 10.0.0.53 10.0.0.54 {
 
 ### Method 1: hosts plugin (static entries)
 
-Add static host entries for legacy systems or on-prem services that don't have DNS:
+Add static host entries for legacy systems or on-prem services that don't have DNS. The main block already has a `hosts` plugin (for NodeHosts), so put your entries in their own server block for the `internal` zone, through a `.server` key in `coredns-custom`:
 
 ```yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: coredns
+  name: coredns-custom
   namespace: kube-system
 data:
-  Corefile: |
-    .:53 {
+  internal.server: |
+    internal:53 {
         errors
-        health
-        ready
-        kubernetes cluster.local in-addr.arpa ip6.arpa {
-           pods insecure
-           fallthrough in-addr.arpa ip6.arpa
-           ttl 30
-        }
+        cache 30
         hosts {
           192.168.1.50  legacy-db.internal
           192.168.1.51  legacy-api.internal
           192.168.1.52  old-ldap.internal
-          fallthrough
         }
-        prometheus :9153
-        forward . /etc/resolv.conf
-        cache 30
-        loop
-        reload
-        loadbalance
     }
 ```
 
+Names under `.internal` that aren't listed get SERVFAIL (the `hosts` plugin has no SOA record to build an NXDOMAIN answer from). Add `fallthrough` plus a `forward` line inside the block if an internal DNS server also serves that zone.
+
 ### Method 2: rewrite plugin (DNS aliasing)
 
-Rename services or provide backwards-compatible DNS names:
+Rename services or provide backwards-compatible DNS names. `rewrite` must run inside the main block, so use a `.override` key:
 
+```yaml
+data:
+  rewrite.override: |
+    rewrite name my-old-service.default.svc.cluster.local my-new-service.default.svc.cluster.local
+    rewrite name api.internal api-gateway.apps.svc.cluster.local
 ```
-rewrite name my-old-service.default.svc.cluster.local my-new-service.default.svc.cluster.local
-rewrite name api.internal api-gateway.apps.svc.cluster.local
-```
+
+> The `api.internal` rewrite only runs if no separate `internal:53` server block (Method 1) exists: a more specific server block takes the query first and the main block never sees it.
 
 ### Method 3: file plugin (custom zone file)
 
-For complete control over a zone:
+For complete control over a zone, store the zone file as another key in `coredns-custom`. Every key is mounted under `/etc/coredns/custom/`:
 
-```
-example.internal:53 {
-    file /etc/coredns/example.internal.db
-    errors
-    log
-}
+```yaml
+data:
+  example.server: |
+    example.internal:53 {
+        errors
+        file /etc/coredns/custom/example.internal.db
+    }
+  example.internal.db: |
+    $ORIGIN example.internal.
+    @     3600 IN SOA ns1.example.internal. admin.example.internal. 2026120601 7200 3600 1209600 3600
+    @     3600 IN NS  ns1.example.internal.
+    ns1   3600 IN A   192.168.1.53
+    app   3600 IN A   192.168.1.60
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -320,39 +373,29 @@ flowchart TD
     Z1 -->|"everything else"| PUBLICNS["forward to<br/>8.8.8.8 (public DNS)"]
 ```
 
-Configuration with multiple stub zones:
+Configuration with multiple stub zones, as `.server` keys in `coredns-custom`. The main `.:53` block stays as k3s ships it; it forwards everything else to the node's resolvers (change those with `resolv-conf`, see [Configuring CoreDNS](#configuring-coredns)):
 
-```
-.:53 {
-    errors
-    health
-    ready
-    kubernetes cluster.local in-addr.arpa ip6.arpa {
-        pods insecure
-        fallthrough in-addr.arpa ip6.arpa
-        ttl 30
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  # Active Directory / internal zone
+  corp.server: |
+    corp.internal:53 {
+        errors
+        cache 30
+        forward . 10.0.0.53 10.0.0.54
     }
-    prometheus :9153
-    forward . 8.8.8.8 8.8.4.4   # public DNS for everything else
-    cache 30
-    loop
-    reload
-    loadbalance
-}
-
-# Active Directory / internal zone
-corp.internal:53 {
-    errors
-    cache 30
-    forward . 10.0.0.53 10.0.0.54   # internal AD DNS servers
-}
-
-# Database infrastructure zone
-database.internal:53 {
-    errors
-    cache 30
-    forward . 10.0.0.100
-}
+  # Database infrastructure zone
+  database.server: |
+    database.internal:53 {
+        errors
+        cache 30
+        forward . 10.0.0.100
+    }
 ```
 
 > **Why this matters for air-gapped clusters:** In air-gapped environments, pods cannot reach public DNS at all. If your `forward` plugin points to an unreachable IP, all external DNS resolution hangs until timeout. Configure the forward plugin to point to your internal DNS proxy, or use an explicit `cache` + `hosts` setup for known external names.
@@ -452,9 +495,11 @@ spec:
         value: "2"   # only search-expand names with < 2 dots
 ```
 
-**Option 3: Global ndots reduction** (patch CoreDNS ConfigMap + kubelet config)
+**Option 3: Cluster-wide ndots reduction**
 
-For clusters where most apps connect to external services, lowering ndots globally to 1 or 2 significantly reduces DNS traffic without breaking internal service discovery (internal names like `my-service` expand via search domains as long as there are fewer than `ndots` dots).
+The kubelet always writes `ndots:5` for `ClusterFirst` pods, and neither the CoreDNS ConfigMap nor a kubelet setting changes that. To lower it for many workloads, set `dnsConfig` in your Helm charts or templates, or add it with a mutating admission policy. Lowering ndots to 1 or 2 cuts DNS traffic without breaking internal service discovery: short names like `my-service` (0 dots) still expand via search domains.
+
+With `ndots:2`, `<service>.<namespace>` (1 dot) is still search-expanded on the first try. A name with 2 or more dots, such as `<service>.<namespace>.svc`, is tried as-is first and only then with the search domains: it still resolves, but costs an extra query. Use the full `.svc.cluster.local.` name in that case.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -509,9 +554,8 @@ dig @10.43.0.10 nonexistent.default.svc.cluster.local +timeout=2
 # --- Step 3: Check CoreDNS logs ---
 kubectl logs -n kube-system -l k8s-app=kube-dns --tail=50
 
-# Enable verbose logging temporarily (add 'log' to Corefile)
-kubectl edit configmap coredns -n kube-system
-# Add "log" plugin after "errors"
+# Enable query logging temporarily: add a log.override key to coredns-custom
+# (see Configuring CoreDNS), then remove it when done
 
 # --- Step 4: Verify CoreDNS ConfigMap is valid ---
 kubectl get configmap coredns -n kube-system -o yaml
@@ -533,13 +577,14 @@ kubectl exec -it my-failing-pod -- nslookup kubernetes 10.43.0.10
 
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
-| CoreDNS crashlooping | DNS resolution fails cluster-wide | Check logs; often caused by bad Corefile syntax after an edit |
-| Wrong upstream DNS | External names don't resolve | Check `forward` in Corefile; test with `nslookup google.com @<node-dns>` |
+| CoreDNS crashlooping | DNS resolution fails cluster-wide | Check logs; often caused by bad syntax in a `coredns-custom` key, or a plugin used twice in one block |
+| Edits to the `coredns` ConfigMap disappear | Custom entries vanish after a k3s restart | k3s re-applies its manifest; use the `coredns-custom` ConfigMap |
+| Wrong upstream DNS | External names don't resolve | Check the node's resolv.conf (or k3s `resolv-conf`); test with `nslookup google.com <node-dns-ip>` |
 | ndots causing extra lookups | Slow DNS for apps connecting to external services | Lower `ndots` to 2 or use FQDN with trailing dot |
 | Cross-namespace DNS fails | `service not found` errors | Use full FQDN: `svc.namespace.svc.cluster.local` |
 | Loop plugin CPU spike | CoreDNS consumes 100% CPU | Node's `/etc/resolv.conf` points back to CoreDNS — remove the loop |
 | SELinux blocking DNS | CoreDNS `permission denied` errors | Install k3s SELinux policy: `dnf install k3s-selinux` |
-| `reload` plugin not applying changes | ConfigMap changes not taking effect | Wait 30s or `kubectl rollout restart deployment/coredns -n kube-system` |
+| `reload` plugin not applying changes | `coredns-custom` changes not taking effect | The kubelet syncs mounted ConfigMaps after up to about a minute; or `kubectl rollout restart deployment/coredns -n kube-system` |
 | DNS works for some pods but not others | Pod running with `dnsPolicy: Default` | Ensure pod spec uses `ClusterFirst` or `ClusterFirstWithHostNet` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -574,10 +619,22 @@ dig google.com. 2>&1 | grep -E "^;; QUERY|ANSWER"
 ### Exercise 2 — Add a custom hosts entry
 
 ```bash
-# 1. Add a static hosts entry to CoreDNS
-kubectl edit configmap coredns -n kube-system
-# Add hosts block (see Adding Custom DNS Entries section)
-# Map: 192.168.1.99 → test-legacy.internal
+# 1. Add a static hosts entry to CoreDNS through coredns-custom
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  internal.server: |
+    internal:53 {
+        errors
+        hosts {
+          192.168.1.99  test-legacy.internal
+        }
+    }
+EOF
 
 # 2. Restart CoreDNS
 kubectl rollout restart deployment/coredns -n kube-system
@@ -592,16 +649,32 @@ kubectl run -it --rm dns-check --image=registry.k8s.io/e2e-test-images/agnhost:2
 
 ```bash
 # Add a stub zone to forward .corp.internal to a specific DNS
-# (Use 8.8.8.8 as a stand-in if you don't have an internal DNS)
-kubectl edit configmap coredns -n kube-system
-# Add:
-# corp.internal:53 {
-#     errors
-#     cache 30
-#     forward . 8.8.8.8
-# }
+# (Use 8.8.8.8 as a stand-in if you don't have an internal DNS).
+# This apply replaces coredns-custom, so it keeps the key from Exercise 2.
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  internal.server: |
+    internal:53 {
+        errors
+        hosts {
+          192.168.1.99  test-legacy.internal
+        }
+    }
+  corp.server: |
+    corp.internal:53 {
+        errors
+        cache 30
+        forward . 8.8.8.8
+    }
+EOF
 
 kubectl rollout restart deployment/coredns -n kube-system
+kubectl rollout status deployment/coredns -n kube-system
 
 # Test
 kubectl run -it --rm dns-stub --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- \

@@ -10,15 +10,29 @@
 - [When to Uninstall](#when-to-uninstall)
 - [Before You Uninstall](#before-you-uninstall)
 - [What Each Uninstall Script Does](#what-each-uninstall-script-does)
+  - [k3s-uninstall.sh (Server)](#k3s-uninstallsh-server)
+  - [k3s-agent-uninstall.sh (Agent)](#k3s-agent-uninstallsh-agent)
+  - [What k3s-killall.sh Does](#what-k3s-killallsh-does)
 - [Uninstall a Single-Node Server](#uninstall-a-single-node-server)
 - [Uninstall an Agent Node](#uninstall-an-agent-node)
 - [Multi-Node Tear-Down Order](#multi-node-tear-down-order)
 - [What to Remove Decision Tree](#what-to-remove-decision-tree)
 - [Data Directories and What They Contain](#data-directories-and-what-they-contain)
+  - [PersistentVolume Data](#persistentvolume-data)
 - [Manual / Partial Cleanup](#manual--partial-cleanup)
 - [Checking for Lingering Resources After Uninstall](#checking-for-lingering-resources-after-uninstall)
+  - [Network Artifacts](#network-artifacts)
+  - [Process Artifacts](#process-artifacts)
+  - [Filesystem Artifacts](#filesystem-artifacts)
+  - [User File Artifacts](#user-file-artifacts)
 - [Post-Uninstall Audit](#post-uninstall-audit)
 - [Reinstalling After Uninstall](#reinstalling-after-uninstall)
+  - [Gotcha 1: Stale TLS Certificates](#gotcha-1-stale-tls-certificates)
+  - [Gotcha 2: Stale Node Objects in Another Cluster](#gotcha-2-stale-node-objects-in-another-cluster)
+  - [Gotcha 3: Token Conflicts](#gotcha-3-token-conflicts)
+  - [Gotcha 4: Leftover CNI State](#gotcha-4-leftover-cni-state)
+  - [Gotcha 5: CIDR Overlap on the Same Host](#gotcha-5-cidr-overlap-on-the-same-host)
+  - [Clean Reinstall Checklist](#clean-reinstall-checklist)
 - [Reuse the Host Safely](#reuse-the-host-safely)
 - [Lab Script](#lab-script)
 - [Common Pitfalls](#common-pitfalls)
@@ -48,19 +62,31 @@ Uninstalling k3s is destructive. It removes cluster state, local images, certifi
 Use this quick pre-flight checklist:
 
 ```bash
-# 1) Export workloads and configs you want to keep
-kubectl get all --all-namespaces -o yaml > backup-workloads.yaml
+# 1) Keep the manifests you deploy in Git. `kubectl get all -o yaml` is not a
+#    full backup: it skips Secrets, ConfigMaps, PVCs, CRDs and more.
 
-# 2) Save kubeconfig for later access
-cp ~/.kube/config ~/.kube/config.backup.$(date +%F-%H%M%S)
+# 2) Save kubeconfig for later access (outside ~/.kube, so cleanup won't touch it)
+mkdir -p ~/k3s-backup
+cp ~/.kube/config ~/k3s-backup/kubeconfig-$(date +%F-%H%M%S)
 
-# 3) Optional: save etcd snapshot (HA or server nodes)
+# 3) Back up the datastore and the token (server nodes)
+#    Embedded etcd (--cluster-init): take a snapshot first
 sudo k3s etcd-snapshot save --name pre-uninstall-$(date +%F-%H%M%S)
+#    Copy the whole db folder off the node: it holds the SQLite database (default
+#    single server; etcd-snapshot fails there) and the etcd snapshots/ folder.
+#    For SQLite, stop k3s first so the copy is consistent
+#    (sudo systemctl stop k3s), and start it again after the copy so the
+#    checks in step 6 work (sudo systemctl start k3s).
+sudo cp -a /var/lib/rancher/k3s/server/db ~/k3s-backup/db-$(date +%F-%H%M%S)
+sudo cp /var/lib/rancher/k3s/server/token ~/k3s-backup/token
 
-# 4) Confirm what node you are on
+# 4) Back up local-path PV data — the uninstall script DELETES it
+sudo cp -a /var/lib/rancher/k3s/storage ~/k3s-backup/storage 2>/dev/null || true
+
+# 5) Confirm what node you are on
 hostname
 
-# 5) Confirm no critical workloads are running
+# 6) Confirm no critical workloads are running
 kubectl get pods -A --field-selector=status.phase=Running
 ```
 
@@ -227,7 +253,7 @@ kubectl delete node agent-01
 ssh user@agent-01 sudo /usr/local/bin/k3s-agent-uninstall.sh
 
 # Step 3: For each non-primary server (HA only)
-kubectl drain server-02 --ignore-daemonsets
+kubectl drain server-02 --ignore-daemonsets --delete-emptydir-data
 kubectl delete node server-02
 ssh user@server-02 sudo /usr/local/bin/k3s-uninstall.sh
 
@@ -288,17 +314,18 @@ Understanding what is in each directory helps you decide what to preserve before
 Data in PersistentVolumes provisioned by `local-path-provisioner` is stored under:
 
 ```
-/var/lib/rancher/k3s/storage/pvc-<uuid>/
+/var/lib/rancher/k3s/storage/pvc-<uid>_<namespace>_<pvc-name>/
 ```
 
-This data is **not** removed by the uninstall scripts. If you need to preserve PV data:
+> **Warning:** This data **is deleted** by the uninstall scripts. `k3s-uninstall.sh` and `k3s-agent-uninstall.sh` run `rm -rf /var/lib/rancher/k3s`, and `storage/` is inside it. Copy it off **before** you uninstall.
 
 ```bash
 # List all local PV backing directories
-ls /var/lib/rancher/k3s/storage/
+sudo ls /var/lib/rancher/k3s/storage/
 
 # Copy a specific PV's data before uninstall
-sudo cp -r /var/lib/rancher/k3s/storage/pvc-<uuid>/ /backup/pvc-<uuid>/
+sudo mkdir -p /backup
+sudo cp -a "/var/lib/rancher/k3s/storage/pvc-<uid>_<namespace>_<pvc-name>/" /backup/
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -342,9 +369,9 @@ sudo rm -rf /run/k3s
 
 # --- Local user file cleanup (run as the invoking user, not root) ---
 
-# Remove the kubeconfig copy and any pre-flight backups
+# Remove the kubeconfig copy (your pre-flight backups in ~/k3s-backup are kept;
+# don't glob-delete ~/.kube: it may hold configs for other clusters)
 rm -f ~/.kube/config
-rm -f ~/.kube/config.backup.*
 
 # Remove KUBECONFIG export lines from shell profiles
 sed -i '/export KUBECONFIG.*\.kube/d' ~/.bashrc ~/.bash_profile 2>/dev/null || true
@@ -482,12 +509,12 @@ Reinstalling k3s on a host that previously ran k3s is safe if the uninstall was 
 
 ### Gotcha 1: Stale TLS Certificates
 
-If you did not fully remove `/etc/rancher/k3s/` before reinstalling, old certificates may conflict with new ones. Always verify the directory is gone:
+k3s keeps its CA and certificates in `/var/lib/rancher/k3s/server/tls/`. If that folder survives a partial uninstall, the reinstalled server reuses the old CA, and old configs in `/etc/rancher/k3s/` (such as an old `k3s.yaml`) can confuse you. Always verify both are gone:
 
 ```bash
-# Must be empty/absent before reinstall
-sudo ls /etc/rancher/k3s/
-# Expected: No such file or directory
+# Must be absent before reinstall
+sudo ls /var/lib/rancher/k3s/server/tls/ /etc/rancher/k3s/
+# Expected: No such file or directory (for both)
 ```
 
 ### Gotcha 2: Stale Node Objects in Another Cluster
@@ -539,7 +566,7 @@ ip link show flannel.1 # must not exist
 
 # 2. Verify kernel requirements
 uname -r              # 4.15+
-stat -fc %T /sys/fs/cgroup/  # cgroup v2 or v1 with memory
+stat -fc %T /sys/fs/cgroup/  # must print cgroup2fs (k3s v1.35+ needs cgroup v2)
 
 # 3. Reinstall
 curl -sfL https://get.k3s.io | sh -
@@ -556,7 +583,7 @@ If you plan to install k3s again on the same host:
 - Confirm previous data paths are removed (`/var/lib/rancher/k3s`, `/etc/rancher/k3s`)
 - Confirm no stale node object remains in old clusters
 - Confirm the host has required CPU/RAM/disk for the new role (server vs agent)
-- Re-check swap policy and cgroup support before reinstall
+- Re-check swap policy and confirm cgroup v2 (required by k3s v1.35+) before reinstall
 
 If you are repurposing the host for non-k3s tasks:
 
@@ -599,9 +626,9 @@ Script path: `02_installation/labs/uninstall.sh`
 | Stale node objects remain | Old node still appears in `kubectl get nodes` | Delete node object manually from control plane |
 | Leftover CNI interfaces | Networking oddities after reinstall | Run `k3s-killall.sh` (if present) and remove interfaces |
 | Removing wrong kubectl binary | `kubectl` missing for other clusters | Reinstall standalone kubectl after cleanup |
-| No backup before uninstall | Permanent data loss | Snapshot etcd and export manifests first |
+| No backup before uninstall | Permanent data loss | Snapshot etcd (or copy the SQLite `db/` folder) and keep manifests in Git first |
 | Stale iptables rules | New flannel can't set up routing | Flush iptables or reboot before reinstalling |
-| PV data lost silently | Application data gone after reinstall | Backup `/var/lib/rancher/k3s/storage/` before uninstall |
+| PV data lost silently | Application data gone after reinstall | The uninstall script deletes `/var/lib/rancher/k3s/storage/`; copy it off before uninstall |
 | Token forgotten | New agents can't join after reinstall | Always save the cluster token before uninstall |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

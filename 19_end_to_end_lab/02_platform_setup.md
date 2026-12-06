@@ -33,11 +33,11 @@ Install them in this order: the app's `Certificate` needs cert-manager's CRDs, i
 
 ```mermaid
 flowchart LR
-    K[k3s + Traefik] --> CM[cert-manager]
+    K["k3s + Traefik"] --> CM[cert-manager]
     CM --> CA[lab-ca issuer]
     K --> MON[kube-prometheus-stack]
     K --> FX[Flux]
-    CA --> APP([App, Lesson 03])
+    CA --> APP(["App, Lesson 03"])
     MON --> APP
     FX --> APP
 ```
@@ -63,7 +63,7 @@ Check the NetworkPolicy controller too. k3s enforces policies with its embedded 
 
 ```bash
 # Should print nothing: the flag must not be set
-sudo grep -s disable-network-policy /etc/rancher/k3s/config.yaml /etc/systemd/system/k3s.service
+sudo grep -rs disable-network-policy /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/ /etc/systemd/system/k3s.service
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

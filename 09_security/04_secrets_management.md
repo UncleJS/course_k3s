@@ -17,9 +17,14 @@
   - [Enable encryption in k3s (built-in, recommended)](#enable-encryption-in-k3s-built-in-recommended)
   - [Hand-rolled alternative: `encryption-provider-config`](#hand-rolled-alternative-encryption-provider-config)
 - [Sealed Secrets — Bitnami](#sealed-secrets--bitnami)
+  - [Installing the controller](#installing-the-controller)
+  - [Installing kubeseal CLI](#installing-kubeseal-cli)
+  - [Sealing a secret](#sealing-a-secret)
 - [External Secrets Operator](#external-secrets-operator)
+  - [Quick example with Vault](#quick-example-with-vault)
 - [Best Practices](#best-practices)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -198,7 +203,7 @@ spec:
 ```
 
 **Drawbacks of environment variables:**
-- Appear in `kubectl describe pod` output (visible to anyone with pod-read access)
+- The pod spec names the Secret and key they come from, so anyone with pod-read access learns where to look; env vars set from literals appear in `kubectl describe pod` in plain text
 - Can be leaked via `/proc/<pid>/environ`, crash dumps, logging frameworks that print all env vars
 - Cannot be rotated without restarting the pod
 
@@ -223,7 +228,8 @@ spec:
         - name: db-secret
           secret:
             secretName: db-credentials
-            defaultMode: 0400    # owner read-only (chmod 400)
+            defaultMode: 0400    # owner read-only; the files are owned by root, so a
+                                 # non-root pod needs fsGroup + 0440 instead (see the lab)
             items:               # optional: mount specific keys only
               - key: password
                 path: db-password  # file will be at /etc/secrets/db/db-password
@@ -233,21 +239,18 @@ spec:
 - Files are updated automatically when the Secret changes (within ~1 minute — eventual consistency)
 - Less likely to be inadvertently logged
 - Can set strict file permissions (`defaultMode: 0400`)
-- Does not appear in `kubectl describe pod` output
+- `kubectl describe pod` shows only the volume and Secret name, never the value
 
 ```mermaid
 flowchart LR
     S["Secret db-credentials"]
     V["Volume<br/>/etc/secrets/db/"]
-    F1["/etc/secrets/db/username"]
-    F2["/etc/secrets/db/password"]
+    F1["/etc/secrets/db/db-password<br/>(only the key listed in items)"]
     APP["Container Process"]
 
     S --> V
     V --> F1
-    V --> F2
     APP -->|"reads"| F1
-    APP -->|"reads"| F2
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -256,7 +259,7 @@ flowchart LR
 
 ## Encrypting Secrets at Rest in k3s
 
-k3s uses SQLite (single-node) or an external etcd as its backing store. Secrets can be encrypted at rest using the Kubernetes `EncryptionConfiguration` feature, which k3s wraps in a single `secrets-encryption: true` setting.
+k3s uses SQLite (single-node default), embedded etcd (HA) or an external datastore as its backing store. Secrets can be encrypted at rest using the Kubernetes `EncryptionConfiguration` feature, which k3s wraps in a single `secrets-encryption: true` setting.
 
 ```mermaid
 sequenceDiagram
@@ -284,15 +287,16 @@ sequenceDiagram
 k3s has first-class support for secrets encryption at rest. It generates the AES-CBC key and the `EncryptionConfiguration` for you, stores them under `/var/lib/rancher/k3s/server/cred/`, and gives you a CLI for status and key rotation. This is the preferred approach: no hand-written config file and no extra API server flags.
 
 ```bash
-# Enable on a new or existing server (add to /etc/rancher/k3s/config.yaml)
-echo 'secrets-encryption: true' | sudo tee -a /etc/rancher/k3s/config.yaml
-
-# Restart k3s; on a running cluster k3s re-encrypts existing Secrets at startup
+# Enable on a NEW server, before its first start (a config drop-in file)
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+echo 'secrets-encryption: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-secrets-encryption.yaml
 sudo systemctl restart k3s
 
 # Check the state
 sudo k3s secrets-encrypt status
 ```
+
+> **Existing cluster:** adding the flag and restarting is not enough; Secrets that are already stored stay unencrypted. Follow the k3s procedure "Enable Secrets Encryption on an Existing Cluster" (k3s v1.33.10+, v1.34.6+, v1.35.3+): run `sudo k3s secrets-encrypt enable`, add the flag and restart, run `sudo k3s secrets-encrypt rotate-keys`, restart again, then wait for `Current Rotation Stage: reencrypt_finished`.
 
 Expected output (abbreviated):
 
@@ -303,7 +307,7 @@ Server Encryption Hashes: All hashes match
 
 Active  Key Type  Name
 ------  --------  ----
- *      AES-CBC   aescbc-key-2026-12-04T10:21:07Z
+ *      AES-CBC   aescbckey
 ```
 
 ```bash
@@ -318,7 +322,7 @@ On a multi-server (HA) cluster, rotation must be coordinated across all servers;
 
 ### Hand-rolled alternative: `encryption-provider-config`
 
-The raw Kubernetes flag still exists, and is useful if you need a different provider (for example `kms` or `secretbox`). For plain AES-CBC, prefer the built-in option above; do not combine the two.
+The raw Kubernetes flag still exists, and is useful if you need a provider k3s does not manage (for example `kms`). For `aescbc` or `secretbox`, prefer the built-in option above: k3s supports both through `secrets-encryption-provider`. Do not combine the two.
 
 ```bash
 # Create the encryption configuration file
@@ -340,9 +344,11 @@ EOF
 # Restrict file permissions
 sudo chmod 600 /etc/k3s/encryption-config.yaml
 
-# Add to /etc/rancher/k3s/config.yaml, then restart k3s
-sudo tee -a /etc/rancher/k3s/config.yaml <<EOF
-kube-apiserver-arg:
+# Add it as a config drop-in, then restart k3s. The "+" appends to any
+# kube-apiserver-arg list already in config.yaml instead of replacing it.
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/60-encryption-config.yaml <<EOF
+kube-apiserver-arg+:
   - "encryption-provider-config=/etc/k3s/encryption-config.yaml"
 EOF
 sudo systemctl restart k3s
@@ -560,7 +566,7 @@ flowchart TD
 - [ ] Enable encryption at rest in k3s for etcd/SQLite
 - [ ] Restrict RBAC — only grant `get secret` where genuinely required
 - [ ] Use volume mounts instead of environment variables for sensitive values
-- [ ] Set `defaultMode: 0400` on secret volume mounts
+- [ ] Set `defaultMode: 0400` on secret volume mounts (for non-root pods: `fsGroup` + `0440`)
 - [ ] Set `automountServiceAccountToken: false` for pods that don't need API access
 - [ ] Rotate secrets and encryption keys on a schedule or after any suspected exposure
 - [ ] Protect etcd backups with the same care as the secrets themselves
@@ -594,6 +600,7 @@ spec:
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
+    fsGroup: 1000          # the Secret files get group 1000, so UID 1000 can read them
     seccompProfile:
       type: RuntimeDefault
   containers:
@@ -613,8 +620,9 @@ spec:
     - name: app-secret
       secret:
         secretName: app-secret
-        defaultMode: 0400
+        defaultMode: 0440    # owner + group read; 0400 would be root-only here
 EOF
+kubectl wait --for=condition=ready pod/secret-consumer -n secrets-demo --timeout=120s
 
 # Read the secret from within the pod
 kubectl exec -n secrets-demo secret-consumer -- cat /etc/secrets/db-password
@@ -624,19 +632,31 @@ kubectl get secret app-secret -n secrets-demo -o jsonpath='{.data.db-password}' 
 echo
 
 # Check audit logs for secret access (if enabled)
-# grep '"resource":"secrets"' /var/log/kubernetes/audit.log
+# sudo grep '"resource":"secrets"' /var/lib/rancher/k3s/server/logs/audit.log
 
-# Install Sealed Secrets and try the lab
+# Sealed Secrets lab: the encryptedData values in the file are placeholders.
+# First install the controller and kubeseal (see the file header), then seal
+# real values for YOUR cluster and paste them into the file:
+kubectl create secret generic app-credentials \
+  --namespace sealed-demo \
+  --from-literal=api-key='demo-api-key' \
+  --from-literal=db-password='demo-password' \
+  --dry-run=client -o yaml \
+| kubeseal --controller-namespace kube-system \
+    --controller-name sealed-secrets-controller --format yaml
+# Then apply the edited file
 kubectl apply -f labs/sealed-secret-example.yaml
 
 # Clean up
 kubectl delete namespace secrets-demo
+kubectl delete namespace sealed-demo
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for the Sealed Secrets workflow.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

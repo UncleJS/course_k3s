@@ -69,7 +69,7 @@ spec:
   # These map to ArgoCD RBAC policies
   roles:
     - name: developer
-      description: "Read-only access to sync status"
+      description: "View applications and trigger syncs"
       policies:
         - p, proj:podinfo-project:developer, applications, get, podinfo-project/*, allow
         - p, proj:podinfo-project:developer, applications, sync, podinfo-project/*, allow
@@ -162,8 +162,9 @@ spec:
 
   # ---- Sync policy ----
   syncPolicy:
-    # automated: {} means auto-sync is DISABLED — sync manually
-    # Enable for true GitOps behaviour:
+    # Omit `automated` entirely to sync manually. `automated: {}` ENABLES
+    # auto-sync, just without prune or selfHeal.
+    # Full GitOps behaviour:
     automated:
       # Delete resources from the cluster when they are removed from Git/Helm
       # WARNING: set to false initially to avoid accidental deletions
@@ -212,7 +213,7 @@ spec:
       kind: Deployment
       jsonPointers:
         - /spec/replicas
-    # ArgoCD adds a tracking annotation — ignore it in the diff
+    # Service clusterIP is assigned by the cluster, so ignore it in the diff
     - group: ""
       kind: Service
       jsonPointers:

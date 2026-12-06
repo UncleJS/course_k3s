@@ -8,7 +8,27 @@
 A reference dictionary of terms used throughout this course, covering Kubernetes/k3s core concepts, k3s-specific components, and the wider ecosystem tooling.
 
 ## Table of Contents
-- [A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [K](#k) · [L](#l) · [M](#m) · [N](#n) · [O](#o) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [V](#v) · [W](#w)
+- [A](#a)
+- [B](#b)
+- [C](#c)
+- [D](#d)
+- [E](#e)
+- [F](#f)
+- [G](#g)
+- [H](#h)
+- [I](#i)
+- [J](#j)
+- [K](#k)
+- [L](#l)
+- [M](#m)
+- [N](#n)
+- [O](#o)
+- [P](#p)
+- [R](#r)
+- [S](#s)
+- [T](#t)
+- [V](#v)
+- [W](#w)
 
 ---
 
@@ -68,7 +88,7 @@ The industry-standard container runtime used by k3s (and most Kubernetes distrib
 The Podman/Buildah equivalent of a `Dockerfile`. Uses the same syntax and is fully compatible with `docker build`. The name `Dockerfile` also works with Podman.
 
 **CRI (Container Runtime Interface)**
-A Kubernetes plugin API that allows kubelet to use different container runtimes (Docker, containerd, CRI-O, etc.) without modification. k3s uses containerd via CRI.
+A Kubernetes plugin API that allows kubelet to use different container runtimes (containerd, CRI-O, or Docker through the `cri-dockerd` adapter, since Docker itself does not implement CRI) without modification. k3s uses containerd via CRI.
 
 **CronJob**
 A Kubernetes workload object that creates Jobs on a schedule (using cron syntax). Used for periodic tasks such as backups, database cleanup, and report generation. See [Module 13 – Backup and DR](13_backup_and_dr/).
@@ -164,7 +184,7 @@ A special container that runs and completes before the main application containe
 A Kubernetes API object that defines HTTP(S) routing rules from external traffic to internal Services. Requires an *Ingress Controller* (such as Traefik, bundled with k3s; the community ingress-nginx project is retired) to implement the rules. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
 
 **IngressRoute** *(Traefik CRD)*
-A Traefik-specific CRD that extends standard Kubernetes Ingress with additional features: TCP/UDP routing, middleware chains, and TLS configuration. k3s's built-in Traefik uses IngressRoutes. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
+A Traefik-specific CRD that extends standard Kubernetes Ingress with additional features: TCP/UDP routing, middleware chains, and TLS configuration. k3s's built-in Traefik serves both standard Ingress objects and IngressRoutes. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -196,7 +216,7 @@ The official Kubernetes command-line client. Used to deploy applications, inspec
 The primary node agent in Kubernetes. Runs on every node (server and agent in k3s). Watches the API server for pods scheduled to its node and manages their lifecycle via the container runtime. See [Module 06 – Multi-Node Clusters](06_multi_node_cluster/).
 
 **kube-proxy**
-A network proxy that runs on each node and maintains network rules for Service routing. k3s runs kube-proxy on agent nodes. See [Module 04 – Networking](04_networking/).
+A network proxy that runs on each node and maintains network rules for Service routing. k3s embeds kube-proxy in the k3s process on every node, servers and agents alike (no kube-proxy pods). See [Module 04 – Networking](04_networking/).
 
 **Kustomize**
 A Kubernetes-native configuration management tool. Kustomize overlays allow you to customise base manifests for different environments (dev/staging/prod) without templating. Built into `kubectl` as `kubectl apply -k`. See [Module 11 – GitOps](11_gitops/).
