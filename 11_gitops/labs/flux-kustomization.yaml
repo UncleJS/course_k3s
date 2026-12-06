@@ -87,6 +87,7 @@ spec:
   # targetNamespace: production  # uncomment to force all resources into one namespace
 
   # ---- Health checks — Flux waits for these to become healthy ----
+  # my-app must be a Deployment created by the path above; adjust or remove for your repo
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment
@@ -185,7 +186,7 @@ spec:
 
   # ---- Install behaviour ----
   install:
-    createNamespace: true     # create the target namespace if it doesn't exist if it doesn't exist
+    createNamespace: true     # create the target namespace if it doesn't exist
     remediation:
       retries: 3              # retry failed installs up to 3 times before giving up
 

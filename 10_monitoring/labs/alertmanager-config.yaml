@@ -3,7 +3,7 @@
 #
 # This file contains:
 #   0. Placeholder Secrets for the Slack webhook and SMTP password
-#   1. An AlertmanagerConfig (monitoring.coreos.com/v1beta1) with the routing tree,
+#   1. An AlertmanagerConfig (monitoring.coreos.com/v1alpha1) with the routing tree,
 #      receivers (Slack + email) and inhibit rules
 #   2. A PrometheusRule with custom alert rules for common k3s failure scenarios
 #
@@ -23,9 +23,9 @@
 # every route and inhibit rule of this CR, so only alerts from the monitoring
 # namespace would be routed.
 #
-# API VERSION: AlertmanagerConfig is served as v1alpha1 and v1beta1 by
-# prometheus-operator v0.95 (shipped with kube-prometheus-stack 94.5.0).
-# v1beta1 is used here; v1alpha1 remains served for older manifests.
+# API VERSION: this file uses v1alpha1, the version the kube-prometheus-stack
+# 94.5.0 CRD serves (prometheus-operator v0.95). v1beta1 exists upstream but
+# needs the operator's conversion webhook, which the chart does not deploy.
 
 # ==============================================================================
 # 0. PLACEHOLDER SECRETS (replace the values; do not commit real credentials)
@@ -391,6 +391,8 @@ spec:
               Available: {{ $value | humanizePercentage }}.
             runbook: "https://wiki.example.com/runbooks/deployment-degraded"
 
+        # Note: kubelet volume stats are not reported for local-path (hostPath) volumes,
+        # so this alert only fires for CSI-backed PVCs such as Longhorn.
         - alert: PVCAlmostFull
           expr: |
             (

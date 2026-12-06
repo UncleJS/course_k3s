@@ -8,14 +8,45 @@
 ## Table of Contents
 1. [Pod State Decision Tree](#pod-state-decision-tree)
 2. [ImagePullBackOff](#imagepullbackoff)
+   - [Symptoms](#symptoms)
+   - [Diagnosis](#diagnosis)
+   - [Causes and Fixes](#causes-and-fixes)
 3. [CrashLoopBackOff](#crashloopbackoff)
+   - [Symptoms](#symptoms-1)
+   - [Diagnosis](#diagnosis-1)
+   - [Common Causes and Fixes](#common-causes-and-fixes)
 4. [Pending Pods](#pending-pods)
+   - [Symptoms](#symptoms-2)
+   - [Diagnosis](#diagnosis-2)
+   - [Cause: Insufficient Resources](#cause-insufficient-resources)
+   - [Cause: Node Selector / Taint Mismatch](#cause-node-selector--taint-mismatch)
+   - [Cause: PVC Unbound](#cause-pvc-unbound)
 5. [OOMKilled](#oomkilled)
+   - [Symptoms](#symptoms-3)
+   - [Diagnosis](#diagnosis-3)
+   - [Fix](#fix)
 6. [Node NotReady](#node-notready)
+   - [Symptoms](#symptoms-4)
+   - [Diagnosis](#diagnosis-4)
+   - [Common Causes and Fixes](#common-causes-and-fixes-1)
 7. [Certificate Errors](#certificate-errors)
+   - [Symptoms](#symptoms-5)
+   - [Diagnosis](#diagnosis-5)
+   - [Fix: Rotate k3s Certificates](#fix-rotate-k3s-certificates)
+   - [Fix: Certificate Mismatch (node added with wrong IP/hostname)](#fix-certificate-mismatch-node-added-with-wrong-iphostname)
 8. [DNS Failures](#dns-failures)
+   - [Symptoms](#symptoms-6)
+   - [Diagnosis](#diagnosis-6)
+   - [Common Causes and Fixes](#common-causes-and-fixes-2)
 9. [Persistent Volume Issues](#persistent-volume-issues)
+   - [PVC Stuck in Pending](#pvc-stuck-in-pending)
+   - [PV in Released or Failed State](#pv-in-released-or-failed-state)
+   - [Volume Mount Failures](#volume-mount-failures)
 10. [RBAC Permission Errors](#rbac-permission-errors)
+   - [Symptoms](#symptoms-7)
+   - [Diagnosis](#diagnosis-7)
+   - [Fix](#fix-1)
+11. [Further Reading](#further-reading)
 
 ---
 
@@ -25,25 +56,25 @@
 flowchart TD
     Start([Pod not healthy]) --> GetStatus[kubectl get pod kubectl describe pod]
 
-    GetStatus --> S1{Pod Phase?}
+    GetStatus --> S1{"Pod Phase?"}
 
-    S1 -->|Pending| P1{Events show reason?}
-    P1 -->|Insufficient CPU/Memory| Fix_Resources[Increase node capacity or reduce requests]
-    P1 -->|No nodes match selector/taint| Fix_Sched[Fix nodeSelector/ tolerations]
-    P1 -->|PVC not bound| Fix_PVC[Check PVC & StorageClass]
-    P1 -->|ImagePullBackOff in init| Fix_Image[See §ImagePullBackOff]
+    S1 -->|Pending| P1{"Events show reason?"}
+    P1 -->|"Insufficient CPU/Memory"| Fix_Resources[Increase node capacity or reduce requests]
+    P1 -->|"No nodes match selector/taint"| Fix_Sched["Fix nodeSelector/ tolerations"]
+    P1 -->|PVC not bound| Fix_PVC["Check PVC & StorageClass"]
+    P1 -->|ImagePullBackOff in init| Fix_Image["See §ImagePullBackOff"]
 
-    S1 -->|Running, but not Ready| P2{Readiness probe failing?}
-    P2 -->|Yes| Fix_Probe[Fix probe path/port or app health endpoint]
-    P2 -->|No| Check_Logs[kubectl logs — check app errors]
+    S1 -->|"Running, but not Ready"| P2{"Readiness probe failing?"}
+    P2 -->|Yes| Fix_Probe["Fix probe path/port or app health endpoint"]
+    P2 -->|No| Check_Logs["kubectl logs — check app errors"]
 
-    S1 -->|CrashLoopBackOff| CL[See §CrashLoopBackOff]
+    S1 -->|CrashLoopBackOff| CL["See §CrashLoopBackOff"]
 
-    S1 -->|Error / OOMKilled| OOM[See §OOMKilled]
+    S1 -->|"Error / OOMKilled"| OOM["See §OOMKilled"]
 
-    S1 -->|ImagePullBackOff| IMG[See §ImagePullBackOff]
+    S1 -->|ImagePullBackOff| IMG["See §ImagePullBackOff"]
 
-    S1 -->|Terminating stuck| Term[kubectl delete pod --grace-period=0 --force]
+    S1 -->|Terminating stuck| Term["kubectl delete pod --grace-period=0 --force"]
 
     style Fix_Resources fill:#fff3cd,stroke:#ffc107
     style Fix_Sched fill:#fff3cd,stroke:#ffc107
@@ -90,7 +121,7 @@ kubectl describe pod <pod-name> | grep -A5 "Events:"
 
 | Cause | Fix |
 |---|---|
-| Image tag does not exist | Verify the tag: `docker pull <image>:<tag>` |
+| Image tag does not exist | Verify the tag: `podman pull <image>:<tag>` or `sudo k3s crictl pull <image>:<tag>` on the node |
 | Private registry — no credentials | Create an `imagePullSecret` and reference it in the pod |
 | Registry is unreachable from the cluster | Check DNS, firewall, proxy settings |
 | Self-signed registry certificate | Configure containerd to trust the CA or use `insecure-registries` |
@@ -163,14 +194,14 @@ kubectl describe pod <pod-name> | grep -A20 Events
 | 1 | Generic application error | Check app logs for startup errors |
 | 2 | Bash/shell error | Check entrypoint script |
 | 126 | Permission denied (cannot execute) | Fix file permissions in image |
-| 127 | Command not found | Fix CMD/ENTRYPOINT in Dockerfile |
+| 127 | Command not found | Fix CMD/ENTRYPOINT in the Containerfile |
 | 137 | OOMKilled (SIGKILL) | Increase memory limits |
 | 139 | Segmentation fault | Application bug |
 | 143 | Graceful SIGTERM | App didn't handle SIGTERM — may be normal |
 
 ```bash
 # Fix: run the container locally to reproduce the crash
-docker run --rm registry.example.com/myimage:tag
+podman run --rm registry.example.com/myimage:tag
 
 # Fix: exec into the container before it crashes (add a sleep)
 # Temporarily override the command:
@@ -345,7 +376,7 @@ top            # CPU + processes
 | `KubeletReady=False` | k3s-agent stopped | `sudo systemctl restart k3s-agent` |
 | `DiskPressure=True` | Disk full | Clean up images: `sudo k3s crictl rmi --prune`; clean logs |
 | `MemoryPressure=True` | RAM exhausted | Reduce pod density; add swap (not recommended for prod) |
-| `NetworkUnavailable=True` | flannel not configured | Check flannel pod on the node |
+| `NetworkUnavailable=True` | flannel not configured | Flannel is embedded in k3s (no pod): check `sudo journalctl -u k3s-agent \| grep -i flannel` and `/run/flannel/subnet.env` on the node |
 | Network partition | Node cannot reach API server | Check firewall, VPN, MTU |
 
 ```bash
@@ -378,7 +409,10 @@ tls: failed to verify certificate
 ### Diagnosis
 
 ```bash
-# Inspect certificate expiry directly (there is no `k3s certificate check` subcommand)
+# List all k3s certificates with their expiry dates
+sudo k3s certificate check --output table
+
+# Or inspect a single certificate with openssl
 sudo openssl x509 -in /var/lib/rancher/k3s/server/tls/server-ca.crt \
   -noout -dates
 
@@ -586,7 +620,8 @@ kubectl auth can-i list pods \
 
 ## Further Reading
 
-- [k3s — Troubleshooting](https://docs.k3s.io/installation/troubleshooting)
+- [k3s — Known Issues](https://docs.k3s.io/known-issues)
+- [k3s — FAQ](https://docs.k3s.io/faq)
 - [Kubernetes — Debug Running Pods](https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/)
 - [Kubernetes — Debug Services](https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/)
 

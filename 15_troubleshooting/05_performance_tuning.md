@@ -7,13 +7,30 @@
 
 ## Table of Contents
 1. [Identifying Bottlenecks](#identifying-bottlenecks)
+   - [Performance Investigation Checklist](#performance-investigation-checklist)
 2. [kubectl top — Resource Usage](#kubectl-top--resource-usage)
+   - [Metrics Server Troubleshooting](#metrics-server-troubleshooting)
 3. [Common Performance Issues in k3s](#common-performance-issues-in-k3s)
+   - [SQLite Datastore Bottleneck](#sqlite-datastore-bottleneck)
+   - [Traefik Overhead](#traefik-overhead)
+   - [etcd Tuning (Embedded etcd Clusters)](#etcd-tuning-embedded-etcd-clusters)
+   - [API Server Memory](#api-server-memory)
 4. [Node-Level Tuning](#node-level-tuning)
+   - [Kernel Parameters (sysctl)](#kernel-parameters-sysctl)
+   - [CPU Governor](#cpu-governor)
+   - [Disk Scheduler](#disk-scheduler)
 5. [Container Resource Limits Impact](#container-resource-limits-impact)
+   - [CPU Throttling](#cpu-throttling)
+   - [Memory Pressure and OOM](#memory-pressure-and-oom)
+   - [Recommended Resource Sizing Process](#recommended-resource-sizing-process)
 6. [HPA Configuration for Performance](#hpa-configuration-for-performance)
 7. [Profiling Go Services with pprof](#profiling-go-services-with-pprof)
+   - [Accessing pprof on k3s Components](#accessing-pprof-on-k3s-components)
+   - [Profiling Your Own Go Applications](#profiling-your-own-go-applications)
 8. [Benchmarking Commands and Tuning Reference](#benchmarking-commands-and-tuning-reference)
+   - [Benchmarking Commands](#benchmarking-commands)
+   - [Performance Tuning Reference Table](#performance-tuning-reference-table)
+9. [Further Reading](#further-reading)
 
 ---
 
@@ -23,15 +40,15 @@ Performance problems in Kubernetes typically fall into four resource categories:
 
 ```mermaid
 graph TD
-    Symptom([Poor Performance or High Latency]) --> CPU{CPU Throttling?}
+    Symptom([Poor Performance or High Latency]) --> CPU{"CPU Throttling?"}
     CPU -->|Yes| CPU_Fix[Increase CPU limits or scale out with HPA]
-    CPU -->|No| MEM{OOMKills or Memory Pressure?}
+    CPU -->|No| MEM{"OOMKills or Memory Pressure?"}
     MEM -->|Yes| MEM_Fix[Increase memory limits or fix memory leak]
-    MEM -->|No| DISK{High disk I/O or IOPS saturation?}
+    MEM -->|No| DISK{"High disk I/O or IOPS saturation?"}
     DISK -->|Yes| DISK_Fix[Use faster storage or reduce write amplification]
-    DISK -->|No| NET{Network bandwidth / latency?}
+    DISK -->|No| NET{"Network bandwidth / latency?"}
     NET -->|Yes| NET_Fix[Check CNI MTU or move pods closer]
-    NET -->|No| APP{Application-level bottleneck?}
+    NET -->|No| APP{"Application-level bottleneck?"}
     APP -->|Yes| PROF[Profile with pprof or app profiler]
 
     style CPU_Fix fill:#d4edda,stroke:#28a745
@@ -55,7 +72,7 @@ kubectl top pods -A --sort-by=memory
 
 # 4. Find CPU-throttled containers (via cgroup stats)
 # On the node:
-cat /sys/fs/cgroup/cpu/kubepods/*/cpu.stat | grep throttled
+sudo find /sys/fs/cgroup/kubepods.slice -name cpu.stat -exec grep -H throttled {} +
 
 # 5. Find OOMKill events
 kubectl get events -A --field-selector reason=OOMKilling
@@ -190,14 +207,22 @@ EOF
 For HA clusters with embedded etcd:
 
 ```bash
-# Check etcd performance
-sudo k3s etcdctl endpoint status --write-out=table
+# k3s does not ship etcdctl and has no `k3s etcdctl` subcommand.
+# Install etcdctl yourself (from the etcd release tarball), then point it
+# at the k3s etcd client certs:
+export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+export ETCDCTL_CACERT=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt
+export ETCDCTL_CERT=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt
+export ETCDCTL_KEY=/var/lib/rancher/k3s/server/tls/etcd/server-client.key
+
+# Check etcd performance (-E keeps the ETCDCTL_* variables under sudo)
+sudo -E etcdctl endpoint status --write-out=table
 
 # Check etcd I/O latency
-sudo k3s etcdctl check perf
+sudo -E etcdctl check perf
 
-# etcd tuning via k3s config:
-# /etc/rancher/k3s/config.yaml
+# etcd tuning via a k3s config drop-in:
+# /etc/rancher/k3s/config.yaml.d/50-etcd.yaml
 # etcd-arg:
 #   - "quota-backend-bytes=4294967296"    # 4Gi max DB size (default 2Gi)
 #   - "auto-compaction-mode=periodic"
@@ -208,8 +233,8 @@ sudo k3s etcdctl check perf
 ### API Server Memory
 
 ```bash
-# Check API server memory usage
-kubectl top pods -n kube-system | grep api-server
+# Check API server memory usage (k3s runs it inside the k3s server process)
+ps -o rss,args -C k3s-server
 
 # ⚠ ADVANCED / LAST RESORT — disabling the watch cache shifts read load onto the
 # datastore (kine/etcd) and usually makes a small k3s node SLOWER, not faster.
@@ -432,22 +457,35 @@ Go's `pprof` profiler can identify CPU and memory bottlenecks.
 ### Accessing pprof on k3s Components
 
 ```bash
-# k3s exposes a pprof endpoint on the API server (disabled by default)
-# Enable via: --kube-apiserver-arg=enable-pprof (not recommended for production)
+# In k3s the API server is not a pod: it runs inside the k3s server process.
+# k3s has an experimental flag that serves pprof on the supervisor port (6443).
+# Not recommended for production; remove the drop-in when you are done.
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/90-pprof.yaml > /dev/null <<'EOF'
+enable-pprof: true
+EOF
+sudo systemctl restart k3s
 
-# Port-forward to the API server debug endpoint
-kubectl port-forward -n kube-system \
-  $(kubectl get pods -n kube-system -l component=kube-apiserver -o name | head -n1) \
-  6060:6060 &
+# Collect profiles on the server node, using the admin client cert
+TLS=/var/lib/rancher/k3s/server/tls
+PPROF="https://127.0.0.1:6443/debug/pprof"
 
-# Collect a 30-second CPU profile
-go tool pprof http://localhost:6060/debug/pprof/profile?seconds=30
+# 30-second CPU profile
+sudo curl -s --cacert "$TLS/server-ca.crt" \
+  --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
+  "$PPROF/profile?seconds=30" -o cpu.pprof
+go tool pprof cpu.pprof
 
-# Collect a heap memory profile
-go tool pprof http://localhost:6060/debug/pprof/heap
+# Heap memory profile
+sudo curl -s --cacert "$TLS/server-ca.crt" \
+  --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
+  "$PPROF/heap" -o heap.pprof
+go tool pprof heap.pprof
 
-# Collect goroutine trace
-curl -s http://localhost:6060/debug/pprof/goroutine?debug=1 | head -50
+# Goroutine dump
+sudo curl -s --cacert "$TLS/server-ca.crt" \
+  --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
+  "$PPROF/goroutine?debug=1" | head -50
 ```
 
 ### Profiling Your Own Go Applications
@@ -483,8 +521,8 @@ go tool pprof http://localhost:6060/debug/pprof/heap
 # API Server latency benchmark
 time kubectl get pods -A --request-timeout=60s
 
-# etcd performance check
-sudo k3s etcdctl check perf --load=l   # l = large dataset
+# etcd performance check (etcdctl installed separately, ETCDCTL_* set as above)
+sudo -E etcdctl check perf --load=l   # l = large dataset
 
 # Network bandwidth between nodes (requires iperf3)
 # On target node, run: iperf3 -s

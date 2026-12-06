@@ -117,7 +117,7 @@ helm install my-podinfo podinfo/podinfo --dry-run --debug
 helm install my-podinfo podinfo/podinfo --wait --timeout=5m
 
 # Atomic (rollback on failure)
-helm install my-podinfo podinfo/podinfo --atomic --timeout=5m
+helm install my-podinfo podinfo/podinfo --rollback-on-failure --timeout=5m
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -231,7 +231,7 @@ helm create my-chart
 
 ```bash
 # Login to OCI registry
-helm registry login registry.example.com -u user -p password
+helm registry login registry.example.com -u user --password-stdin   # read the password from stdin
 
 # Pull chart from OCI
 helm pull oci://registry.example.com/charts/my-chart --version 1.0.0
@@ -271,13 +271,13 @@ helm registry logout registry.example.com
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` | Simulate install/upgrade |
+| `--dry-run` | Simulate install/upgrade (client-side by default; `--dry-run=server` checks against the cluster) |
 | `--debug` | Verbose output |
 | `--wait` | Wait for pods to be ready |
 | `--timeout <dur>` | Timeout for --wait (default 5m0s) |
-| `--atomic` | Rollback on failure + implies --wait |
+| `--rollback-on-failure` | Rollback on failure + implies --wait (Helm 3 called it `--atomic`) |
 | `--cleanup-on-fail` | Delete new resources on upgrade failure |
-| `--force` | Force resource updates (may cause downtime) |
+| `--force-replace` | Replace resources instead of patching (may cause downtime); named `--force` in Helm 3 |
 | `--reset-values` | Use only new chart defaults on upgrade |
 | `--reuse-values` | Reuse last release values on upgrade |
 | `--render-subchart-notes` | Show subchart notes |
@@ -339,7 +339,6 @@ spec:
 | `spec.jobImage` | Image for helm job pod |
 | `spec.helmVersion` | `v3` (default) |
 | `spec.authSecret` | Secret for private repos |
-| `spec.helmVersion` | `v3` (default) |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

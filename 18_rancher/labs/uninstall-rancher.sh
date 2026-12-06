@@ -312,7 +312,8 @@ cleanup_extra_namespaces() {
 
   if [[ "$FORCE" == "true" || "$DRY_RUN" == "true" ]]; then
     for ns in "${extra_ns[@]}"; do
-      run kubectl --kubeconfig "$KUBECONFIG_PATH" delete namespace "$ns" --ignore-not-found
+      run kubectl --kubeconfig "$KUBECONFIG_PATH" delete namespace "$ns" --ignore-not-found \
+        || warn "Could not delete namespace $ns (continuing)"
     done
   else
     printf 'Delete these namespaces? Type YES to confirm: '
@@ -434,7 +435,7 @@ post_uninstall_audit() {
   local leftover_ns
   leftover_ns=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get namespaces \
     --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null \
-    | grep -E '^cattle-|^fleet-|^rancher-' || true)
+    | grep -E '^cattle-|^fleet-|^rancher-|^local$' || true)
 
   if [[ -n "$leftover_ns" ]]; then
     while IFS= read -r ns; do

@@ -6,20 +6,63 @@
 
 ## Table of Contents
 1. [Velero Overview](#velero-overview)
+   - [What Velero Backs Up](#what-velero-backs-up)
 2. [Velero vs etcd Snapshots — When to Use Which](#velero-vs-etcd-snapshots--when-to-use-which)
+   - [The Core Difference](#the-core-difference)
+   - [Comparison Table](#comparison-table)
+   - [The Golden Rule](#the-golden-rule)
 3. [Velero Architecture](#velero-architecture)
+   - [Key Components](#key-components)
+   - [Backup Operation Sequence](#backup-operation-sequence)
+   - [Restore Operation Sequence](#restore-operation-sequence)
+   - [Velero Plugins](#velero-plugins)
 4. [What Does Velero Back Up?](#what-does-velero-back-up)
+   - [Resource Inclusion and Exclusion Rules](#resource-inclusion-and-exclusion-rules)
 5. [Installing Velero on k3s](#installing-velero-on-k3s)
+   - [Prerequisites](#prerequisites)
+   - [Install the Velero CLI](#install-the-velero-cli)
+   - [Deploy SeaweedFS First (On-Premises Object Storage)](#deploy-seaweedfs-first-on-premises-object-storage)
+   - [Install Velero via CLI (Recommended for k3s)](#install-velero-via-cli-recommended-for-k3s)
+   - [Install via Helm (Infrastructure-as-Code)](#install-via-helm-infrastructure-as-code)
+   - [Verify Installation](#verify-installation)
 6. [Configuring Object Storage — SeaweedFS](#configuring-object-storage--seaweedfs)
+   - [SeaweedFS — Local S3-Compatible Storage](#seaweedfs--local-s3-compatible-storage)
+   - [AWS S3 Bucket (Production / Cloud)](#aws-s3-bucket-production--cloud)
 7. [Configuring a BackupStorageLocation](#configuring-a-backupstoragelocation)
+   - [Multi-Location Setup (Primary + Offsite)](#multi-location-setup-primary--offsite)
 8. [Configuring a VolumeSnapshotLocation](#configuring-a-volumesnapshotlocation)
 9. [Restic vs Kopia for PVC Backup](#restic-vs-kopia-for-pvc-backup)
+   - [How File-Level Backup Works](#how-file-level-backup-works)
+   - [Restic vs Kopia Comparison](#restic-vs-kopia-comparison)
+   - [Enabling Kopia (Default in Velero 1.12+)](#enabling-kopia-default-in-velero-112)
+   - [Opting In Per Volume](#opting-in-per-volume)
 10. [Creating Backups](#creating-backups)
+   - [Ad-Hoc Backup via CLI](#ad-hoc-backup-via-cli)
+   - [Backup Resource via YAML](#backup-resource-via-yaml)
+   - [Backup Hooks](#backup-hooks)
 11. [Scheduling Backups](#scheduling-backups)
+   - [Recommended Schedule Strategy](#recommended-schedule-strategy)
 12. [Backup Verification](#backup-verification)
+   - [Checking Backup Status](#checking-backup-status)
+   - [Reading Backup Logs](#reading-backup-logs)
+   - [Verifying Backup Contents in Object Storage](#verifying-backup-contents-in-object-storage)
+   - [Automated Backup Health Check](#automated-backup-health-check)
 13. [Restoring from a Velero Backup](#restoring-from-a-velero-backup)
+   - [Full Restore via CLI](#full-restore-via-cli)
+   - [Selective Restore](#selective-restore)
+   - [Namespace Mapping (Restore to a Different Namespace)](#namespace-mapping-restore-to-a-different-namespace)
+   - [Restore Resource via YAML](#restore-resource-via-yaml)
+   - [Restore to a Fresh Cluster (Total Loss Scenario)](#restore-to-a-fresh-cluster-total-loss-scenario)
 14. [Disaster Recovery Drill Procedure](#disaster-recovery-drill-procedure)
+   - [Drill Process](#drill-process)
+   - [Step-by-Step DR Drill](#step-by-step-dr-drill)
+   - [Drill Documentation Template](#drill-documentation-template)
 15. [Retention and Storage Costs](#retention-and-storage-costs)
+   - [TTL — Backup Retention](#ttl--backup-retention)
+   - [Estimating Storage Requirements](#estimating-storage-requirements)
+   - [Storage Cost Optimisation](#storage-cost-optimisation)
+   - [Best Practices Summary](#best-practices-summary)
+16. [Further Reading](#further-reading)
 
 ---
 
@@ -39,7 +82,7 @@ automated with standard Kubernetes tooling.
 |---|---|---|
 | Kubernetes API objects | Yes | All namespaced and cluster-scoped resources |
 | PVC metadata (PersistentVolumeClaim) | Yes | The claim object, not the data |
-| PVC data (volume contents) | Optional | Requires Restic or Kopia file-system backup |
+| PVC data (volume contents) | Optional | Requires Kopia file-system backup |
 | Container images | No | Images come from registries |
 | Node-level configuration | No | Use etcd snapshot or Ansible/Terraform |
 | etcd itself | No | Use `k3s etcd-snapshot` for that |
@@ -62,7 +105,7 @@ losing all changes made after the snapshot was taken.
 
 **Velero** works at the Kubernetes API layer. It serialises every resource to JSON, stores it in
 object storage, and can restore individual namespaces, resource types, or even single objects. It
-can also back up the actual data inside PersistentVolumes using Restic or Kopia.
+can also back up the actual data inside PersistentVolumes using Kopia.
 
 ### Comparison Table
 
@@ -71,7 +114,7 @@ can also back up the actual data inside PersistentVolumes using Restic or Kopia.
 | Full cluster disaster recovery | etcd snapshot | Fastest, most complete cluster-state restore |
 | Single namespace or application restore | Velero | Surgical — no cluster downtime required |
 | Cross-cluster migration | Velero | etcd snapshots are not portable across clusters |
-| PVC data backup | Velero + Restic/Kopia | etcd only stores PVC metadata, not data |
+| PVC data backup | Velero + Kopia | etcd only stores PVC metadata, not data |
 | Pre-upgrade safety net | etcd snapshot (faster) | Milliseconds to snapshot; Velero takes longer |
 | Scheduled long-term retention | Velero | Rich TTL, labelling, and multi-destination support |
 | Accidental resource deletion | Velero | Restore individual objects without full rollback |
@@ -97,7 +140,7 @@ flowchart LR
     CLI["Velero CLI<br/>(operator workstation)"]
     VS["Velero Server Pod<br/>(Deployment in velero ns)"]
     KA["Kubernetes API Server"]
-    NA["Node Agent DaemonSet<br/>(Restic / Kopia)"]
+    NA["Node Agent DaemonSet<br/>(Kopia)"]
     PV["PersistentVolumes<br/>(host filesystem)"]
     S3["Object Storage<br/>(S3 / SeaweedFS)"]
     CRD["Custom Resources<br/>Backup · Restore · Schedule<br/>BSL · VSL"]
@@ -116,7 +159,7 @@ flowchart LR
 | Component | Type | Description |
 |---|---|---|
 | `velero` server | Deployment | Main controller — watches CRs, drives backups/restores |
-| `node-agent` | DaemonSet | Runs on each node to access PVC data via Restic or Kopia |
+| `node-agent` | DaemonSet | Runs on each node to access PVC data via Kopia |
 | BackupStorageLocation (BSL) | CRD | Points to an S3-compatible bucket |
 | VolumeSnapshotLocation (VSL) | CRD | Points to a CSI or cloud-provider snapshot target |
 | Backup | CRD | Defines what to back up and when |
@@ -142,7 +185,7 @@ sequenceDiagram
     VS->>NA: trigger PodVolumeBackup CRs
     NA->>KA: find pods using PVCs
     KA-->>NA: pod + volume info
-    NA->>NA: snapshot PVC data (Restic/Kopia)
+    NA->>NA: snapshot PVC data (Kopia)
     NA->>S3: upload deduplicated chunks
     NA-->>VS: PodVolumeBackup completed
     VS-->>CLI: Backup phase = Completed
@@ -204,7 +247,7 @@ flowchart TD
 
     B --> NS
     B --> CS
-    B -->|"only with Restic/Kopia<br/>defaultVolumesToFsBackup: true"| PD
+    B -->|"only with Kopia<br/>defaultVolumesToFsBackup: true"| PD
     B -->|"NOT backed up"| IM
     B -->|"NOT backed up"| ND
 
@@ -386,10 +429,10 @@ velero install \
 rm /tmp/velero-credentials
 ```
 
-The `--use-node-agent` flag deploys the Restic/Kopia DaemonSet. The
+The `--use-node-agent` flag deploys the Kopia DaemonSet. The
 `--default-volumes-to-fs-backup` flag enables file-level PVC data backup for all volumes by default.
 
-> **local-path limitation:** file-level backup does **not** back up `hostPath` and `local` volumes. The k3s default `local-path` StorageClass provisions local (hostPath-style) volumes, so `defaultVolumesToFsBackup` skips them. To protect PVC data on k3s, use a CSI driver with snapshot support (for example Longhorn, see Module 05) together with Velero's CSI snapshot integration, or take application-level dumps with a `pg_dump` pre-hook (see Backup Hooks).
+> **local-path limitation:** file-level backup does **not** back up `hostPath` volumes (`local` PVs are supported). The k3s default `local-path` StorageClass provisions `hostPath` PVs by default, so `defaultVolumesToFsBackup` skips them. To protect PVC data on k3s, use a CSI driver with snapshot support (for example Longhorn, see Module 05) together with Velero's CSI snapshot integration, or take application-level dumps with a `pg_dump` pre-hook (see Backup Hooks).
 
 ### Install via Helm (Infrastructure-as-Code)
 
@@ -451,7 +494,7 @@ kubectl get pods -n velero
 
 velero backup-location get
 # NAME      PROVIDER  BUCKET/PREFIX    PHASE
-# default   aws       velero-backups   Available
+# default   aws       velero-backups/prod-cluster   Available
 
 # If phase shows "Unavailable", check SeaweedFS connectivity:
 kubectl logs deploy/velero -n velero | grep -i "backup storage"
@@ -592,7 +635,7 @@ velero backup create critical-app-offsite \
 ## Configuring a VolumeSnapshotLocation
 
 A `VolumeSnapshotLocation` (VSL) is used when taking CSI or cloud-provider volume snapshots. This is
-**separate** from Restic/Kopia file-level backups: VSL is for snapshot-based volume backups, which
+**separate** from Kopia file-level backups: VSL is for snapshot-based volume backups, which
 are faster and crash-consistent but require CSI snapshot support.
 
 ```yaml
@@ -609,7 +652,7 @@ spec:
 ```
 
 For on-premises k3s with local-path-provisioner, CSI snapshots are not available, and file-level
-(Restic/Kopia) backup cannot read `hostPath`/`local` volumes either, so local-path PVC data is not
+(Kopia) backup cannot read `hostPath` volumes either (the default local-path type), so local-path PVC data is not
 covered by Velero volume backup. Use Longhorn or another CSI-capable storage driver and follow its
 CSI snapshot documentation, or take application-level dumps with backup hooks.
 
@@ -628,8 +671,8 @@ kubectl get crd | grep volumesnapshot
 ## Restic vs Kopia for PVC Backup
 
 By default, Velero does not back up the actual data inside PersistentVolumes. To back up PVC
-contents, Velero integrates with **Restic** (legacy) or **Kopia** (current default from Velero
-1.12+). Both are open-source, deduplicating file-system backup tools.
+contents, Velero uses **Kopia** (the default since Velero 1.12, and the only option in 1.19).
+Older releases could also use **Restic**. Both are open-source, deduplicating file-system backup tools.
 
 ### How File-Level Backup Works
 
@@ -654,31 +697,32 @@ flowchart LR
 
 | Feature | Restic (legacy) | Kopia (current) |
 |---|---|---|
-| Status in Velero 1.12+ | Deprecated (still works) | Default |
+| Status | No new backups since Velero 1.17; fully removed in 1.19 (restores of Restic backups fail validation) | Default, and the only uploader in 1.19 |
 | Performance | Slower (single-threaded) | Faster (parallel uploads) |
 | Deduplication | Block-level | Block-level |
 | Encryption | Yes (AES-256) | Yes (AES-256) |
 | Repository format | Restic repo in bucket | Kopia repo in bucket |
 | Memory usage | Lower | Slightly higher |
-| Recommendation | Migrate to Kopia | Use this |
+| Recommendation | Restore any old Restic backups with Velero 1.17 or 1.18 before you upgrade to 1.19 | Use this |
 
 ### Enabling Kopia (Default in Velero 1.12+)
 
-Kopia is enabled automatically when you install Velero with `--use-node-agent`. To verify:
+Kopia is enabled automatically when you install Velero with `--use-node-agent`. The uploader type
+is an argument of the `velero` server Deployment, not of the node-agent DaemonSet. To verify:
 
 ```bash
-# Check the node-agent uploader type
-kubectl get daemonset node-agent -n velero -o jsonpath='{.spec.template.spec.containers[0].args}' \
+# Check the uploader type on the velero Deployment
+kubectl get deploy velero -n velero -o jsonpath='{.spec.template.spec.containers[0].args}' \
   | tr ',' '\n' | grep uploader
-# Should show: --uploader-type=kopia
+# Shows --uploader-type=kopia (no output also means kopia: it is the default)
 ```
 
-To explicitly switch from Restic to Kopia on an existing install:
+An install upgraded from an old Velero that still has `--uploader-type=restic` must be switched,
+because Velero 1.17+ rejects that value. Edit the argument on the Deployment:
 
 ```bash
-kubectl set env daemonset/node-agent \
-  -n velero \
-  UPLOADER_TYPE=kopia
+kubectl edit deploy velero -n velero
+# change  - --uploader-type=restic  to  - --uploader-type=kopia
 ```
 
 ### Opting In Per Volume
@@ -737,7 +781,7 @@ velero backup create full-cluster \
 velero backup create tagged-backup \
   --selector app=my-api
 
-# Include PVC data (Restic/Kopia file backup)
+# Include PVC data (Kopia file backup)
 velero backup create my-app-with-data \
   --include-namespaces my-app \
   --default-volumes-to-fs-backup
@@ -745,7 +789,7 @@ velero backup create my-app-with-data \
 # Backup to a specific storage location
 velero backup create my-app-offsite \
   --include-namespaces my-app \
-  --storage-location secondary
+  --storage-location offsite
 ```
 
 ### Backup Resource via YAML
@@ -821,8 +865,8 @@ data consistency. The `pre` hook runs before the volume snapshot; `post` runs af
 
 Common use cases:
 - **PostgreSQL**: run `pg_dump` into a backed-up volume (a `CHECKPOINT` alone does not make a file-level copy consistent)
-- **MySQL/MariaDB**: run `FLUSH TABLES WITH READ LOCK`
-- **Redis**: trigger `BGSAVE` (and wait for it to finish before the backup reads the RDB file)
+- **MySQL/MariaDB**: run `mysqldump --single-transaction` into a backed-up volume (a `FLUSH TABLES WITH READ LOCK` run from an exec hook is released as soon as the client exits, so it protects nothing)
+- **Redis**: run `SAVE`, which returns only when the RDB file is written (`BGSAVE` returns at once, before the file is complete)
 
 ```yaml
 # Hook to flush Redis before backup
@@ -837,7 +881,7 @@ hooks:
       pre:
         - exec:
             container: redis
-            command: ["/bin/sh", "-c", "redis-cli BGSAVE"]
+            command: ["/bin/sh", "-c", "redis-cli SAVE"]   # blocks until the RDB file is written
             onError: Fail
             timeout: 30s
 ```
@@ -879,7 +923,7 @@ spec:
 ```
 
 ```bash
-kubectl apply -f daily-schedule.yaml
+kubectl apply -f daily-full-backup.yaml
 
 # Monitor scheduled backups
 velero schedule get
@@ -945,8 +989,8 @@ velero backup logs my-app-backup
 # Filter for errors and warnings only
 velero backup logs my-app-backup | grep -E "level=error|level=warning"
 
-# Watch a backup in progress
-velero backup describe my-app-backup --details --watch
+# Watch a backup in progress (`velero backup describe` has no --watch flag)
+kubectl get backup my-app-backup -n velero -w
 ```
 
 ### Verifying Backup Contents in Object Storage
@@ -975,11 +1019,21 @@ kubectl run s3-ls --rm -it --restart=Never -n seaweedfs \
 #!/bin/bash
 # check-velero-backups.sh — run in CI or as a CronJob
 
-BACKUP=$(velero backup get --output json | \
-  jq -r '.items | sort_by(.metadata.creationTimestamp) | last | .metadata.name')
+set -euo pipefail
 
-PHASE=$(velero backup describe "$BACKUP" --output json | jq -r '.status.phase')
-ERRORS=$(velero backup describe "$BACKUP" --output json | jq -r '.status.errors')
+# kubectl always returns a List, so .items works even with a single backup
+BACKUP=$(kubectl get backups.velero.io -n velero -o json | \
+  jq -r '.items | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty')
+
+if [ -z "$BACKUP" ]; then
+  echo "ALERT: no Velero backups found"
+  exit 2
+fi
+
+STATUS=$(kubectl get backups.velero.io "$BACKUP" -n velero -o json)
+PHASE=$(echo "$STATUS" | jq -r '.status.phase')
+# .status.errors is omitted when there are no errors, so default it to 0
+ERRORS=$(echo "$STATUS" | jq -r '.status.errors // 0')
 
 if [ "$PHASE" != "Completed" ] || [ "$ERRORS" != "0" ]; then
   echo "ALERT: Latest backup $BACKUP is in phase $PHASE with $ERRORS errors"
@@ -1083,10 +1137,12 @@ spec:
 
 ```bash
 # 1. Install Velero on the new cluster, pointing to the same object store
+#    (same bucket AND prefix the backups were written under)
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
   --bucket velero-backups \
+  --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
   --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
   --use-node-agent
@@ -1134,14 +1190,31 @@ flowchart LR
 K3S_VERSION=v1.37.3+k3s1
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh -
 
-# Step 2: Install Velero pointing at the production backup bucket (read-only is safe)
+# Run the rest ON the drill server, and point kubectl/velero at the drill
+# cluster, never at your workstation's current (possibly production) context
+mkdir -p ~/.kube
+sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/drill.yaml
+chmod 600 ~/.kube/drill.yaml
+export KUBECONFIG=~/.kube/drill.yaml
+kubectl config current-context   # must be the drill cluster
+
+# Step 2: Install Velero WITHOUT a default backup location, then add the
+# production bucket as a ReadOnly location. A normal install creates a
+# ReadWrite location, and the drill cluster could then delete production backups.
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
-  --bucket velero-backups \
+  --no-default-backup-location \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.prod.example:8333 \
   --use-node-agent
+
+velero backup-location create default \
+  --provider aws \
+  --bucket velero-backups \
+  --prefix prod-cluster \
+  --access-mode ReadOnly \
+  --default \
+  --config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.prod.example:8333
 
 # Step 3: Wait for backup inventory to sync
 sleep 60
@@ -1150,12 +1223,14 @@ velero backup get
 # Step 4: Start the clock — record restore start time
 RESTORE_START=$(date +%s)
 
-# Step 5: Perform the restore
-velero restore create drill-$(date +%Y%m%d) \
+# Step 5: Perform the restore (set the name once and reuse it)
+RESTORE="drill-$(date +%Y%m%d-%H%M)"
+velero restore create "${RESTORE}" \
   --from-backup full-cluster-backup-20260301
 
 # Step 6: Wait for completion
-velero restore describe drill-$(date +%Y%m%d) --watch
+kubectl get restore "${RESTORE}" -n velero -w   # Ctrl-C once the phase is Completed
+velero restore describe "${RESTORE}" --details
 
 # Step 7: Run smoke tests
 kubectl get pods -A
@@ -1225,9 +1300,9 @@ velero backup delete --selector environment=staging
 velero backup get
 ```
 
-> **Important:** Deleting a `Backup` CR without using the Velero CLI will leave orphaned data in
-> the object store bucket. Always use `velero backup delete` or `kubectl delete backup` (which
-> triggers the Velero finalizer that cleans up storage).
+> **Important:** Always delete backups with `velero backup delete`. It creates a
+> `DeleteBackupRequest` that removes the backup's data from the object store. `kubectl delete backup`
+> only removes the CR: the data stays in the bucket, and Velero's backup sync recreates the CR from it.
 
 ### Estimating Storage Requirements
 
@@ -1270,9 +1345,14 @@ Daily incremental: 5 GB / 3           = ~1.7 GB
 
 # For SeaweedFS (4.56+): Expiration rules are supported; Transition rules are
 # rejected with 501 NotImplemented (there are no storage tiers to move to).
-# Keep the expiry well above the longest Velero ttl: it is a safety net, not a
-# replacement for Velero's own garbage collection. Needs an identity with Admin.
-echo '{"Rules":[{"ID":"expire-90d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":90}}]}' > lifecycle.json
+# Scope the rule to the backup manifests (prod-cluster/backups/) ONLY. Never
+# expire or tier the Kopia repository (prod-cluster/kopia/): later backups still
+# reference old pack files, and deleting them by age breaks every restore.
+# Keep the expiry well above the longest Velero ttl (90 days for the weekly
+# schedule): it is a safety net, not a replacement for Velero's own garbage
+# collection. Needs an identity with Admin. Run it where the endpoint resolves
+# (the *.svc name works only inside the cluster; see the s3-ls pod above).
+echo '{"Rules":[{"ID":"expire-backups-120d","Status":"Enabled","Filter":{"Prefix":"prod-cluster/backups/"},"Expiration":{"Days":120}}]}' > lifecycle.json
 aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
   --bucket velero-backups --lifecycle-configuration file://lifecycle.json
 ```

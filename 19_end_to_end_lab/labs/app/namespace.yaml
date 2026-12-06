@@ -1,0 +1,12 @@
+# namespace.yaml
+# Module 19 · Lab — The app namespace, locked to the "restricted" Pod Security
+# Standard (Module 09, Lesson 03). Pods that are not hardened are rejected.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podinfo
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

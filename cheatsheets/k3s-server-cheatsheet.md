@@ -9,10 +9,19 @@
 ## Table of Contents
 
 - [Install Commands](#install-commands)
+  - [Online Install](#online-install)
+  - [Airgap Install](#airgap-install)
 - [k3s CLI Reference](#k3s-cli-reference)
+  - [crictl Commands](#crictl-commands)
+  - [ctr Commands](#ctr-commands)
 - [Service Management](#service-management)
 - [Config & File Locations](#config--file-locations)
 - [Server Flags Quick Reference](#server-flags-quick-reference)
+  - [Cluster Init & HA](#cluster-init--ha)
+  - [TLS & Networking](#tls--networking)
+  - [Component Control](#component-control)
+  - [Datastore](#datastore)
+  - [Kubelet & Agent](#kubelet--agent)
 - [Config File Format](#config-file-format)
 - [Token Operations](#token-operations)
 - [etcd-snapshot Commands](#etcd-snapshot-commands)
@@ -103,7 +112,7 @@ k3s crictl stats                     # Container resource stats
 ```bash
 k3s ctr images ls                    # List images
 k3s ctr images pull docker.io/library/nginx:1.30-alpine
-k3s ctr images import myimage.tar    # Import tarball
+k3s ctr images import myimage.tar    # Import tarball (this node only)
 k3s ctr containers ls                # List containers
 k3s ctr tasks ls                     # List running tasks
 k3s ctr namespaces ls                # List namespaces (k8s.io is default)
@@ -138,8 +147,9 @@ k3s ctr namespaces ls                # List namespaces (k8s.io is default)
 | `/var/lib/rancher/k3s/server/` | Server data directory |
 | `/var/lib/rancher/k3s/server/db/` | Embedded etcd / SQLite DB |
 | `/var/lib/rancher/k3s/server/tls/` | TLS certificates |
-| `/var/lib/rancher/k3s/server/token` | Server join token |
-| `/var/lib/rancher/k3s/server/node-token` | Node join token |
+| `/var/lib/rancher/k3s/server/token` | Server token (joins servers and agents) |
+| `/var/lib/rancher/k3s/server/node-token` | Symlink to `token` (same content) |
+| `/var/lib/rancher/k3s/server/agent-token` | Agent token. A symlink to `token` unless k3s was started with `--agent-token`; only a separate agent token is limited to agents |
 | `/var/lib/rancher/k3s/agent/` | Agent data directory |
 | `/var/lib/rancher/k3s/agent/images/` | Airgap image tarballs |
 | `/var/lib/rancher/k3s/storage/` | Local-path provisioner |
@@ -243,11 +253,11 @@ embedded-registry: true       # enable the embedded registry mirror (Spegel); al
 ## Token Operations
 
 ```bash
-# Get node join token
-sudo cat /var/lib/rancher/k3s/server/node-token
-
-# Get agent-only token (if set separately)
+# Get the server token (node-token is a symlink to the same file)
 sudo cat /var/lib/rancher/k3s/server/token
+
+# Get the agent token (agent-only when --agent-token was set)
+sudo cat /var/lib/rancher/k3s/server/agent-token
 
 # Rotate token — the current token is required
 k3s token rotate -t <current-token> --new-token=<new-token>
@@ -308,8 +318,9 @@ configs:
 
 ```bash
 # Copy kubeconfig for regular user
+mkdir -p ~/.kube
 sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-sudo chown $USER ~/.kube/config
+sudo chown "$USER" ~/.kube/config
 
 # Watch k3s startup logs
 journalctl -u k3s -f
@@ -327,11 +338,11 @@ ETCDCTL_ENDPOINTS='https://127.0.0.1:2379' \
   ETCDCTL_KEY='/var/lib/rancher/k3s/server/tls/etcd/server-client.key' \
   ETCDCTL_API=3 etcdctl member list
 
-# Rotate TLS certificates
-k3s certificate rotate
-
-# Rotate specific cert
-k3s certificate rotate --service api-server
+# Rotate TLS certificates (stop k3s first, start it again afterwards)
+sudo systemctl stop k3s
+sudo k3s certificate rotate
+# or only one service's cert: sudo k3s certificate rotate --service api-server
+sudo systemctl start k3s
 
 # Dump server config
 k3s server --help 2>&1 | less
@@ -339,8 +350,9 @@ k3s server --help 2>&1 | less
 # Check loaded images in containerd
 k3s crictl images | sort
 
-# Preload image to all nodes
-k3s ctr images import myimage.tar
+# Import an image into this node's containerd only (repeat on every node,
+# or drop the tarball into /var/lib/rancher/k3s/agent/images/ on each node)
+sudo k3s ctr images import myimage.tar
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -355,11 +367,12 @@ k3s ctr images import myimage.tar
 /usr/local/bin/k3s-agent-uninstall.sh
 
 # Manual cleanup (if scripts are gone)
-systemctl stop k3s k3s-agent
-rm -f /usr/local/bin/k3s
-rm -f /etc/systemd/system/k3s*.service
-rm -rf /etc/rancher /var/lib/rancher /var/lib/kubelet
-systemctl daemon-reload
+sudo /usr/local/bin/k3s-killall.sh        # stops k3s, pods, mounts and CNI interfaces
+sudo systemctl disable --now k3s k3s-agent 2>/dev/null || true
+sudo rm -f /usr/local/bin/k3s
+sudo rm -f /etc/systemd/system/k3s*.service
+sudo rm -rf /etc/rancher /var/lib/rancher /var/lib/kubelet
+sudo systemctl daemon-reload
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

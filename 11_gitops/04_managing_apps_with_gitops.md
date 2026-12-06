@@ -8,16 +8,41 @@
 ## Table of Contents
 - [Overview](#overview)
 - [Structuring Your Git Repository](#structuring-your-git-repository)
+  - [Monorepo (one repo for all clusters and apps)](#monorepo-one-repo-for-all-clusters-and-apps)
+  - [Poly-repo (separate repos)](#poly-repo-separate-repos)
+  - [Which to choose?](#which-to-choose)
 - [App-of-Apps Pattern](#app-of-apps-pattern)
+  - [In ArgoCD](#in-argocd)
+  - [In Flux](#in-flux)
 - [Multi-Cluster Patterns](#multi-cluster-patterns)
+  - [Flux — per-cluster paths in one repo](#flux--per-cluster-paths-in-one-repo)
+  - [ArgoCD — ApplicationSets for multi-cluster](#argocd--applicationsets-for-multi-cluster)
 - [Managing Helm Releases with Flux HelmRelease](#managing-helm-releases-with-flux-helmrelease)
+  - [Full HelmRelease example](#full-helmrelease-example)
+  - [HelmRepository source](#helmrepository-source)
+  - [Checking HelmRelease status](#checking-helmrelease-status)
 - [Promoting Across Environments](#promoting-across-environments)
+  - [Image tag promotion workflow](#image-tag-promotion-workflow)
+  - [Kustomize overlays for environment promotion](#kustomize-overlays-for-environment-promotion)
 - [Multi-Environment Promotion Branch Pattern](#multi-environment-promotion-branch-pattern)
 - [Image Update Automation with Flux](#image-update-automation-with-flux)
+  - [Flux Image Automation CRDs](#flux-image-automation-crds)
 - [Secrets in GitOps with Sealed Secrets](#secrets-in-gitops-with-sealed-secrets)
+  - [How Sealed Secrets works](#how-sealed-secrets-works)
+  - [Install Sealed Secrets controller](#install-sealed-secrets-controller)
+  - [Install kubeseal CLI](#install-kubeseal-cli)
+  - [Create a Sealed Secret](#create-a-sealed-secret)
+  - [Using Sealed Secrets in a HelmRelease](#using-sealed-secrets-in-a-helmrelease)
 - [Secrets Management Decision Tree](#secrets-management-decision-tree)
 - [Drift Detection and Remediation](#drift-detection-and-remediation)
+  - [What is drift?](#what-is-drift)
+  - [Flux drift detection](#flux-drift-detection)
+  - [ArgoCD drift detection](#argocd-drift-detection)
+  - [Ignoring expected drift](#ignoring-expected-drift)
 - [When GitOps Might Not Be the Right Fit](#when-gitops-might-not-be-the-right-fit)
+  - [Scenarios where GitOps adds friction](#scenarios-where-gitops-adds-friction)
+  - [Signs GitOps is working well](#signs-gitops-is-working-well)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -70,7 +95,7 @@ infra/
 ```
 fleet-infra/          ← platform team manages: Flux bootstrap, infrastructure
 app-manifests/        ← app team manages: application Kustomizations/HelmReleases
-my-app/               ← dev team manages: app source code + Dockerfile
+my-app/               ← dev team manages: app source code + Containerfile
 ```
 
 ### Which to choose?
@@ -316,7 +341,7 @@ spec:
 
 ```bash
 flux get helmreleases --all-namespaces
-flux describe helmrelease kube-prometheus-stack -n monitoring
+kubectl describe helmrelease kube-prometheus-stack -n monitoring   # `flux describe` does not exist
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -341,19 +366,19 @@ sequenceDiagram
 
     Dev->>CI: Push code to feature branch
     CI->>Reg: Build & push image:sha-abc123
-    CI->>Git: Update apps/my-app/overlays/dev/image.yaml
+    CI->>Git: Update apps/my-app/overlays/dev/kustomization.yaml (newTag)
     FluxDev->>Git: Detect change
     FluxDev->>FluxDev: Deploy to dev cluster
 
     Dev->>Git: PR: promote image:sha-abc123 to staging
     Git-->>Dev: Code review approval
-    Dev->>Git: Merge PR → update overlays/staging/image.yaml
+    Dev->>Git: Merge PR → update overlays/staging/kustomization.yaml
     FluxStage->>Git: Detect change
     FluxStage->>FluxStage: Deploy to staging cluster
 
     Dev->>Git: PR: promote to production
     Git-->>Dev: Second approval required
-    Dev->>Git: Merge PR → update overlays/production/image.yaml
+    Dev->>Git: Merge PR → update overlays/production/kustomization.yaml
     FluxProd->>Git: Detect change
     FluxProd->>FluxProd: Deploy to production cluster
 ```
@@ -368,14 +393,12 @@ apps/my-app/
 │   └── kustomization.yaml
 └── overlays/
     ├── dev/
-    │   ├── kustomization.yaml
-    │   └── image.yaml        ← image: my-app:sha-abc123
+    │   ├── kustomization.yaml   ← images: newTag: sha-abc123
+    │   └── replica-patch.yaml
     ├── staging/
-    │   ├── kustomization.yaml
-    │   └── image.yaml        ← image: my-app:sha-abc123 (promoted from dev)
+    │   └── kustomization.yaml   ← images: newTag: sha-abc123 (promoted from dev)
     └── production/
-        ├── kustomization.yaml
-        └── image.yaml        ← image: my-app:sha-abc123 (promoted from staging)
+        └── kustomization.yaml   ← images: newTag: sha-abc123 (promoted from staging)
 ```
 
 ```yaml
@@ -452,12 +475,12 @@ flowchart TD
     IR["image-reflector-controller<br/>polls registry every interval"]
     IP["ImagePolicy CR<br/>semver / alphabetical filter"]
     IAC["image-automation-controller<br/>writes new tag to Git file"]
-    GIT[("Git Repository<br/>overlays/dev/image.yaml updated")]
+    GIT[("Git Repository<br/>overlays/dev/kustomization.yaml updated")]
     SC["source-controller<br/>detects new commit"]
     KC["kustomize-controller<br/>applies updated manifest"]
     CLU["Dev / Staging Cluster<br/>new Pod rolled out"]
 
-    CI -->|"docker push tag"| REG
+    CI -->|"push image tag"| REG
     REG -->|"tag list reflected into<br/>ImageRepository CR"| IR
     IR -->|"latest tag matching policy"| IP
     IP -->|"new tag available"| IAC
@@ -518,15 +541,16 @@ spec:
       author:
         email: fluxbot@example.com
         name: Flux Bot
-      messageTemplate: "chore: update my-app to {{range .Updated.Images}}{{.}}{{end}}"
+      # .Updated was removed in the v1 API; use .Changed
+      messageTemplate: "chore: update my-app{{range .Changed.Changes}} {{.OldValue}} -> {{.NewValue}}{{end}}"
     push:
       branch: main
   update:
     path: ./apps/my-app/overlays/dev
-    strategy: Setters     # uses # {"$imagepolicy": "flux-system:my-app"} markers
+    strategy: Setters     # uses # {"$imagepolicy": "flux-system:my-app:tag"} markers
 ```
 
-In your Kustomization `image.yaml`, mark the field for automation:
+In your overlay's `kustomization.yaml`, mark the field for automation:
 
 ```yaml
 # apps/my-app/overlays/dev/kustomization.yaml
@@ -701,9 +725,7 @@ For k3s clusters with small teams just starting GitOps, **Sealed Secrets** is th
 
 ### Flux drift detection
 
-Flux detects drift automatically on every reconciliation (every `interval` seconds). With `prune: true` it will:
-- Recreate deleted resources.
-- Update modified resources to match Git.
+Flux detects drift automatically on every reconciliation (every `interval` seconds). Drift correction (recreating deleted resources and reverting modified ones to match Git) is part of every reconciliation. `prune: true` adds one thing: it also deletes objects that were removed from Git.
 
 ```bash
 # Check if any Kustomization is drifted
@@ -741,7 +763,7 @@ ignoreDifferences:
       - /spec/replicas        # HPA manages this
   - group: ""
     kind: ConfigMap
-    name: kube-dns-config     # managed by k3s internally
+    name: coredns             # managed by k3s internally
     jsonPointers:
       - /data
 ```

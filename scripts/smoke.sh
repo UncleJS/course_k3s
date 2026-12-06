@@ -7,8 +7,10 @@
 #@      k3s v1.37.3+k3s1, rootless Podman, no published ports).
 #@   2. Installs the CRDs the labs use, at the versions the course pins.
 #@   3. For every lab manifest: "kubectl apply -f" it on the empty cluster, the
-#@      way a student would, then deletes what it created. Namespaces that a
-#@      chart install would create (velero, cattle-system, ...) are made first.
+#@      way a student would, then deletes what it created. A labs/ subfolder with
+#@      a kustomization.yaml is rendered with "kubectl kustomize" and applied as
+#@      one unit, like "kubectl apply -k". Namespaces that a chart install would
+#@      create (velero, cattle-system, ...) are made first.
 #@   Reports PASS/FAIL per file and every API warning (PodSecurity, deprecations).
 #@   There is no node, so no pod is ever scheduled: this checks what the API
 #@   server accepts (schemas, API versions, admission, ordering within a file),
@@ -26,7 +28,7 @@ for a in "$@"; do
     *) die "unknown argument: $a (see --help)" ;;
   esac
 done
-[[ -f "$QUADLET_DST_DIR/course-k3s-smoke.container" ]] || die "Quadlet units not installed: run scripts/install.sh"
+[[ -f "$QUADLET_DST_DIR/${SMOKE_CONTAINER}.container" ]] || die "Quadlet units not installed: run scripts/install.sh"
 
 # CRDs for the third-party kinds in the labs. Keep these versions in step with
 # the versions the lessons install.
@@ -42,13 +44,17 @@ CRD_URLS=(
   https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
   https://raw.githubusercontent.com/prometheus-community/helm-charts/kube-prometheus-stack-94.5.0/charts/kube-prometheus-stack/charts/crds/crds/crd-prometheusrules.yaml
   https://raw.githubusercontent.com/prometheus-community/helm-charts/kube-prometheus-stack-94.5.0/charts/kube-prometheus-stack/charts/crds/crds/crd-alertmanagerconfigs.yaml
+  https://raw.githubusercontent.com/prometheus-community/helm-charts/kube-prometheus-stack-94.5.0/charts/kube-prometheus-stack/charts/crds/crds/crd-servicemonitors.yaml
   https://raw.githubusercontent.com/vmware-tanzu/velero/v1.19.0/config/crd/v1/bases/velero.io_backups.yaml
   https://raw.githubusercontent.com/vmware-tanzu/velero/v1.19.0/config/crd/v1/bases/velero.io_backupstoragelocations.yaml
   https://raw.githubusercontent.com/vmware-tanzu/velero/v1.19.0/config/crd/v1/bases/velero.io_schedules.yaml
   https://raw.githubusercontent.com/vmware-tanzu/velero/v1.19.0/config/crd/v1/bases/velero.io_restores.yaml
 )
 
-kc() { podman exec -i "$SMOKE_CONTAINER" kubectl "$@"; }
+# kc never reads stdin: inside "while read" loops it would swallow the loop's
+# input. kci passes stdin through, for the "-f -" calls fed by <<<"$doc".
+kc() { podman exec "$SMOKE_CONTAINER" kubectl "$@" </dev/null; }
+kci() { podman exec -i "$SMOKE_CONTAINER" kubectl "$@"; }
 
 stop_cluster() {
   systemctl --user stop "$SMOKE_SERVICE" 2>/dev/null || true
@@ -67,8 +73,8 @@ log "starting a fresh k3s control plane ($SMOKE_IMAGE)"
 stop_cluster
 systemctl --user stop "$SMOKE_VOLUME_SERVICE" 2>/dev/null || true
 podman volume rm -f "$SMOKE_VOLUME" >/dev/null 2>&1 || true
-systemctl --user start "$SMOKE_SERVICE"
 trap finish EXIT
+systemctl --user start "$SMOKE_SERVICE"
 ready=0
 for _ in $(seq 1 60); do
   if kc get --raw /readyz >/dev/null 2>&1; then ready=1; break; fi
@@ -85,7 +91,8 @@ done
 kc wait --for=condition=Established crd --all --timeout=120s >/dev/null || die "CRDs not established"
 log "CRDs ready: $(kc get crd --no-headers | wc -l)"
 
-# 3. The same manifest selection as lint/run-all.sh (kubeconform step).
+# 3. The same top-level manifest selection as lint/run-all.sh (kubeconform step),
+#    plus each kustomize folder as one unit.
 FILES=()
 for f in */labs/*.yaml */labs/*.yml; do
   [[ -f "$f" ]] || continue
@@ -95,6 +102,25 @@ for f in */labs/*.yaml */labs/*.yml; do
   grep -q '^apiVersion:' "$f" || continue
   FILES+=("$f")
 done
+# Kustomize apps (e.g. 19_end_to_end_lab/labs/app/), applied like "kubectl apply -k".
+for k in */labs/*/kustomization.yaml */labs/*/kustomization.yml; do
+  [[ -f "$k" ]] || continue
+  FILES+=("$(dirname "$k")/")
+done
+
+# Print the manifests for one item: the file itself, or a kustomize folder
+# rendered inside the cluster container (podman cp needs no tools in the image).
+KDIR=/var/lib/rancher/k3s/smoke-kustomize
+render() {
+  local item="$1"
+  if [[ "$item" == */ ]]; then
+    podman exec "$SMOKE_CONTAINER" rm -rf "$KDIR" >/dev/null
+    podman cp "${item%/}" "$SMOKE_CONTAINER:$KDIR" >/dev/null || return 1
+    kc kustomize "$KDIR"
+  else
+    cat "$item"
+  fi
+}
 
 # kind|name|namespace|namespace-labels (labels only for Namespace objects)
 TPL='{{.kind}}|{{.metadata.name}}|{{or .metadata.namespace ""}}|{{if eq .kind "Namespace"}}{{range $k,$v := .metadata.labels}}{{$k}}={{$v}} {{end}}{{end}}{{"\n"}}'
@@ -102,18 +128,23 @@ pass=0; fail=0; warned=0
 RESULTS=()
 for f in "${FILES[@]}"; do
   printf '\n=== %s ===\n' "$f"
-  if ! objs="$(kc create --dry-run=client -o go-template="$TPL" -f - < "$f" 2>&1)"; then
+  # Only stdout is captured; stderr goes to the terminal, so warnings never
+  # end up in the YAML that gets applied.
+  if ! doc="$(render "$f")"; then
+    RESULTS+=("FAIL  $f  (kustomize build failed)"); fail=$((fail+1)); continue
+  fi
+  if ! objs="$(kci create --dry-run=client -o go-template="$TPL" -f - <<<"$doc" 2>&1)"; then
     printf '%s\n' "$objs"; RESULTS+=("FAIL  $f  (does not parse / unknown kind)"); fail=$((fail+1)); continue
   fi
   # Namespaces the file uses but does not create: a chart install makes them.
   defined="$(awk -F'|' '$1=="Namespace"{print $2}' <<<"$objs" | sort -u)"
   while IFS= read -r ns; do
     [[ -z "$ns" ]] && continue
-    grep -qx "$ns" <<<"$defined" && continue
+    grep -qxF "$ns" <<<"$defined" && continue
     kc get namespace "$ns" >/dev/null 2>&1 || { kc create namespace "$ns" >/dev/null; echo "(created prerequisite namespace $ns)"; }
   done < <(awk -F'|' '{print $3}' <<<"$objs" | sort -u)
 
-  if out="$(kc apply -f - < "$f" 2>&1)"; then rc=0; else rc=$?; fi
+  if out="$(kci apply -f - <<<"$doc" 2>&1)"; then rc=0; else rc=$?; fi
   printf '%s\n' "$out"
   warns="$(grep -c '^Warning:' <<<"$out" || true)"
   if [[ $rc -ne 0 ]]; then
@@ -126,9 +157,9 @@ for f in "${FILES[@]}"; do
   # Clean up so the next file starts from the same state. No controllers run in
   # this cluster, so nothing removes finalizers (e.g. Argo CD's): if the delete
   # does not finish, clear them and wait again.
-  if ! kc delete -f - --ignore-not-found --wait=true --timeout=30s < "$f" >/dev/null 2>&1; then
-    kc patch -f - --type=merge -p '{"metadata":{"finalizers":null}}' < "$f" >/dev/null 2>&1 || true
-    kc delete -f - --ignore-not-found --wait=true --timeout=60s < "$f" >/dev/null 2>&1 \
+  if ! kci delete -f - --ignore-not-found --wait=true --timeout=30s <<<"$doc" >/dev/null 2>&1; then
+    kci patch -f - --type=merge -p '{"metadata":{"finalizers":null}}' <<<"$doc" >/dev/null 2>&1 || true
+    kci delete -f - --ignore-not-found --wait=true --timeout=60s <<<"$doc" >/dev/null 2>&1 \
       || echo "(cleanup of $f did not finish; later files may see its objects)"
   fi
 done

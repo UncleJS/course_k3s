@@ -96,7 +96,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-    deploy:                                    # Swarm-only — ignored by Compose v2
+    deploy:                                    # Compose v2 applies replicas + resources; rest is Swarm-only
       replicas: 2
       resources:
         limits:
@@ -169,7 +169,7 @@ Before translating, note Docker-specific fields and their behaviour:
 | `env_file:` | Supported | `envFrom: secretRef / configMapRef` |
 | `secrets:` (top-level) | Partial | `kind: Secret` |
 | `configs:` (top-level) | Partial | `kind: ConfigMap` |
-| `deploy:` (Swarm) | Ignored by Compose v2 | `resources:`, `replicas:`, `strategy:` |
+| `deploy:` | Compose v2 applies `replicas` and `resources`; `update_config`, `placement` etc. are Swarm-only | `resources:`, `replicas:`, `strategy:` |
 | `profiles:` | Supported | Kustomize overlays |
 | `extends:` | Docker Compose v2+ | Kustomize patches |
 | `x-*` extensions | Both support | Ignored by k8s |
@@ -276,7 +276,7 @@ spec:
             memory: "128Mi"
 ```
 
-> **Kubernetes ignores `deploy:` entirely** when used with `docker compose up`. It is a Swarm-only field. Kompose reads it and partially translates it — always verify the output.
+> **`deploy:` is not Swarm-only.** Compose v2 (`docker compose up`) honours `deploy.replicas` and `deploy.resources` (limits and reservations); fields such as `update_config` and `placement` only take effect in Swarm. Kubernetes never reads the Compose file at all: Kompose reads `deploy:` and partially translates it — always verify the output.
 
 ```mermaid
 flowchart LR
@@ -365,6 +365,7 @@ spec:
   capacity:
     storage: 50Gi
   accessModes: [ReadWriteMany]      # NFS supports multiple readers
+  storageClassName: ""              # static PV: no StorageClass
   nfs:
     server: nas.example.com
     path: /exports/taskr
@@ -376,6 +377,7 @@ metadata:
   namespace: taskr
 spec:
   accessModes: [ReadWriteMany]
+  storageClassName: ""              # without this, k3s assigns local-path and the PVC never binds
   resources:
     requests:
       storage: 50Gi
@@ -781,8 +783,8 @@ Kompose works with Docker Compose files natively. Key Docker-specific kompose be
 ```bash
 # Install kompose
 # pinned release; newer: https://github.com/kubernetes/kompose/releases
-curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
-  -o /usr/local/bin/kompose && chmod +x /usr/local/bin/kompose
+sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
+  -o /usr/local/bin/kompose && sudo chmod +x /usr/local/bin/kompose
 
 # Flatten anchors first
 yq eval 'explode(.)' docker-compose.yml > flat.yml
@@ -868,13 +870,13 @@ See the lab file [`labs/docker-compose-to-k3s.yaml`](labs/docker-compose-to-k3s.
 
 # Install kompose
 # pinned release; newer: https://github.com/kubernetes/kompose/releases
-curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
-  -o /usr/local/bin/kompose && chmod +x /usr/local/bin/kompose
+sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
+  -o /usr/local/bin/kompose && sudo chmod +x /usr/local/bin/kompose
 
 # Install yq
 # pinned release; newer: https://github.com/mikefarah/yq/releases
-curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
-  -o /usr/local/bin/yq && chmod +x /usr/local/bin/yq
+sudo curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
+  -o /usr/local/bin/yq && sudo chmod +x /usr/local/bin/yq
 
 # ── Part 1: Inspect the Docker Compose example ─────────────────────────────
 cat labs/docker-compose-example.yml
@@ -892,25 +894,31 @@ echo "=== Kompose output ===" && ls /tmp/kompose-out/
 # - secrets: generates empty Secret stubs
 
 # ── Part 3: Apply the hand-crafted production manifest ─────────────────────
+# ghcr.io/myorg/taskr-web is a placeholder: swap in an image you can pull, or the
+# web pods stay in ImagePullBackOff. For a private registry, create the pull secret
+# the manifest references first:
+#   kubectl create namespace taskr
+#   kubectl create secret docker-registry ghcr-pull -n taskr \
+#     --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>
 less labs/docker-compose-to-k3s.yaml
 
 kubectl apply -f labs/docker-compose-to-k3s.yaml
 kubectl get all -n taskr
 
-# Wait for all pods to be ready
-kubectl wait --for=condition=Ready pod -l app.kubernetes.io/part-of=taskr \
-  -n taskr --timeout=120s
+# Wait for the workloads to be ready
+kubectl rollout status statefulset/postgres -n taskr --timeout=180s
+kubectl wait --for=condition=Available deployment --all -n taskr --timeout=180s
 
 # ── Part 4: Verify Docker secrets → k8s Secret file mounts ───────────────
 # Check that secret files are mounted correctly
-kubectl exec -n taskr deploy/web -- ls /run/secrets/ 2>/dev/null || \
+kubectl exec -n taskr deploy/taskr-web -- ls /run/secrets/ 2>/dev/null || \
   echo "Secret is env-based — check env vars instead"
-kubectl exec -n taskr deploy/web -- printenv | grep -E "DB_|SESSION_" | sed 's/=.*/=***/'
+kubectl exec -n taskr deploy/taskr-web -- printenv | grep -E "DB_|SESSION_" | sed 's/=.*/=***/'
 
 # ── Part 5: Test profiles → Kustomize overlay ────────────────────────────
 # Dev overlay: adds adminer (db-admin), reduces replicas
 mkdir -p /tmp/kustomize-taskr/base
-kubectl get deployment web -n taskr -o yaml > /tmp/kustomize-taskr/base/deployment.yaml
+kubectl get deployment taskr-web -n taskr -o yaml > /tmp/kustomize-taskr/base/deployment.yaml
 
 cat > /tmp/kustomize-taskr/base/kustomization.yaml <<'EOF'
 apiVersion: kustomize.config.k8s.io/v1beta1

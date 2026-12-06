@@ -6,18 +6,42 @@
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
 ## Table of Contents
+- [Overview](#overview)
+- [Pre-Migration Checklist](#pre-migration-checklist)
 - [Phase 1: Assess Your Existing Podman Setup](#phase-1-assess-your-existing-podman-setup)
+  - [1.1 List Running Containers and Their Configuration](#11-list-running-containers-and-their-configuration)
+  - [1.2 List and Back Up Named Volumes](#12-list-and-back-up-named-volumes)
+  - [1.3 Capture Environment Variables](#13-capture-environment-variables)
+  - [1.4 List Custom Networks](#14-list-custom-networks)
+  - [1.5 Inventory Summary](#15-inventory-summary)
 - [Quadlet-to-Manifest Conversion Script](#quadlet-to-manifest-conversion-script)
 - [Phase 2: Build and Push Images to a Registry](#phase-2-build-and-push-images-to-a-registry)
 - [Phase 3: Write Kubernetes Manifests](#phase-3-write-kubernetes-manifests)
+  - [Namespace](#namespace)
+  - [Secrets](#secrets)
+  - [PersistentVolumeClaims](#persistentvolumeclaims)
+  - [PostgreSQL StatefulSet](#postgresql-statefulset)
+  - [Redis Deployment](#redis-deployment)
+  - [Web Deployment](#web-deployment)
+  - [Services](#services)
+  - [IngressRoute (Traefik — replaces Caddy)](#ingressroute-traefik--replaces-caddy)
 - [Systemd Unit → Kubernetes Job Pattern](#systemd-unit--kubernetes-job-pattern)
 - [Database Migration Jobs](#database-migration-jobs)
 - [NetworkPolicy Translation](#networkpolicy-translation)
+- [SealedSecrets Setup](#sealedsecrets-setup)
+- [Phase 4: Test in a Staging Namespace](#phase-4-test-in-a-staging-namespace)
+- [Kustomize Promotion Flow](#kustomize-promotion-flow)
 - [Phase 5: Data Migration](#phase-5-data-migration)
+  - [Strategy A: Brief Maintenance Window (Simplest)](#strategy-a-brief-maintenance-window-simplest)
+  - [Strategy B: Blue/Green (Zero Downtime)](#strategy-b-bluegreen-zero-downtime)
 - [Phase 6: Cutover](#phase-6-cutover)
 - [Canary Deployment Pattern](#canary-deployment-pattern)
 - [Phase 7: Post-Migration Validation](#phase-7-post-migration-validation)
+  - [Post-Migration Checklist](#post-migration-checklist)
 - [Post-Migration Runbook Template](#post-migration-runbook-template)
+- [Rollback Plan](#rollback-plan)
+- [Migration Timeline Diagram](#migration-timeline-diagram)
+- [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 - [Lab](#lab)
 
@@ -26,7 +50,7 @@
 ## Overview
 ```mermaid
 flowchart LR
-    P1[Phase 1 Assess] --> P2[Phase 2 Build & Push]
+    P1[Phase 1 Assess] --> P2["Phase 2 Build & Push"]
     P2 --> P3[Phase 3 Write Manifests]
     P3 --> P4[Phase 4 Test in Staging]
     P4 --> P5[Phase 5 Data Migration]
@@ -643,6 +667,9 @@ metadata:
 spec:
   backoffLimit: 3          # retry up to 3 times on failure
   template:
+    metadata:
+      labels:
+        app: taskr-migrate   # matched by the NetworkPolicies below
     spec:
       restartPolicy: OnFailure
       initContainers:
@@ -707,8 +734,8 @@ Running DB schema migrations in k3s requires care — the migration must complet
 
 ```mermaid
 flowchart LR
-    CI[CI/CD pipeline] -->|kubectl apply| MJ[Migration Job]
-    MJ -->|kubectl wait --for=condition=complete| DONE{Complete?}
+    CI["CI/CD pipeline"] -->|kubectl apply| MJ[Migration Job]
+    MJ -->|"kubectl wait --for=condition=complete"| DONE{"Complete?"}
     DONE -->|Yes| APP[Deploy web Deployment]
     DONE -->|No| FAIL[Pipeline fails rollback]
 ```
@@ -742,6 +769,9 @@ spec:
   ttlSecondsAfterFinished: 86400    # auto-delete after 24h
   backoffLimit: 2
   template:
+    metadata:
+      labels:
+        app: taskr-migrate   # lets the NetworkPolicies below reach postgres
     spec:
       restartPolicy: OnFailure
       containers:
@@ -755,6 +785,8 @@ spec:
               name: taskr-secrets
               key: database-url
 ```
+
+> **Note:** after the TTL expires the Job is deleted. Re-applying the same manifest (for example from CI) then runs the migration again. Make migrations idempotent, or bump the Job name for each release.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -772,8 +804,8 @@ graph TD
         ING[Traefik Ingress] -->|port 80| WEB
     end
     EXTERN[External] -->|HTTPS| ING
-    PG -->|blocked ✗| REDIS
-    REDIS -->|blocked ✗| PG
+    PG -->|"blocked ✗"| REDIS
+    REDIS -->|"blocked ✗"| PG
 ```
 
 ```yaml
@@ -791,7 +823,7 @@ spec:
   - Ingress
   - Egress
 ---
-# 2. Allow web → postgres
+# 2. Allow web and the schema-init Job → postgres
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -807,6 +839,9 @@ spec:
     - podSelector:
         matchLabels:
           app: web
+    - podSelector:
+        matchLabels:
+          app: taskr-migrate
     ports:
     - port: 5432
 ---
@@ -829,7 +864,56 @@ spec:
     ports:
     - port: 6379
 ---
-# 4. Allow ingress controller → web
+# 4. Allow web egress to postgres and redis.
+#    Policies 2 and 3 open the receiving side. Because default-deny-all also
+#    blocks Egress, the sending side (web) needs its own allow too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-egress-to-backends
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: web
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - port: 5432
+      protocol: TCP
+  - to:
+    - podSelector:
+        matchLabels:
+          app: redis
+    ports:
+    - port: 6379
+      protocol: TCP
+---
+# 5. Allow the schema-init Job egress → postgres
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-migrate-egress-to-postgres
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: taskr-migrate
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - port: 5432
+      protocol: TCP
+---
+# 6. Allow ingress controller → web
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -848,7 +932,7 @@ spec:
     ports:
     - port: 3000
 ---
-# 5. Allow all pods DNS egress (CoreDNS)
+# 7. Allow all pods DNS egress (CoreDNS)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -864,6 +948,8 @@ spec:
     - port: 53
       protocol: TCP
 ```
+
+> **Egress needs both ends.** With `Egress` in the default-deny policy, a connection works only if the sender may send (policies 4 and 5) and the receiver may accept (policies 2 and 3). The `taskr-schema-init` Job carries the label `app: taskr-migrate` so policies 2 and 5 match it; without that, the migration hangs in `wait-for-postgres`.
 
 > **Podman equivalent:** Podman's `--network` flag provides host-level isolation. NetworkPolicy provides intra-cluster, pod-level isolation — much more granular.
 
@@ -959,12 +1045,15 @@ kubectl create secret docker-registry ghcr-creds \
   --docker-password=$GITHUB_PAT \
   -n taskr-staging
 
-# 3. Apply all manifests to staging (using kustomize namespace override)
-# Or simply pipe them through sed for a quick test:
-for f in namespace.yaml secrets.yaml postgres-pvc.yaml redis-pvc.yaml \
+# 3. Apply all manifests to staging.
+# Every manifest sets `namespace: taskr`, and `kubectl apply -n taskr-staging`
+# refuses objects whose namespace differs. Rewrite the field with sed for a
+# quick test (the Kustomize flow below does this properly).
+# namespace.yaml is skipped: step 1 already created taskr-staging.
+for f in secrets.yaml postgres-pvc.yaml redis-pvc.yaml \
           postgres-statefulset.yaml redis-deployment.yaml \
           web-deployment.yaml services.yaml; do
-  kubectl apply -f $f -n taskr-staging
+  sed 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' "$f" | kubectl apply -f -
 done
 
 # 4. Watch everything come up
@@ -1065,10 +1154,10 @@ podman cp taskr-postgres:/tmp/taskr.pgdump /tmp/taskr.pgdump
 # --- Step 3: Dump Redis data ---
 # Redis uses RDB snapshots; copy the dump.rdb file
 podman exec taskr-redis redis-cli BGSAVE
-sleep 2
-REDIS_VOL_PATH=$(podman volume inspect taskr_redis \
-  --format '{{.Mountpoint}}')
-cp ${REDIS_VOL_PATH}/dump.rdb /tmp/taskr-redis.rdb
+until podman exec taskr-redis redis-cli INFO persistence | grep -q 'rdb_bgsave_in_progress:0'; do
+  sleep 1
+done
+podman cp taskr-redis:/data/dump.rdb /tmp/taskr-redis.rdb
 
 # --- Step 4: Apply manifests to production namespace ---
 kubectl create namespace taskr
@@ -1098,9 +1187,48 @@ kubectl exec -n taskr statefulset/postgres -- \
   pg_restore -U taskr -d taskr --clean --if-exists /tmp/taskr.pgdump
 
 # --- Step 7: Restore Redis data ---
-REDIS_POD=$(kubectl get pod -n taskr -l app=redis -o name | cut -d/ -f2)
-kubectl cp /tmp/taskr-redis.rdb taskr/${REDIS_POD}:/data/dump.rdb
-kubectl exec -n taskr ${REDIS_POD} -- redis-cli DEBUG RELOAD
+# Redis reads dump.rdb only at startup, and ignores it when AOF is on.
+# So stop Redis, load the RDB in a helper pod with AOF off, then turn AOF on
+# there so Redis writes a fresh AOF from the restored data.
+kubectl scale deployment/redis -n taskr --replicas=0
+kubectl wait pod -n taskr -l app=redis --for=delete --timeout=60s
+
+kubectl apply -n taskr -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: redis-restore
+spec:
+  restartPolicy: Never
+  containers:
+    - name: restore
+      image: docker.io/library/redis:8-alpine
+      command: ["sleep", "3600"]
+      volumeMounts:
+        - name: redis-data
+          mountPath: /data
+  volumes:
+    - name: redis-data
+      persistentVolumeClaim:
+        claimName: redis-data
+YAML
+kubectl wait pod/redis-restore -n taskr --for=condition=Ready --timeout=60s
+
+kubectl cp /tmp/taskr-redis.rdb taskr/redis-restore:/data/dump.rdb
+kubectl exec -n taskr redis-restore -- sh -c '
+  rm -rf /data/appendonlydir
+  redis-server --dir /data --appendonly no --daemonize yes
+  until redis-cli ping >/dev/null 2>&1; do sleep 1; done
+  echo "keys loaded: $(redis-cli DBSIZE)"
+  redis-cli CONFIG SET appendonly yes
+  sleep 1
+  while redis-cli INFO persistence | grep -Eq "aof_rewrite_(in_progress|scheduled):1"; do sleep 1; done
+  redis-cli SHUTDOWN'
+kubectl delete pod redis-restore -n taskr
+
+kubectl scale deployment/redis -n taskr --replicas=1
+kubectl rollout status deployment/redis -n taskr --timeout=120s
+kubectl exec -n taskr deployment/redis -- redis-cli DBSIZE
 
 # --- Step 8: Deploy the web app ---
 kubectl apply -f web-deployment.yaml
@@ -1174,10 +1302,10 @@ Instead of a big-bang cutover, route a small percentage of traffic to the new k3
 ```mermaid
 flowchart TD
     subgraph Traefik
-        IR[IngressRoute taskr.example.com]
+        IR["IngressRoute taskr.example.com"]
     end
-    IR -->|90% traffic| OLD[web-stable Podman stack via NodePort]
-    IR -->|10% traffic| NEW[web-canary k3s Deployment 1 replica]
+    IR -->|"90% traffic"| OLD[web-stable Podman stack via NodePort]
+    IR -->|"10% traffic"| NEW[web-canary k3s Deployment 1 replica]
     NEW -->|promote| FULL[web-stable k3s Deployment 2 replicas]
 ```
 
@@ -1295,8 +1423,6 @@ Copy and fill this template into your team's wiki or ops repository after a succ
 ```markdown
 # Runbook: Taskr on k3s
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## Quick Reference
 - **Namespace:** taskr
@@ -1305,15 +1431,11 @@ Copy and fill this template into your team's wiki or ops repository after a succ
 - **Ingress:** taskr.example.com (Traefik IngressRoute)
 - **Manifests:** https://github.com/myorg/taskr/tree/main/k8s/
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## Health Check
 kubectl get pods -n taskr
 kubectl top pods -n taskr
 curl -sf https://taskr.example.com/healthz
-
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 
 ## Deploy New Version
@@ -1322,20 +1444,14 @@ curl -sf https://taskr.example.com/healthz
 3. kubectl apply -k k8s/overlays/production
 4. kubectl rollout status deployment/web -n taskr
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## Rollback
 kubectl rollout undo deployment/web -n taskr
 kubectl rollout history deployment/web -n taskr
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## Database Access
 kubectl exec -n taskr statefulset/postgres -- psql -U taskr -d taskr
-
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 
 ## Restart a Component
@@ -1343,35 +1459,25 @@ kubectl rollout restart deployment/web -n taskr
 kubectl rollout restart deployment/redis -n taskr
 kubectl rollout restart statefulset/postgres -n taskr
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## View Logs
 kubectl logs deployment/web -n taskr --tail=100 --follow
 kubectl logs statefulset/postgres -n taskr --tail=50
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## Scale Manually
 kubectl scale deployment/web --replicas=3 -n taskr
-
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 
 ## Backup Database
 kubectl exec -n taskr statefulset/postgres -- \
   pg_dump -U taskr -d taskr -F c > /backup/taskr-$(date +%Y%m%d).pgdump
 
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
-
 
 ## Secret Rotation
 kubectl delete secret taskr-secrets -n taskr
 # Update sealed secret, then:
 kubectl apply -f k8s/overlays/production/sealed-secret-prod.yaml
-
-[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 
 ## Emergency Contacts

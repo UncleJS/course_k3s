@@ -14,11 +14,15 @@
 - [HA Bootstrap Sequence](#ha-bootstrap-sequence)
 - [Raft Quorum Reference](#raft-quorum-reference)
 - [The Fixed Registration Address](#the-fixed-registration-address)
+  - [Option A — External Load Balancer (production)](#option-a--external-load-balancer-production)
+  - [Option B — kube-vip (self-hosted VIP)](#option-b--kube-vip-self-hosted-vip)
+  - [Option C — Simple round-robin DNS](#option-c--simple-round-robin-dns)
 - [Cluster State and etcd Health](#cluster-state-and-etcd-health)
 - [Leader Election and Failover](#leader-election-and-failover)
 - [Adding Agent Nodes to an HA Cluster](#adding-agent-nodes-to-an-ha-cluster)
 - [Losing a Server Node](#losing-a-server-node)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -36,10 +40,10 @@ k3s ships with **etcd compiled in**. When you start a server with `--cluster-ini
 
 ```mermaid
 graph TD
-    LB[Load Balancer / VIP :6443]
-    LB --> S1[k3s server-01 etcd member + API]
-    LB --> S2[k3s server-02 etcd member + API]
-    LB --> S3[k3s server-03 etcd member + API]
+    LB["Load Balancer / VIP :6443"]
+    LB --> S1["k3s server-01 etcd member + API"]
+    LB --> S2["k3s server-02 etcd member + API"]
+    LB --> S3["k3s server-03 etcd member + API"]
     S1 <-->|etcd Raft| S2
     S2 <-->|etcd Raft| S3
     S3 <-->|etcd Raft| S1
@@ -69,6 +73,7 @@ With 3 servers you can lose 1; with 5 servers you can lose 2.
 |------|--------|
 | Server count | 3 or 5 (odd) |
 | Ports open between servers | TCP 2379, 2380 (etcd peer), 6443 (API) |
+| Ports open between all nodes | UDP 8472 (Flannel VXLAN), TCP 10250 (kubelet); UDP 51820 with WireGuard |
 | Fixed registration address | A load balancer or DNS name pointing to all servers |
 | Unique hostnames | Each server node must have a unique hostname |
 | Time sync | NTP mandatory — clock skew breaks Raft |
@@ -116,7 +121,7 @@ curl -sfL https://get.k3s.io | sh -s - \
 Verify all servers joined:
 ```bash
 kubectl get nodes
-# All three should show ROLES: control-plane,master
+# All three should show ROLES: control-plane,etcd,master
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -137,7 +142,7 @@ sequenceDiagram
     participant A2 as "agent-02"
 
     S1->>ETCD: k3s server --cluster-init<br/>(creates new etcd cluster)
-    Note over ETCD: Single-member cluster<br/>No quorum yet (1/1)
+    Note over ETCD: Single-member cluster<br/>Quorum is 1 of 1, no fault tolerance
     S2->>S1: k3s server --server https://S1:6443<br/>--token TOKEN
     S1->>ETCD: Add S2 as etcd member
     Note over ETCD: 2-member cluster<br/>Still no tolerance for failure
@@ -197,37 +202,49 @@ For most k3s HA deployments, 3 server nodes is the right choice. Five servers ar
 Agents need a stable endpoint that survives individual server failures. Options:
 
 ### Option A — External Load Balancer (production)
-```
-HAProxy / NGINX / AWS NLB → server-01:6443
-                           → server-02:6443
-                           → server-03:6443
+```mermaid
+flowchart LR
+    LB["HAProxy / NGINX / AWS NLB<br/>:6443"] --> S1["server-01:6443"]
+    LB --> S2["server-02:6443"]
+    LB --> S3["server-03:6443"]
 ```
 
 ### Option B — kube-vip (self-hosted VIP)
 kube-vip provides a virtual IP using ARP or BGP — no external LB needed.
 
+On k3s, kube-vip runs as a DaemonSet that k3s auto-deploys from its manifests directory. Do this on the first server **before** you install k3s, and add the VIP to `--tls-san` when you install:
+
 ```bash
-# Deploy kube-vip as a static pod (before bootstrapping)
 export VIP=192.168.1.100
 export INTERFACE=eth0
 
-curl -sfL https://kube-vip.io/manifests/rbac.yaml | kubectl apply -f -
-ctr image pull ghcr.io/kube-vip/kube-vip:v1.3.2
-ctr run --rm --net-host ghcr.io/kube-vip/kube-vip:v1.3.2 vip \
-  /kube-vip manifest pod \
-  --interface $INTERFACE \
-  --address $VIP \
+# 1. RBAC for kube-vip, auto-applied by k3s at startup
+sudo mkdir -p /var/lib/rancher/k3s/server/manifests
+curl -sfL https://kube-vip.io/manifests/rbac.yaml | \
+  sudo tee /var/lib/rancher/k3s/server/manifests/kube-vip-rbac.yaml > /dev/null
+
+# 2. Generate the DaemonSet manifest (k3s is not installed yet, so use podman)
+podman run --rm --network host ghcr.io/kube-vip/kube-vip:v1.3.2 \
+  manifest daemonset \
+  --interface "$INTERFACE" \
+  --address "$VIP" \
+  --inCluster \
+  --taint \
   --controlplane \
   --arp \
-  --leaderElection | tee /var/lib/rancher/k3s/agent/pod-manifests/kube-vip.yaml
+  --leaderElection | \
+  sudo tee /var/lib/rancher/k3s/server/manifests/kube-vip.yaml > /dev/null
+
+# 3. Bootstrap the first server as shown above, with the VIP as the TLS SAN
+curl -sfL https://get.k3s.io | sh -s - --cluster-init --tls-san "$VIP"
 ```
 
 ### Option C — Simple round-robin DNS
-Create a DNS A record with multiple IPs:
+Create a DNS A record with multiple IPs (zone file syntax):
 ```
-k3s-api.example.com → 192.168.1.10
-k3s-api.example.com → 192.168.1.11
-k3s-api.example.com → 192.168.1.12
+k3s-api.example.com.   300   IN   A   192.168.1.10
+k3s-api.example.com.   300   IN   A   192.168.1.11
+k3s-api.example.com.   300   IN   A   192.168.1.12
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -237,20 +254,30 @@ k3s-api.example.com → 192.168.1.12
 ## Cluster State and etcd Health
 
 ```bash
-# Check etcd member list (from any server node)
-sudo k3s etcd-snapshot ls
+# Which nodes run an etcd member (from your workstation)
+kubectl get nodes -l node-role.kubernetes.io/etcd=true
 
-# Check etcd health via etcdctl
-export ETCDCTL_CACERT=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt
-export ETCDCTL_CERT=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt
-export ETCDCTL_KEY=/var/lib/rancher/k3s/server/tls/etcd/server-client.key
-export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
-export ETCDCTL_API=3
+# etcdctl is NOT shipped with k3s. Install it once on a server node:
+ETCD_VER=v3.6.17
+curl -sSfL "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-amd64.tar.gz" | \
+  tar -xz -C /tmp
+sudo install -m 0755 "/tmp/etcd-${ETCD_VER}-linux-amd64/etcdctl" /usr/local/bin/etcdctl
 
-etcdctl member list
-etcdctl endpoint health --cluster
-etcdctl endpoint status --cluster --write-out=table
+# The etcd client certs are readable by root only, so run etcdctl with sudo
+etcdctl_k3s() {
+  sudo etcdctl \
+    --cacert=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt \
+    --cert=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt \
+    --key=/var/lib/rancher/k3s/server/tls/etcd/server-client.key \
+    --endpoints=https://127.0.0.1:2379 "$@"
+}
+
+etcdctl_k3s member list --write-out=table
+etcdctl_k3s endpoint health --cluster
+etcdctl_k3s endpoint status --cluster --write-out=table
 ```
+
+> `sudo k3s etcd-snapshot ls` lists **snapshots**, not etcd members or their health.
 
 Sample output:
 ```
@@ -282,10 +309,10 @@ stateDiagram-v2
 etcd uses the **Raft** consensus algorithm:
 - One node is the **leader** at all times
 - All writes go through the leader
-- Reads can be served by any member (with `--consistency=linearizable` by default)
+- Reads are linearizable by default: a member confirms with the leader (ReadIndex) before it answers
 - If the leader fails, the remaining nodes elect a new leader in ~150–500ms
 
-The k3s API server and scheduler use their own leader election (via Kubernetes leases) separately from etcd leadership.
+The scheduler and controller-manager use their own leader election (via Kubernetes leases), separate from etcd leadership. The API servers have no leader: all of them serve requests at the same time.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -326,8 +353,9 @@ To **remove** a failed server node from the cluster:
 # From a healthy server node
 kubectl delete node server-01
 
-# Remove from etcd (run on a healthy server)
-ETCDCTL_API=3 etcdctl member remove <member-id>
+# k3s removes the etcd member of a deleted server node by itself.
+# Verify that it is gone (etcdctl_k3s from the section above)
+etcdctl_k3s member list --write-out=table
 ```
 
 To **replace** it, provision a new VM with the same hostname and re-join using the same token.
@@ -345,8 +373,8 @@ Key validation commands after setup:
 # All servers present and Ready
 kubectl get nodes -l node-role.kubernetes.io/control-plane
 
-# etcd cluster healthy
-sudo k3s etcd-snapshot ls
+# etcd cluster healthy (etcdctl_k3s from "Cluster State and etcd Health")
+etcdctl_k3s endpoint health --cluster
 
 # Test failover — stop server-01 and verify API still responds
 sudo systemctl stop k3s   # on server-01
@@ -355,6 +383,7 @@ kubectl get nodes          # from your workstation (via LB)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

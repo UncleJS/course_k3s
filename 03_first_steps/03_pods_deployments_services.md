@@ -10,12 +10,18 @@
 
 - [Pods](#pods)
 - [Pod Internals: Containers, Init Containers & Sidecars](#pod-internals-containers-init-containers--sidecars)
+  - [Init containers](#init-containers)
+  - [Sidecar containers](#sidecar-containers)
+  - [Lifecycle hooks](#lifecycle-hooks)
 - [Pod Lifecycle](#pod-lifecycle)
 - [Health Probes](#health-probes)
 - [ReplicaSets](#replicasets)
 - [Deployments](#deployments)
 - [Deployment Rollout Strategies](#deployment-rollout-strategies)
+  - [RollingUpdate (default)](#rollingupdate-default)
+  - [Recreate](#recreate)
 - [Services](#services)
+  - [Service types](#service-types)
 - [How kube-proxy Implements Services](#how-kube-proxy-implements-services)
 - [Connecting Deployments to Services](#connecting-deployments-to-services)
 - [ConfigMaps & Environment Variables](#configmaps--environment-variables)
@@ -23,6 +29,11 @@
 - [Full Application Example](#full-application-example)
 - [Common Pitfalls](#common-pitfalls)
 - [Lab](#lab)
+  - [Prerequisites](#prerequisites)
+  - [Exercise 1 — Pod lifecycle](#exercise-1--pod-lifecycle)
+  - [Exercise 2 — Deployment + rolling update](#exercise-2--deployment--rolling-update)
+  - [Exercise 3 — Service and endpoints](#exercise-3--service-and-endpoints)
+  - [Clean up](#clean-up)
 - [Further Reading](#further-reading)
 
 ---
@@ -153,7 +164,7 @@ spec:
           exec:
             command: ["/bin/sh", "-c", "/app/graceful-shutdown.sh"]
       terminationMessagePath: /dev/termination-log
-      terminationGracePeriodSeconds: 30   # at pod spec level
+  terminationGracePeriodSeconds: 30   # pod-level field (spec), not per container
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -233,7 +244,7 @@ spec:
   containers:
     - name: app
       image: my-app:1.0.0
-      # Startup probe: gives the app up to 5*60 = 300s to start
+      # Startup probe: gives the app up to 30*10 = 300s to start (failureThreshold × periodSeconds)
       startupProbe:
         httpGet:
           path: /healthz
@@ -334,7 +345,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:1.29-alpine
+          image: nginx:1.30-alpine
           ports:
             - containerPort: 80
           env:
@@ -578,7 +589,7 @@ kubectl apply -f service.yaml
 
 # Verify endpoints (shows which pod IPs the service routes to)
 # Empty endpoints = selector mismatch!
-kubectl get endpoints my-app
+kubectl get endpointslices -l kubernetes.io/service-name=my-app
 
 # Test from within the cluster
 kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
@@ -588,7 +599,7 @@ kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
 curl http://<NODE_IP>:30080
 ```
 
-> **Debugging endpoints:** If `kubectl get endpoints` shows `<none>` or no addresses, the selector isn't matching any pods. Compare `kubectl describe svc my-app` (shows the selector) against `kubectl get pods --show-labels` (shows the actual labels). One typo — `App: my-app` vs `app: my-app` — will break it.
+> **Debugging endpoints:** If `kubectl get endpointslices` shows no addresses (`<unset>`), the selector isn't matching any pods. Compare `kubectl describe svc my-app` (shows the selector) against `kubectl get pods --show-labels` (shows the actual labels). One typo — `App: my-app` vs `app: my-app` — will break it.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -713,16 +724,15 @@ spec:
 
 A complete, realistic example combining all the above:
 
+The `labs/` folder holds a Deployment (`first-deployment.yaml`) and a NodePort Service (`first-service.yaml`). The manifests set no namespace, so `-n` decides where they go:
+
 ```mermaid
 flowchart TD
-    I["Ingress<br/>app.example.com"] --> SVC["Service<br/>app:80"]
-    SVC --> D["Deployment<br/>replicas: 3"]
-    D --> P1["Pod 1"]
-    D --> P2["Pod 2"]
-    D --> P3["Pod 3"]
-    P1 & P2 & P3 --> CM["ConfigMap<br/>app-config"]
-    P1 & P2 & P3 --> SEC["Secret<br/>db-creds"]
-    P1 & P2 & P3 --> PVC["PersistentVolumeClaim<br/>app-data (1Gi)"]
+    U["Client<br/>NODE_IP:NODE_PORT"] --> SVC["Service demo-app<br/>NodePort, port 80"]
+    SVC --> P1["Pod 1<br/>app: demo-app"]
+    SVC --> P2["Pod 2<br/>app: demo-app"]
+    D["Deployment demo-app<br/>replicas: 2"] --> P1
+    D --> P2
 ```
 
 ```bash
@@ -749,14 +759,14 @@ kubectl delete namespace demo
 
 | Pitfall | Detail | Fix |
 |---------|--------|-----|
-| Label selector mismatch | Service `selector` doesn't match Pod `labels` → Endpoints shows `<none>` | `kubectl get endpoints` + `kubectl get pods --show-labels` |
+| Label selector mismatch | Service `selector` doesn't match Pod `labels` → EndpointSlice shows no addresses | `kubectl get endpointslices` + `kubectl get pods --show-labels` |
 | Missing `resources` | Pods without resource requests may starve other pods; without limits, OOM kills happen silently | Always set `resources.requests` and `resources.limits` |
 | No readiness probe | Traffic sent to pods before they are ready → wave of errors during rolling updates | Add a `readinessProbe` for every long-startup service |
 | Secrets in environment variables | Anyone with `exec` access can read them; they appear in logs if accidentally printed | Mount as files under `/run/secrets` or use an external secrets operator |
 | Bare pods in production | If a bare pod's node dies, the pod is permanently gone | Use Deployments — always |
 | Port mismatch | `containerPort` in pod ≠ `targetPort` in Service → connection refused | `containerPort` must match what the app listens on; `targetPort` in Service must match `containerPort` |
 | Init container failure loop | Init container failing → pod stuck `Init:CrashLoopBackOff` | `kubectl logs my-pod -c init-container-name` |
-| Missing `selector.matchLabels` | Deployment created with no selector → selects nothing | Selector and template labels must match exactly |
+| Missing `selector.matchLabels` | `apps/v1` Deployments require a selector; the API rejects one without it, or one that doesn't match the template labels | Selector and template labels must match exactly |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -782,7 +792,9 @@ kubectl get pods -w
 kubectl describe pod my-pod
 
 # 4. Access the nginx welcome page
+kubectl wait --for=condition=Ready pod/my-pod --timeout=60s
 kubectl port-forward pod/my-pod 8080:80 &
+sleep 2   # give port-forward a moment to start listening
 curl -s http://localhost:8080 | head -5
 kill %1
 
@@ -794,14 +806,15 @@ kubectl get pods   # it's gone
 ### Exercise 2 — Deployment + rolling update
 
 ```bash
-# 1. Create a deployment
-kubectl create deployment web --image=nginx:1.29-alpine --replicas=3
+# 1. Create a deployment (the container is named after the image: "nginx")
+kubectl create deployment web --image=nginx:1.30-alpine --replicas=3
 
 # 2. Watch the rollout
 kubectl rollout status deployment/web
 
-# 3. Update the image
-kubectl set image deployment/web web=nginx:1.30-alpine
+# 3. Update the image (switch to the Debian-based tag to trigger a rollout).
+#    The syntax is <container-name>=<image>; the container is "nginx", not "web".
+kubectl set image deployment/web nginx=nginx:1.30
 
 # 4. Watch the rolling update (opens a new terminal or background it)
 kubectl rollout status deployment/web -w
@@ -822,7 +835,7 @@ kubectl expose deployment web --port=80 --type=NodePort
 
 # 2. Check the service and endpoints
 kubectl get svc web
-kubectl get endpoints web
+kubectl get endpointslices -l kubernetes.io/service-name=web
 
 # 3. Test connectivity via NodePort
 NODE_IP=$(kubectl get node -o jsonpath='{.items[0].status.addresses[0].address}')
@@ -831,11 +844,11 @@ curl -s http://$NODE_IP:$NODE_PORT | head -5
 
 # 4. Intentionally break the selector and observe empty endpoints
 kubectl patch svc web -p '{"spec":{"selector":{"app":"wrong"}}}'
-kubectl get endpoints web   # shows <none>
+kubectl get endpointslices -l kubernetes.io/service-name=web   # ENDPOINTS column is empty (<unset>)
 
 # 5. Fix the selector
 kubectl patch svc web -p '{"spec":{"selector":{"app":"web"}}}'
-kubectl get endpoints web   # pods re-appear
+kubectl get endpointslices -l kubernetes.io/service-name=web   # pods re-appear
 ```
 
 ### Clean up

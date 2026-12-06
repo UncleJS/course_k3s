@@ -2,7 +2,10 @@
 # Copyright (C) 2026 UncleJS
 FROM docker.io/library/alpine:3.25
 
-LABEL io.unclejs.repo="course_k3s"
+# scripts/build.sh sets REPO_LABEL (it differs per JOB, so uninstall.sh
+# only removes the layers of its own run).
+ARG REPO_LABEL=course_k3s
+LABEL io.unclejs.repo="${REPO_LABEL}"
 
 ARG KUBECONFORM_VERSION=0.8.0
 ARG HELM_VERSION=4.3.2

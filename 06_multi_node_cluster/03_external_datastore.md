@@ -18,10 +18,17 @@
 - [Adding More Server Nodes](#adding-more-server-nodes)
 - [Connection Pooling Considerations](#connection-pooling-considerations)
 - [HA Database Setups](#ha-database-setups)
+  - [MariaDB Galera Cluster](#mariadb-galera-cluster)
+  - [PostgreSQL + Patroni](#postgresql--patroni)
+  - [Managed cloud databases](#managed-cloud-databases)
 - [Connecting Agents](#connecting-agents)
 - [Migrating from SQLite to External Datastore](#migrating-from-sqlite-to-external-datastore)
 - [Datastore vs Embedded etcd: Decision Guide](#datastore-vs-embedded-etcd-decision-guide)
 - [Lab](#lab)
+  - [Prerequisites](#prerequisites)
+  - [Option A: Quick lab with local MariaDB container](#option-a-quick-lab-with-local-mariadb-container)
+  - [Option B: Inspect the kine table](#option-b-inspect-the-kine-table)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -118,7 +125,7 @@ Each Kubernetes object (Pod, Service, Deployment, Secret, etc.) becomes one or m
 | 1000 pods, 200 services | ~200 MB |
 | 10,000 objects | ~500 MB–1 GB |
 
-> **Compaction:** The database grows over time as old revisions accumulate. k3s runs a periodic compaction that deletes old revisions. This is automatic — but on very busy clusters, monitor database size and run manual compaction if needed (`k3s etcd-snapshot` triggers compaction as a side effect).
+> **Compaction:** The database grows over time as old revisions accumulate. k3s runs a periodic compaction that deletes old revisions. This is automatic (kine compacts the table itself) — but on very busy clusters, monitor database size and use the database's own maintenance tools. `k3s etcd-snapshot` does not apply to an external datastore; back it up with the database's tools instead.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -272,7 +279,7 @@ curl -sfL https://get.k3s.io | sh -
 kubectl get nodes
 ```
 
-> **No leader election needed:** Unlike embedded etcd (which uses raft), external-datastore k3s uses optimistic locking on the SQL database for coordination. All server nodes can serve API requests simultaneously. There is no "leader" election — the database itself provides consistency via transactions.
+> **No datastore leader:** Unlike embedded etcd (which uses raft), external-datastore k3s uses optimistic locking on the SQL database for coordination. All server nodes can serve API requests simultaneously, and the database itself provides consistency via transactions. The scheduler and controller-manager still use leader election (Kubernetes leases), so only one copy of each is active at a time.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -292,9 +299,11 @@ graph LR
 
 For larger deployments, insert **ProxySQL** or **PgBouncer** between k3s and the database:
 
-```
-k3s servers → ProxySQL (connection pooling) → MySQL Primary
-                                             → MySQL Replica (read queries)
+```mermaid
+flowchart LR
+    K3S["k3s servers"] --> PROXY["ProxySQL<br/>(connection pooling)"]
+    PROXY --> PRIMARY["MySQL Primary"]
+    PROXY -->|"read queries"| REPLICA["MySQL Replica"]
 ```
 
 Set connection limits on the k3s user as a safeguard:
@@ -385,15 +394,27 @@ flowchart TD
     EXPORT --> CONFIG["Step 4: Add datastore-endpoint<br/>to /etc/rancher/k3s/config.yaml"]
     CONFIG --> REMOVE["Step 5: Remove old SQLite state<br/>rm -rf /var/lib/rancher/k3s/server/db"]
     REMOVE --> START["Step 6: Start k3s<br/>(creates fresh DB via kine)"]
-    START --> RESTORE["Step 7: Re-apply all workloads<br/>kubectl apply -f cluster-backup.yaml"]
+    START --> RESTORE["Step 7: Re-apply all workloads<br/>kubectl apply -f cluster-backup/"]
 ```
 
 ```bash
-# Step 1: Backup all cluster resources
-kubectl get all --all-namespaces -o yaml > cluster-backup.yaml
-kubectl get configmaps --all-namespaces -o yaml >> cluster-backup.yaml
-kubectl get secrets --all-namespaces -o yaml >> cluster-backup.yaml
-kubectl get pvc --all-namespaces -o yaml >> cluster-backup.yaml
+# Step 1: Export your workloads, one file per kind (needs jq).
+# This drops kube-system (k3s recreates it), the per-namespace kube-root-ca.crt
+# ConfigMap, and the fields that kubectl refuses on create (resourceVersion,
+# uid, status, ...). It keeps PV data links by removing only the old claim uid.
+mkdir -p cluster-backup
+FILTER='.items |= map(select(.metadata.namespace != "kube-system" and .metadata.name != "kube-root-ca.crt"))
+  | del(.items[].metadata.resourceVersion, .items[].metadata.uid,
+        .items[].metadata.creationTimestamp, .items[].metadata.managedFields,
+        .items[].status, .items[].spec.claimRef.uid, .items[].spec.claimRef.resourceVersion)
+  | .items[] |= (if .kind == "Service" and .spec.clusterIP != "None"
+                 then del(.spec.clusterIP, .spec.clusterIPs) else . end)'
+for kind in namespaces persistentvolumes persistentvolumeclaims configmaps secrets \
+            serviceaccounts services deployments statefulsets daemonsets cronjobs ingresses; do
+  kubectl get "$kind" --all-namespaces -o json | jq "$FILTER" > "cluster-backup/${kind}.json"
+done
+# Not covered: CRDs and custom resources, RBAC, NetworkPolicies, HelmCharts, etc.
+# Add those kinds to the list if you use them, or use Velero (Module 13).
 
 # Step 2: Stop k3s
 sudo systemctl stop k3s
@@ -412,8 +433,10 @@ sudo rm -rf /var/lib/rancher/k3s/server/db
 sudo systemctl start k3s
 sudo systemctl status k3s
 
-# Step 7: Re-apply critical resources
-kubectl apply -f cluster-backup.yaml
+# Step 7: Re-apply the exported resources (namespaces and PVs first)
+kubectl apply -f cluster-backup/namespaces.json
+kubectl apply -f cluster-backup/persistentvolumes.json
+kubectl apply -f cluster-backup/
 ```
 
 > **Note:** User workloads stored in SQLite are **not** automatically migrated. They must be re-applied from backup. Internal k3s state (node certificates, etc.) is regenerated on first boot.
@@ -451,24 +474,30 @@ kubectl apply -f cluster-backup.yaml
 ### Option A: Quick lab with local MariaDB container
 
 ```bash
-# 1. Run MariaDB locally (for testing only — use a real DB for production)
+# 1. Run MariaDB locally (for testing only — use a real DB for production).
+#    Random passwords, port bound to localhost only, data in a named volume.
+#    Save DB_PASS somewhere safe: later steps (and new shells) need it.
+DB_ROOT_PASS="$(openssl rand -hex 16)"
+DB_PASS="$(openssl rand -hex 16)"
 podman run -d --name mariadb-k3s \
-  -e MYSQL_ROOT_PASSWORD=root \
-  -e MYSQL_DATABASE=k3s \
-  -e MYSQL_USER=k3s \
-  -e MYSQL_PASSWORD=k3spass \
-  -p 3306:3306 \
-  docker.io/mariadb:11
+  -e MARIADB_ROOT_PASSWORD="$DB_ROOT_PASS" \
+  -e MARIADB_DATABASE=k3s \
+  -e MARIADB_USER=k3s \
+  -e MARIADB_PASSWORD="$DB_PASS" \
+  -v mariadb-k3s-data:/var/lib/mysql \
+  -p 127.0.0.1:3306:3306 \
+  docker.io/library/mariadb:11.8
 
-# 2. Wait for MariaDB to be ready
-sleep 10
+# 2. Wait for MariaDB to be ready (the first start initialises the data dir)
+until podman exec mariadb-k3s healthcheck.sh --connect >/dev/null 2>&1; do sleep 2; done
 
 # 3. Verify connectivity
-mysql -h 127.0.0.1 -u k3s -pk3spass k3s -e "SELECT 1"
+mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "SELECT 1"
 
-# 4. Configure k3s to use it
-sudo tee /etc/rancher/k3s/config.yaml <<'EOF'
-datastore-endpoint: "mysql://k3s:k3spass@tcp(127.0.0.1:3306)/k3s"
+# 4. Configure k3s to use it (unquoted EOF so $DB_PASS is expanded)
+sudo mkdir -p /etc/rancher/k3s
+sudo tee /etc/rancher/k3s/config.yaml > /dev/null <<EOF
+datastore-endpoint: "mysql://k3s:${DB_PASS}@tcp(127.0.0.1:3306)/k3s"
 EOF
 sudo chmod 600 /etc/rancher/k3s/config.yaml
 
@@ -477,15 +506,17 @@ curl -sfL https://get.k3s.io | sh -
 
 # 6. Verify cluster is using the database
 kubectl get nodes
-mysql -h 127.0.0.1 -u k3s -pk3spass k3s -e "SELECT COUNT(*) as rows FROM kine;"
-# rows should be > 100 (all the default k3s API objects)
+mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "SELECT COUNT(*) AS row_count FROM kine;"
+# row_count should be > 100 (all the default k3s API objects)
 ```
+
+> This container does not restart after a reboot, and k3s cannot start without its datastore. For anything longer-lived than a quick test, run MariaDB as a Quadlet (systemd) unit or use a managed database.
 
 ### Option B: Inspect the kine table
 
 ```bash
 # See what Kubernetes objects look like in the database
-mysql -h 127.0.0.1 -u k3s -pk3spass k3s -e "
+mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "
 SELECT name, LENGTH(value) as size_bytes
 FROM kine
 WHERE name LIKE '/registry/pods/%'
@@ -495,6 +526,7 @@ LIMIT 10;
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

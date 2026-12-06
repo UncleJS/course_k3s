@@ -10,12 +10,26 @@
 
 - [Why This Primer?](#why-this-primer)
 - [Linux Fundamentals for k3s](#linux-fundamentals-for-k3s)
+  - [Essential command reference](#essential-command-reference)
+  - [File system paths you will encounter frequently](#file-system-paths-you-will-encounter-frequently)
 - [Processes, Namespaces & Cgroups](#processes-namespaces--cgroups)
+  - [Linux Namespaces](#linux-namespaces)
+  - [Cgroups (Control Groups)](#cgroups-control-groups)
 - [Container Concepts](#container-concepts)
+  - [What is a container image?](#what-is-a-container-image)
+  - [Image registries](#image-registries)
+  - [Containers vs VMs](#containers-vs-vms)
 - [Container Runtimes](#container-runtimes)
+  - [Runtime hierarchy](#runtime-hierarchy)
+  - [Useful containerd commands (via k3s)](#useful-containerd-commands-via-k3s)
 - [Networking Basics](#networking-basics)
+  - [IP addressing](#ip-addressing)
+  - [Ports and firewalls](#ports-and-firewalls)
 - [Storage Basics](#storage-basics)
+  - [Block vs filesystem vs object storage](#block-vs-filesystem-vs-object-storage)
+  - [Mount points](#mount-points)
 - [systemd Essentials](#systemd-essentials)
+  - [systemd unit file anatomy](#systemd-unit-file-anatomy)
 - [Lab: Verify Your Environment](#lab-verify-your-environment)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
@@ -131,9 +145,9 @@ graph LR
 Cgroups **limit and account for** resource usage (CPU, memory, disk I/O, network):
 
 ```bash
-# See cgroup limits for a running container
-cat /sys/fs/cgroup/memory/memory.limit_in_bytes
-cat /sys/fs/cgroup/cpu/cpu.shares
+# See cgroup limits for a cgroup (cgroup v2 file names)
+cat /sys/fs/cgroup/<cgroup-path>/memory.max
+cat /sys/fs/cgroup/<cgroup-path>/cpu.weight
 
 # k3s uses cgroup v2 — check if enabled
 mount | grep cgroup2
@@ -142,7 +156,7 @@ stat -fc %T /sys/fs/cgroup/
 # outputs "cgroup2fs" if v2 is active
 ```
 
-> **Why it matters:** k3s requires cgroup v2 (or properly configured v1) on modern Linux. If cgroups are misconfigured, pods will fail with cryptic OOM or CPU throttle errors.
+> **Why it matters:** k3s v1.35 and later (Kubernetes 1.35+) requires cgroup v2. On a cgroup v1 host the kubelet refuses to start by default. If cgroups are misconfigured, pods will fail with cryptic OOM or CPU throttle errors.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -152,7 +166,7 @@ stat -fc %T /sys/fs/cgroup/
 
 ### What is a container image?
 
-A container image is a **read-only, layered filesystem** built from a `Dockerfile` (or `Containerfile`). Each instruction in the Dockerfile adds a new layer:
+A container image is a **read-only, layered filesystem** built from a `Containerfile` (Docker calls the same file a `Dockerfile`). Each instruction in the Containerfile adds a new layer:
 
 ```mermaid
 graph TB
@@ -193,7 +207,7 @@ graph TB
     end
     subgraph "Containers"
         HW2[Hardware]
-        OS[Host OS + Kernel]
+        OS["Host OS + Kernel"]
         RT[Container Runtime]
         C1[Container 1]
         C2[Container 2]
@@ -222,10 +236,10 @@ k3s uses **containerd** as its embedded container runtime. You do not need Docke
 
 ```mermaid
 flowchart TD
-    K[k3s / Kubernetes kubelet]
-    CRI[CRI — Container Runtime Interface]
+    K["k3s / Kubernetes kubelet"]
+    CRI["CRI — Container Runtime Interface"]
     CD[containerd]
-    RUNC[runc / runsc / kata]
+    RUNC["runc / runsc / kata"]
     OCI[OCI Container]
 
     K -->|"CRI calls"| CRI
@@ -268,7 +282,7 @@ ip addr show
 # Example output:
 # 1: lo: <LOOPBACK> 127.0.0.1/8
 # 2: eth0: <BROADCAST> 192.168.1.10/24   ← your node IP
-# 3: flannel.1: 10.42.0.0/24             ← k3s pod network (added by Flannel CNI)
+# 3: flannel.1: 10.42.0.0/32             ← k3s pod network (added by Flannel CNI)
 ```
 
 ### Ports and firewalls
@@ -278,7 +292,7 @@ k3s requires specific ports to be open:
 | Port | Protocol | Purpose |
 |------|----------|---------|
 | 6443 | TCP | Kubernetes API server |
-| 10250 | TCP | Kubelet metrics |
+| 10250 | TCP | Kubelet API (logs, exec, metrics) |
 | 8472 | UDP | Flannel VXLAN (node-to-node pod traffic) |
 | 51820 | UDP | Flannel WireGuard (if enabled) |
 | 2379–2380 | TCP | etcd (HA clusters only) |
@@ -337,7 +351,6 @@ k3s runs as a **systemd service**. You must be comfortable with basic systemd op
 sudo systemctl start k3s        # start the service
 sudo systemctl stop k3s         # stop the service
 sudo systemctl restart k3s      # restart the service
-sudo systemctl reload k3s       # reload config without full restart
 
 # Service status
 sudo systemctl status k3s       # current state + last log lines
@@ -393,7 +406,7 @@ echo "=== cgroup version ==="
 if stat -fc %T /sys/fs/cgroup/ | grep -q cgroup2fs; then
   echo "cgroup v2: OK"
 else
-  echo "cgroup v1 detected — may need kernel params for full k3s support"
+  echo "cgroup v1 detected — NOT supported: k3s v1.35+ needs cgroup v2"
 fi
 
 echo "=== Available RAM ==="
@@ -435,11 +448,11 @@ sudo ./prereq-check.sh
 
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
-| cgroup v1 without swap accounting | Pods OOMKilled unexpectedly | Add `cgroup_enable=memory swapaccount=1` to kernel cmdline |
-| SELinux enforcing | k3s fails to start or pods crash | Set SELinux to permissive or install correct k3s SELinux policy |
+| cgroup v1 host | kubelet refuses to start (k3s v1.35+ needs cgroup v2) | Boot with cgroup v2 (`systemd.unified_cgroup_hierarchy=1` on the kernel cmdline) or use a newer distro |
+| SELinux enforcing | k3s fails to start or pods crash | Install the `k3s-selinux` policy package (the install script does this on RHEL-family hosts); keep SELinux enforcing |
 | AppArmor blocking containerd | Containers fail to start | Load k3s AppArmor profile or set to complain mode |
-| Swap enabled | kubelet refuses to run | Disable swap: `sudo swapoff -a` and remove from `/etc/fstab` |
-| Firewall blocking 6443 | kubectl connection refused | Open port: `sudo ufw allow 6443/tcp` |
+| Swap enabled | Unpredictable memory pressure (k3s sets `fail-swap-on=false`, so the kubelet still starts) | Disable swap: `sudo swapoff -a` and remove from `/etc/fstab` |
+| Firewall blocking 6443 | kubectl times out (or connection refused) | Open port: `sudo ufw allow 6443/tcp` |
 | Non-root user without sudo | Permission denied on k3s files | Add user to `sudo` group or run as root |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

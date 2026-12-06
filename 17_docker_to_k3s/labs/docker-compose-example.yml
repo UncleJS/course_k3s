@@ -6,7 +6,7 @@
 #   - profiles:       (service groups)
 #   - secrets:        (Docker swarm-style secrets)
 #   - configs:        (Docker swarm-style configs)
-#   - deploy:         (Swarm deployment config — replicas, resources, update policy)
+#   - deploy:         (replicas + resources are honoured by Compose v2; update policy is Swarm-only)
 #
 # Run with: docker compose up -d
 # Requires: Docker Compose v2+ (docker compose; current is v5), not the legacy docker-compose v1

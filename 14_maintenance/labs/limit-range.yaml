@@ -21,11 +21,10 @@
 #   # Expected: {"limits":{"cpu":"100m","memory":"128Mi"},"requests":{"cpu":"10m","memory":"16Mi"}}
 #
 #   # Try to create a pod exceeding max limits:
-#   kubectl run too-big \
-#     --image=nginx:1.30-alpine \
-#     --requests='cpu=3,memory=3Gi' \
-#     --limits='cpu=4,memory=4Gi' \
-#     -n limits-demo
+#   # (kubectl run lost --requests/--limits in 1.24; use --overrides)
+#   kubectl run too-big -n limits-demo --image=nginx:1.30-alpine \
+#     --overrides='{"spec":{"containers":[{"name":"too-big","image":"nginx:1.30-alpine",
+#       "resources":{"requests":{"cpu":"3","memory":"3Gi"},"limits":{"cpu":"4","memory":"4Gi"}}}]}}'
 #   # Expected: admission error — exceeds max container limits
 #
 #   # View resource usage:

@@ -8,12 +8,30 @@
 ## Table of Contents
 - [Overview](#overview)
 - [CI/CD Pipeline Phases](#cicd-pipeline-phases)
+  - [Phase breakdown](#phase-breakdown)
 - [Push vs Pull Deployment Models](#push-vs-pull-deployment-models)
 - [Common Deployment Patterns](#common-deployment-patterns)
+  - [Pattern 1: Direct kubectl deploy](#pattern-1-direct-kubectl-deploy)
+  - [Pattern 2: Helm upgrade --install](#pattern-2-helm-upgrade---install)
+  - [Pattern 3: GitOps commit (push model → GitOps handoff)](#pattern-3-gitops-commit-push-model--gitops-handoff)
 - [Container Registry Options](#container-registry-options)
+  - [GHCR (recommended for GitHub-hosted projects)](#ghcr-recommended-for-github-hosted-projects)
+  - [Local registry (air-gapped / on-prem)](#local-registry-air-gapped--on-prem)
 - [kubeconfig in CI](#kubeconfig-in-ci)
+  - [Getting the kubeconfig](#getting-the-kubeconfig)
+  - [Storing in GitHub Actions](#storing-in-github-actions)
+  - [Using in a workflow step](#using-in-a-workflow-step)
+  - [Security: use a dedicated CI kubeconfig](#security-use-a-dedicated-ci-kubeconfig)
 - [RBAC for CI Service Accounts](#rbac-for-ci-service-accounts)
+  - [Generate a long-lived token (Kubernetes 1.24+)](#generate-a-long-lived-token-kubernetes-124)
 - [Security Considerations](#security-considerations)
+  - [Never commit secrets to source code](#never-commit-secrets-to-source-code)
+  - [Rotate credentials regularly](#rotate-credentials-regularly)
+  - [Pin image versions in CI](#pin-image-versions-in-ci)
+  - [Verify image signatures (advanced)](#verify-image-signatures-advanced)
+  - [Use concurrency controls](#use-concurrency-controls)
+  - [Separate CI and CD credentials](#separate-ci-and-cd-credentials)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -32,24 +50,24 @@ This lesson covers the patterns and building blocks. Lessons 02 and 03 implement
 ```mermaid
 flowchart LR
     subgraph CI["Continuous Integration"]
-        A([Code Push]) --> B[Lint & Static Analysis]
+        A([Code Push]) --> B["Lint & Static Analysis"]
         B --> C[Unit Tests]
-        C --> D[Build Docker Image]
+        C --> D[Build Container Image]
         D --> E[Integration Tests in container]
         E --> F[Push Image to Registry]
     end
 
     subgraph CD["Continuous Delivery"]
         F --> G{Deployment Model}
-        G -->|Push| H[kubectl / helm in pipeline]
+        G -->|Push| H["kubectl / helm in pipeline"]
         G -->|Pull GitOps| I[Update image tag in Git repo]
         H --> J[(k3s Cluster)]
         I --> K[(Git Repo)] --> L[GitOps Agent] --> J
     end
 
     subgraph Post["Post-Deploy"]
-        J --> M[Smoke Tests / Health Checks]
-        M --> N[Notify Slack / GitHub Status]
+        J --> M["Smoke Tests / Health Checks"]
+        M --> N["Notify Slack / GitHub Status"]
     end
 
     style A fill:#22c55e,color:#fff
@@ -63,9 +81,9 @@ flowchart LR
 | **Code push** | Git (GitHub, GitLab, Gitea) | Trigger event |
 | **Lint / static analysis** | golangci-lint, eslint, hadolint | Feedback to developer |
 | **Unit tests** | pytest, go test, jest | Test pass/fail |
-| **Build image** | `docker build`, `buildah`, Kaniko | Container image |
-| **Integration tests** | docker-compose, k3d, kind | End-to-end coverage |
-| **Push image** | `docker push`, `crane` | Image in registry |
+| **Build image** | `podman build`, `buildah`, Kaniko | Container image |
+| **Integration tests** | `podman compose`, kind, a throwaway k3s | End-to-end coverage |
+| **Push image** | `podman push`, `skopeo`, `crane` | Image in registry |
 | **Deploy** | kubectl, helm, GitOps commit | Updated cluster |
 | **Verify** | `kubectl rollout status`, curl | Health confirmation |
 | **Notify** | Slack webhook, GitHub API | Visibility |
@@ -112,21 +130,21 @@ kubectl rollout status deployment/my-app --timeout=3m
 Deploy or upgrade a Helm release from CI.
 
 ```bash
-# Build and push image
-docker build -t ghcr.io/my-org/my-app:$GIT_SHA .
-docker push ghcr.io/my-org/my-app:$GIT_SHA
+# Build and push image (reads ./Containerfile)
+podman build -t "ghcr.io/my-org/my-app:${GIT_SHA}" .
+podman push "ghcr.io/my-org/my-app:${GIT_SHA}"
 
-# Deploy with Helm (--atomic rolls back automatically if the deploy fails)
+# Deploy with Helm (--rollback-on-failure rolls back automatically if the deploy fails)
 helm upgrade --install my-app ./charts/my-app \
   --namespace production \
   --set image.tag=$GIT_SHA \
   --set image.repository=ghcr.io/my-org/my-app \
-  --atomic \
+  --rollback-on-failure \
   --timeout 3m \
   --wait
 ```
 
-**Pros:** Templating, `--atomic` rollback, release history.
+**Pros:** Templating, `--rollback-on-failure` rollback, release history.
 **Cons:** Pipeline still needs kubeconfig, no drift detection.
 
 ### Pattern 3: GitOps commit (push model → GitOps handoff)
@@ -139,9 +157,10 @@ NEW_TAG="ghcr.io/my-org/my-app:$GIT_SHA"
 
 # Update the image tag in the kustomize overlay
 # (uses kustomize CLI or sed/yq to update the file)
-cd infra-repo
+# (kustomize edit works on the kustomization.yaml in the current directory)
+cd infra-repo/overlays/production
 kustomize edit set image my-app=$NEW_TAG
-# OR: yq -i ".images[0].newTag = \"$GIT_SHA\"" overlays/production/kustomization.yaml
+# OR: yq -i ".images[0].newTag = \"$GIT_SHA\"" kustomization.yaml
 
 git add .
 git commit -m "chore: update my-app to $GIT_SHA"
@@ -173,18 +192,18 @@ git push
 
 ```bash
 # Login (in CI, use ${{ secrets.GITHUB_TOKEN }})
-echo $GITHUB_TOKEN | docker login ghcr.io -u $GITHUB_ACTOR --password-stdin
+echo "$GITHUB_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-# Build and tag
-docker build -t ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA .
+# Build and tag (reads ./Containerfile)
+podman build -t "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA" .
 
 # Push
-docker push ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA
+podman push "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA"
 
 # Optionally add a human-friendly release tag (deploy the immutable SHA tag, not a moving one)
-docker tag ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA \
-           ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0
-docker push ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0
+podman tag "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:$GITHUB_SHA" \
+           "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0"
+podman push "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0"
 ```
 
 ### Local registry (air-gapped / on-prem)
@@ -193,15 +212,15 @@ Run a local registry alongside k3s:
 
 ```bash
 # Run a local registry
-docker run -d \
+podman run -d \
   --restart=always \
   --name registry \
   -p 5000:5000 \
-  registry:3
+  docker.io/library/registry:3
 
-# Push to local registry
-docker tag my-app:1.0.0 localhost:5000/my-app:1.0.0
-docker push localhost:5000/my-app:1.0.0
+# Push to local registry (plain HTTP, so skip TLS verification)
+podman tag my-app:1.0.0 localhost:5000/my-app:1.0.0
+podman push --tls-verify=false localhost:5000/my-app:1.0.0
 ```
 
 Configure k3s to trust the local registry by creating `/etc/rancher/k3s/registries.yaml`:
@@ -218,10 +237,11 @@ configs:
       insecure_skip_verify: true   # only for HTTP registries
 ```
 
-Restart k3s after changing registries.yaml:
+Put the same registries.yaml on **every** node that pulls images, then restart k3s on each one. On a multi-node cluster use the registry host's name or IP instead of `localhost`: `localhost` on an agent is the agent itself.
 
 ```bash
-sudo systemctl restart k3s
+sudo systemctl restart k3s         # server nodes
+sudo systemctl restart k3s-agent   # agent nodes
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -264,7 +284,8 @@ sudo cat /etc/rancher/k3s/k3s.yaml \
     mkdir -p $HOME/.kube
     echo "${{ secrets.KUBECONFIG_BASE64 }}" | base64 -d > $HOME/.kube/config
     chmod 600 $HOME/.kube/config
-    kubectl cluster-info
+    # Namespaced check: the least-privilege CI account cannot run cluster-info
+    kubectl auth can-i patch deployments -n production
 ```
 
 ### Security: use a dedicated CI kubeconfig
@@ -297,6 +318,8 @@ metadata:
 
 ---
 # Role: minimal permissions for deploying
+# `delete` is needed: Helm removes objects dropped from a chart, and
+# --rollback-on-failure rollbacks delete what the failed release created
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -306,11 +329,11 @@ rules:
   # Allow managing Deployments, StatefulSets, DaemonSets
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Allow managing Services and ConfigMaps
   - apiGroups: [""]
     resources: ["services", "configmaps", "serviceaccounts"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Allow reading pods and logs (for health checks)
   - apiGroups: [""]
     resources: ["pods", "pods/log"]
@@ -318,7 +341,7 @@ rules:
   # Allow managing Ingress
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Allow Helm to manage secrets (stores release state)
   - apiGroups: [""]
     resources: ["secrets"]
@@ -364,7 +387,8 @@ kubectl get secret ci-deployer-token -n production \
 Build a kubeconfig using this token:
 
 ```bash
-# Get cluster info
+# Get cluster info. Run this from a kubeconfig whose server is the real address:
+# on the server node k3s.yaml says https://127.0.0.1:6443, which CI cannot reach
 K3S_SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 K3S_CA=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
 CI_TOKEN=$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' | base64 -d)

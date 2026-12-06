@@ -93,7 +93,10 @@ fi
 if [[ "$(stat -fc %T /sys/fs/cgroup/)" == "cgroup2fs" ]]; then
   echo "cgroup v2: OK"
 else
-  echo "cgroup v1 detected — k3s will still work but cgroup v2 is recommended"
+  echo "ERROR: cgroup v1 detected. k3s v1.35+ (Kubernetes 1.35+) needs cgroup v2;"
+  echo "  the kubelet refuses to start on cgroup v1. Boot with cgroup v2"
+  echo "  (systemd.unified_cgroup_hierarchy=1) or use a newer distro."
+  exit 1
 fi
 
 # Check free disk

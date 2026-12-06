@@ -8,12 +8,30 @@
 ## Table of Contents
 1. [What k3s Stores — etcd vs SQLite](#what-k3s-stores--etcd-vs-sqlite)
 2. [The `k3s etcd-snapshot` Command](#the-k3s-etcd-snapshot-command)
+   - [On-Demand Snapshot](#on-demand-snapshot)
+   - [Command Reference](#command-reference)
+   - [Key Flags](#key-flags)
 3. [Scheduled Snapshots](#scheduled-snapshots)
+   - [Configuration via `/etc/rancher/k3s/config.yaml`](#configuration-via-etcrancherk3sconfigyaml)
+   - [Configuration via a `config.yaml.d` Drop-In](#configuration-via-a-configyamld-drop-in)
+   - [Verifying Scheduled Snapshots Are Active](#verifying-scheduled-snapshots-are-active)
 4. [Snapshot Storage — Local and S3-Compatible](#snapshot-storage--local-and-s3-compatible)
+   - [Local Storage](#local-storage)
+   - [S3-Compatible Storage](#s3-compatible-storage)
 5. [Listing Snapshots](#listing-snapshots)
 6. [Restoring from a Snapshot](#restoring-from-a-snapshot)
+   - [Snapshot → Restore Flow](#snapshot--restore-flow)
+   - [Step-by-Step Restore Procedure](#step-by-step-restore-procedure)
 7. [SQLite Backup for Single-Node Clusters](#sqlite-backup-for-single-node-clusters)
+   - [Manual SQLite Backup](#manual-sqlite-backup)
+   - [SQLite Restore](#sqlite-restore)
+   - [Automating SQLite Backups with Cron](#automating-sqlite-backups-with-cron)
 8. [Best Practices and RTO/RPO Considerations](#best-practices-and-rtorpo-considerations)
+   - [RPO (Recovery Point Objective)](#rpo-recovery-point-objective)
+   - [RTO (Recovery Time Objective)](#rto-recovery-time-objective)
+   - [Checklist of Best Practices](#checklist-of-best-practices)
+   - [Snapshot Monitoring Alert (Prometheus/Alertmanager example)](#snapshot-monitoring-alert-prometheusalertmanager-example)
+9. [Further Reading](#further-reading)
 
 ---
 
@@ -39,7 +57,8 @@ k3s persists all cluster state in a key-value datastore. The choice of datastore
 - Application logs
 
 > **Important:** A snapshot/backup of the datastore restores cluster *state* — it does not restore
-> PVC data. You need a separate tool (e.g., Velero + Restic) to back up persistent volume contents.
+> PVC data. You need a separate tool (e.g., Velero file-system backup with Kopia, see Lesson 02) to
+> back up persistent volume contents.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -112,19 +131,21 @@ etcd-snapshot-retention: 5                    # Keep the 5 most recent snapshots
 etcd-snapshot-dir: /var/lib/rancher/k3s/server/db/snapshots
 ```
 
-### Configuration via Systemd Drop-In
+### Configuration via a `config.yaml.d` Drop-In
 
-```ini
-# /etc/systemd/system/k3s.service.d/snapshot.conf
-[Service]
-Environment="K3S_ETCD_SNAPSHOT_SCHEDULE_CRON=0 */6 * * *"
-Environment="K3S_ETCD_SNAPSHOT_RETENTION=5"
+The snapshot flags have no `K3S_*` environment variables, so a systemd `Environment=` line does
+nothing. Put them in a drop-in file instead; k3s merges `/etc/rancher/k3s/config.yaml.d/*.yaml`
+after `config.yaml`:
+
+```yaml
+# /etc/rancher/k3s/config.yaml.d/50-snapshots.yaml (server node)
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 5
 ```
 
-After editing, reload and restart:
+After editing, restart k3s:
 
 ```bash
-sudo systemctl daemon-reload
 sudo systemctl restart k3s
 ```
 
@@ -307,9 +328,9 @@ sudo k3s server \
   --etcd-s3-secret-key="$AWS_SECRET_ACCESS_KEY"
 ```
 
-k3s will print a message like:
+When the reset is done, k3s stops and logs a message like:
 ```
-WARN[...] Cluster reset successful. To rejoin nodes, delete their data directories and restart.
+Managed etcd cluster membership has been reset, restart without --cluster-reset flag now. Backup and delete ${datadir}/server/db on each peer etcd server and rejoin the nodes
 ```
 
 **Step 3 — Start the restored server**
@@ -349,8 +370,10 @@ sudo k3s kubectl get pods -A
 sudo k3s kubectl cluster-info
 ```
 
-> **Note on tokens:** If you changed `K3S_TOKEN` between the snapshot date and now, agents will fail
-> to re-join. Ensure the token on all nodes matches the value at the time of the snapshot.
+> **Note on tokens:** The snapshot's bootstrap data is encrypted with the server token that was in use
+> when the snapshot was taken. The restoring server needs that token too: on a new node, pass it with
+> `--token` (or `token:` in config.yaml) on the `--cluster-reset` run. If you changed `K3S_TOKEN`
+> since the snapshot, servers and agents will fail to join until all nodes use the snapshot-time token.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -361,13 +384,17 @@ sudo k3s kubectl cluster-info
 Single-node k3s installations use SQLite by default (`/var/lib/rancher/k3s/server/db/state.db`).
 The `k3s etcd-snapshot` command is **not available** for SQLite clusters.
 
+Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first
+(`sudo dnf install sqlite` or `sudo apt install sqlite3`), or use Option 3, which needs no extra
+tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore.
+
 ### Manual SQLite Backup
 
 ```bash
-# Option 1: Use SQLite's .dump (safe to run while k3s is running)
+# Option 1: Use SQLite's .backup command (online backup API; safe while k3s is running)
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db ".backup /tmp/k3s-backup-$(date +%Y%m%d%H%M%S).db"
 
-# Option 2: Use the SQLite online backup API via sqlite3
+# Option 2: Use VACUUM INTO (writes a compacted copy; also safe while k3s is running)
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "VACUUM INTO '/tmp/k3s-vacuum-$(date +%Y%m%d%H%M%S).db'"
 
@@ -388,6 +415,10 @@ sudo systemctl stop k3s
 sudo cp /tmp/k3s-backup-20260301120000.db \
        /var/lib/rancher/k3s/server/db/state.db
 
+# Remove the old write-ahead log files, or SQLite may replay them over the restored database
+sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal \
+           /var/lib/rancher/k3s/server/db/state.db-shm
+
 # Fix permissions
 sudo chown root:root /var/lib/rancher/k3s/server/db/state.db
 sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db
@@ -398,12 +429,24 @@ sudo systemctl start k3s
 
 ### Automating SQLite Backups with Cron
 
+Cron does not support `\` line continuation, so put the work in a script and call it from a
+one-line cron entry:
+
+```bash
+#!/usr/bin/env bash
+# /usr/local/sbin/k3s-sqlite-backup.sh  (sudo chmod 700 it)
+set -euo pipefail
+BACKUP_DIR=/var/lib/rancher/k3s/backups
+mkdir -p "${BACKUP_DIR}"
+sqlite3 /var/lib/rancher/k3s/server/db/state.db \
+  "VACUUM INTO '${BACKUP_DIR}/state-$(date +%Y%m%d-%H%M%S).db'"
+find "${BACKUP_DIR}" -name 'state-*.db' -mtime +7 -delete
+```
+
 ```cron
 # /etc/cron.d/k3s-sqlite-backup
 # Run every 6 hours, keep 7 days of backups
-0 */6 * * * root sqlite3 /var/lib/rancher/k3s/server/db/state.db \
-  "VACUUM INTO '/var/lib/rancher/k3s/backups/state-$(date +\%Y\%m\%d-\%H\%M\%S).db'" && \
-  find /var/lib/rancher/k3s/backups/ -name "state-*.db" -mtime +7 -delete
+0 */6 * * * root /usr/local/sbin/k3s-sqlite-backup.sh
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -445,8 +488,8 @@ Typical k3s etcd restore duration:
   drills quarterly (see `03_cluster_restore.md`).
 - **Retain at least 5 snapshots.** In case corruption is not noticed immediately, older snapshots
   may be the only clean ones.
-- **Snapshot before every upgrade.** Always take a manual snapshot before `k3s upgrade` or
-  `system-upgrade-controller` runs.
+- **Snapshot before every upgrade.** Always take a manual snapshot before you re-run the install
+  script with a new version or the `system-upgrade-controller` runs.
 - **Monitor snapshot age.** Alert if the most recent snapshot is older than 2× the scheduled
   interval.
 - **Encrypt secrets in transit and at rest.** If snapshots contain Secrets (they do), ensure S3

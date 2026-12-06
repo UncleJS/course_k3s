@@ -67,7 +67,7 @@ kubectl get svc <name> -w
 # Forward local port to pod
 kubectl port-forward pod/<name> <local>:<pod>
 
-# Forward to deployment (load balanced across pods)
+# Forward to deployment (picks ONE pod; traffic is not load balanced)
 kubectl port-forward deploy/<name> 8080:80
 
 # Forward to service
@@ -83,8 +83,8 @@ PF_PID=$!
 kill $PF_PID
 
 # Common port-forwards
-kubectl port-forward svc/prometheus-grafana 3000:80 -n monitoring
-kubectl port-forward svc/prometheus-kube-prometheus-prometheus 9090:9090 -n monitoring
+kubectl port-forward svc/kube-prometheus-stack-grafana 3000:80 -n monitoring
+kubectl port-forward svc/kube-prometheus-stack-prometheus 9090:9090 -n monitoring
 kubectl port-forward svc/argocd-server 8080:443 -n argocd
 kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
 ```
@@ -94,26 +94,22 @@ kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
 ## Flannel / CNI Status
 
 ```bash
-# Check Flannel pods
-kubectl get pods -n kube-flannel
-kubectl get pods -A -l app=flannel
+# Flannel is embedded in k3s: no kube-flannel namespace, pods, DaemonSet or ConfigMap.
+# Its logs are in the k3s journal (k3s-agent on agent nodes)
+sudo journalctl -u k3s --since "-1h" | grep -i flannel
 
-# Flannel DaemonSet status
-kubectl get ds -n kube-flannel
+# Flannel subnet lease and MTU for this node
+cat /run/flannel/subnet.env
 
-# Flannel config
-kubectl get cm -n kube-flannel kube-flannel-cfg -o yaml
+# Flannel backend and network config
+sudo cat /var/lib/rancher/k3s/agent/etc/flannel/net-conf.json
 
-# CNI config on node
-ls /etc/cni/net.d/
-cat /etc/cni/net.d/10-flannel.conflist
+# CNI config on node (k3s path, not /etc/cni/net.d)
+sudo ls /var/lib/rancher/k3s/agent/etc/cni/net.d/
+sudo cat /var/lib/rancher/k3s/agent/etc/cni/net.d/10-flannel.conflist
 
-# Check pod network allocation
-cat /var/lib/rancher/k3s/server/node-token  # not CNI but related
+# Pod CIDR per node
 kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.podCIDR}{"\n"}{end}'
-
-# Flannel backend in use
-kubectl get cm -n kube-flannel kube-flannel-cfg -o jsonpath='{.data.net-conf\.json}' | python3 -m json.tool
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -168,7 +164,7 @@ spec:
         - name: my-service
           port: 80
   tls:
-    certResolver: letsencrypt
+    secretName: app-example-com-tls   # Secret issued by cert-manager (k3s Traefik has no certResolver configured)
 ```
 
 ```yaml
@@ -278,7 +274,7 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              name: production
+              kubernetes.io/metadata.name: production   # set automatically on every namespace
           podSelector:
             matchLabels:
               app: frontend

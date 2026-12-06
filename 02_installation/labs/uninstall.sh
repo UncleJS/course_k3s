@@ -99,14 +99,12 @@ run_manual_cleanup() {
   rm -f /usr/local/bin/k3s-agent-uninstall.sh
 
   rm -rf /etc/rancher/k3s
-  rm -rf /var/lib/rancher/k3s
-  rm -rf /run/k3s /run/flannel
 
-  # kubelet and CNI state. Never rm -rf a directory that still has pod volumes
-  # mounted below it: that would delete the *contents* of those volumes.
-  # k3s-killall.sh (above) normally unmounts them; double-check here.
+  # k3s data, runtime, kubelet and CNI state. Never rm -rf a directory that
+  # still has pod volumes mounted below it: that would delete the *contents*
+  # of those volumes. k3s-killall.sh (above) normally unmounts them; double-check here.
   local dir
-  for dir in /var/lib/kubelet /var/lib/cni; do
+  for dir in /var/lib/rancher/k3s /run/k3s /run/flannel /var/lib/kubelet /var/lib/cni; do
     if [[ -d "$dir" ]]; then
       if grep -q " ${dir}/" /proc/mounts; then
         warn "Skipped $dir: filesystems are still mounted below it (reboot, then remove it)"
@@ -180,14 +178,8 @@ cleanup_user_files() {
     fi
   fi
 
-  # Remove any pre-flight kubeconfig backups created by this lesson
-  local backup
-  for backup in "${user_home}"/.kube/config.backup.*; do
-    if [[ -f "$backup" ]]; then
-      rm -f "$backup"
-      log "Removed backup: $backup"
-    fi
-  done
+  # Pre-flight backups (~/k3s-backup, ~/.kube/config.backup.*) are left alone:
+  # they may hold data or configs for other clusters.
 
   # Remove KUBECONFIG export lines from shell profiles
   local profile
@@ -305,9 +297,12 @@ post_uninstall_audit() {
     fi
   done
 
-  if pgrep -fa 'k3s|containerd.*k3s' >/dev/null 2>&1; then
+  # Match only real k3s processes (the k3s binary, or containerd/shims using
+  # k3s paths), not this script, whose path may contain "k3s".
+  local k3s_proc_re='^(/usr/local/bin/)?k3s( |$)|/var/lib/rancher/k3s/|/run/k3s/'
+  if pgrep -f "$k3s_proc_re" >/dev/null 2>&1; then
     warn "Detected running k3s-related processes"
-    pgrep -fa 'k3s|containerd.*k3s' || true
+    pgrep -fa "$k3s_proc_re" || true
     leftovers=$((leftovers + 1))
   fi
 
@@ -327,10 +322,6 @@ post_uninstall_audit() {
   if [[ -n "$user_home" ]]; then
     if [[ -f "${user_home}/.kube/config" ]] && kubeconfig_is_local_k3s "${user_home}/.kube/config"; then
       warn "User kubeconfig still points at the local k3s API: ${user_home}/.kube/config"
-      leftovers=$((leftovers + 1))
-    fi
-    if ls "${user_home}"/.kube/config.backup.* >/dev/null 2>&1; then
-      warn "Leftover kubeconfig backups in ${user_home}/.kube/"
       leftovers=$((leftovers + 1))
     fi
     local profile

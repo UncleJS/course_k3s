@@ -8,7 +8,27 @@
 A reference dictionary of terms used throughout this course, covering Kubernetes/k3s core concepts, k3s-specific components, and the wider ecosystem tooling.
 
 ## Table of Contents
-- [A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [K](#k) · [L](#l) · [M](#m) · [N](#n) · [O](#o) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [V](#v) · [W](#w)
+- [A](#a)
+- [B](#b)
+- [C](#c)
+- [D](#d)
+- [E](#e)
+- [F](#f)
+- [G](#g)
+- [H](#h)
+- [I](#i)
+- [J](#j)
+- [K](#k)
+- [L](#l)
+- [M](#m)
+- [N](#n)
+- [O](#o)
+- [P](#p)
+- [R](#r)
+- [S](#s)
+- [T](#t)
+- [V](#v)
+- [W](#w)
 
 ---
 
@@ -68,7 +88,7 @@ The industry-standard container runtime used by k3s (and most Kubernetes distrib
 The Podman/Buildah equivalent of a `Dockerfile`. Uses the same syntax and is fully compatible with `docker build`. The name `Dockerfile` also works with Podman.
 
 **CRI (Container Runtime Interface)**
-A Kubernetes plugin API that allows kubelet to use different container runtimes (Docker, containerd, CRI-O, etc.) without modification. k3s uses containerd via CRI.
+A Kubernetes plugin API that allows kubelet to use different container runtimes (containerd, CRI-O, or Docker through the `cri-dockerd` adapter, since Docker itself does not implement CRI) without modification. k3s uses containerd via CRI.
 
 **CronJob**
 A Kubernetes workload object that creates Jobs on a schedule (using cron syntax). Used for periodic tasks such as backups, database cleanup, and report generation. See [Module 13 – Backup and DR](13_backup_and_dr/).
@@ -164,7 +184,7 @@ A special container that runs and completes before the main application containe
 A Kubernetes API object that defines HTTP(S) routing rules from external traffic to internal Services. Requires an *Ingress Controller* (such as Traefik, bundled with k3s; the community ingress-nginx project is retired) to implement the rules. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
 
 **IngressRoute** *(Traefik CRD)*
-A Traefik-specific CRD that extends standard Kubernetes Ingress with additional features: TCP/UDP routing, middleware chains, and TLS configuration. k3s's built-in Traefik uses IngressRoutes. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
+A Traefik-specific CRD that extends standard Kubernetes Ingress with additional features: TCP/UDP routing, middleware chains, and TLS configuration. k3s's built-in Traefik serves both standard Ingress objects and IngressRoutes. See [Module 07 – Ingress and TLS](07_ingress_and_tls/).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -196,7 +216,7 @@ The official Kubernetes command-line client. Used to deploy applications, inspec
 The primary node agent in Kubernetes. Runs on every node (server and agent in k3s). Watches the API server for pods scheduled to its node and manages their lifecycle via the container runtime. See [Module 06 – Multi-Node Clusters](06_multi_node_cluster/).
 
 **kube-proxy**
-A network proxy that runs on each node and maintains network rules for Service routing. k3s runs kube-proxy on agent nodes. See [Module 04 – Networking](04_networking/).
+A network proxy that runs on each node and maintains network rules for Service routing. k3s embeds kube-proxy in the k3s process on every node, servers and agents alike (no kube-proxy pods). See [Module 04 – Networking](04_networking/).
 
 **Kustomize**
 A Kubernetes-native configuration management tool. Kustomize overlays allow you to customise base manifests for different environments (dev/staging/prod) without templating. Built into `kubectl` as `kubectl apply -k`. See [Module 11 – GitOps](11_gitops/).
@@ -284,6 +304,9 @@ A request for storage by a user or pod. A PVC binds to a matching PV. The *local
 **Pod**
 The smallest deployable unit in Kubernetes. A pod wraps one or more containers that share a network namespace and storage volumes. Pods are ephemeral; higher-level controllers (Deployments, StatefulSets) manage their lifecycle. See [Module 03 – First Steps](03_first_steps/).
 
+**PodDisruptionBudget (PDB)**
+A policy that limits how many pods of an app may be taken down at once by *voluntary* disruptions such as `kubectl drain` or a node upgrade, e.g. `minAvailable: 1`. It does not protect against crashes or node failures. See [Module 19 – End-to-End Lab](19_end_to_end_lab/03_app_ingress_and_tls.md).
+
 **Podman**
 A rootless, daemonless container engine compatible with the Docker CLI. Podman uses the same OCI image format as Docker and k3s/containerd. Module 16 covers migrating Podman workloads to k3s. See [Module 16 – Moving from Podman to k3s](16_podman_to_k3s/).
 
@@ -336,6 +359,9 @@ A Kubernetes abstraction that provides a stable network endpoint (DNS name + Clu
 
 **ServiceAccount**
 A Kubernetes identity for processes running inside pods. Used for RBAC — pods authenticate to the API server using their ServiceAccount token. See [Module 09 – Security](09_security/).
+
+**ServiceMonitor**
+A Prometheus Operator custom resource that tells Prometheus which Services to scrape, on which named port and path. It lets an app ship its own scrape configuration next to its Deployment. See [Module 10 – Monitoring](10_monitoring/) and [Module 19 – End-to-End Lab](19_end_to_end_lab/05_observe_and_alert.md).
 
 **SQLite**
 A lightweight embedded relational database. k3s uses SQLite as its default backing store (replacing etcd) for single-node and small-cluster deployments. For HA multi-node setups, k3s supports embedded etcd or external databases (MySQL, PostgreSQL). See [Module 06 – Multi-Node Clusters](06_multi_node_cluster/).

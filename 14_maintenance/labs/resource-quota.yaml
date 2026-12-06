@@ -16,9 +16,11 @@
 #   # View current usage:
 #   kubectl describe resourcequota quota-demo -n quota-demo
 #
-#   # Try to exceed the pod count (requires 11 pods — quota allows 10):
+#   # Try to exceed the pod count (asks for 12 pods — quota allows 10):
 #   kubectl scale deployment quota-ok-app --replicas=12 -n quota-demo
-#   # Expected: error — exceeded quota
+#   # The scale command itself succeeds. The ReplicaSet stops creating pods
+#   # at the quota and records FailedCreate events ("exceeded quota"):
+#   kubectl get events -n quota-demo | grep FailedCreate
 #
 #   # Clean up:
 #   kubectl delete namespace quota-demo
@@ -75,11 +77,12 @@ spec:
     persistentvolumeclaims: "3"
     # Maximum number of ConfigMaps
     configmaps: "10"
-    # Maximum number of Secrets (includes service account tokens)
+    # Maximum number of Secrets
     secrets: "20"
     # Disallow LoadBalancer services (uncomment to enforce)
     # services.loadbalancers: "0"
-    # Disallow NodePort services
+    # Disallow NodePort services. On k3s this also blocks LoadBalancer
+    # Services: ServiceLB needs the node ports they allocate.
     services.nodeports: "0"
 
 ---
@@ -219,7 +222,7 @@ spec:
 # This Deployment requests 4 CPUs total which exceeds the 2-CPU requests quota.
 # Expected error:
 #   Error from server (Forbidden): pods "quota-exceed-app-..." is forbidden:
-#   exceeded quota: quota-demo, requested: requests.cpu=1, used: requests.cpu=600m,
+#   exceeded quota: quota-demo, requested: requests.cpu=800m, used: requests.cpu=600m,
 #   limited: requests.cpu=2
 #
 # Test:
@@ -249,7 +252,7 @@ spec:
 #           image: nginx:1.30-alpine
 #           resources:
 #             requests:
-#               cpu: "800m"     # 5 × 800m = 4 CPU — exceeds limits.cpu: 2
+#               cpu: "800m"     # 5 × 800m = 4 CPU — exceeds requests.cpu: 2
 #               memory: "512Mi" # 5 × 512Mi = 2.5Gi — exceeds requests.memory: 2Gi
 #             limits:
 #               cpu: "1"

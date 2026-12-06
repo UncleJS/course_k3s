@@ -12,15 +12,26 @@
 - [Step 2: Port Mappings → Kubernetes Services](#step-2-port-mappings--kubernetes-services)
 - [Step 3: Volumes → PersistentVolumeClaims](#step-3-volumes--persistentvolumeclaims)
 - [Step 4: Environment Variables and Secrets](#step-4-environment-variables-and-secrets)
+  - [Plain (non-sensitive) environment variables → ConfigMap or inline `env`](#plain-non-sensitive-environment-variables--configmap-or-inline-env)
+  - [Sensitive values → Kubernetes Secrets](#sensitive-values--kubernetes-secrets)
 - [ConfigMap vs Secret Decision Guide](#configmap-vs-secret-decision-guide)
 - [Step 5: Health Checks → Probes](#step-5-health-checks--probes)
 - [Step 6: Depends-On → Init Containers and Readiness](#step-6-depends-on--init-containers-and-readiness)
+  - [Option A: Init Container (explicit wait)](#option-a-init-container-explicit-wait)
+  - [Option B: Readiness Probes only (preferred for mature systems)](#option-b-readiness-probes-only-preferred-for-mature-systems)
 - [Step 7: Networking → Services and DNS](#step-7-networking--services-and-dns)
 - [Step 8: Ingress for External Access](#step-8-ingress-for-external-access)
 - [RollingUpdate Deep Dive](#rollingupdate-deep-dive)
 - [Horizontal Pod Autoscaler (HPA)](#horizontal-pod-autoscaler-hpa)
 - [Podman Compose YAML Quirks](#podman-compose-yaml-quirks)
+  - [Flatten YAML anchors before using kompose](#flatten-yaml-anchors-before-using-kompose)
+  - [Translate `network_mode: host` carefully](#translate-network_mode-host-carefully)
 - [Kustomize: The Multi-Environment Overlay Pattern](#kustomize-the-multi-environment-overlay-pattern)
+  - [Base layer (`base/kustomization.yaml`)](#base-layer-basekustomizationyaml)
+  - [Dev overlay (`overlays/dev/kustomization.yaml`)](#dev-overlay-overlaysdevkustomizationyaml)
+  - [Dev replica patch (`overlays/dev/patch-replicas.yaml`)](#dev-replica-patch-overlaysdevpatch-replicasyaml)
+  - [Production overlay (`overlays/prod/kustomization.yaml`)](#production-overlay-overlaysprodkustomizationyaml)
+  - [Deploy to any environment](#deploy-to-any-environment)
 - [Using Kompose for Automated Translation](#using-kompose-for-automated-translation)
 - [Complete Before and After Example](#complete-before-and-after-example)
 - [Common Pitfalls](#common-pitfalls)
@@ -36,23 +47,23 @@ This lesson takes a realistic `podman-compose.yml` (web app + database + cache) 
 ```mermaid
 graph TD
     subgraph Compose["podman-compose.yml"]
-        S1[service: web]
-        S2[service: db]
-        S3[service: cache]
-        V1[volumes:]
-        E1[environment:]
-        P1[ports:]
-        H1[healthcheck:]
-        D1[depends_on:]
+        S1["service: web"]
+        S2["service: db"]
+        S3["service: cache"]
+        V1["volumes:"]
+        E1["environment:"]
+        P1["ports:"]
+        H1["healthcheck:"]
+        D1["depends_on:"]
     end
 
     subgraph K3s["Kubernetes Manifests"]
-        K1[Deployment / StatefulSet]
+        K1["Deployment / StatefulSet"]
         K2[Service ClusterIP]
         K3[PersistentVolumeClaim]
-        K4[Secret / ConfigMap]
-        K5[Ingress / IngressRoute]
-        K6[liveness + readinessProbe]
+        K4["Secret / ConfigMap"]
+        K5["Ingress / IngressRoute"]
+        K6["liveness + readinessProbe"]
         K7[initContainers]
     end
 
@@ -158,10 +169,10 @@ Each `service:` in Compose becomes a `Deployment` (stateless) or `StatefulSet` (
 ```mermaid
 graph LR
     subgraph Compose
-        CS[service: web image: ... replicas: 1]
+        CS["service: web image: ... replicas: 1"]
     end
     subgraph Kubernetes
-        D[Deployment spec.replicas: 1] --> RS[ReplicaSet] --> P1[Pod] & P2[Pod]
+        D["Deployment spec.replicas: 1"] --> RS[ReplicaSet] --> P1[Pod] & P2[Pod]
     end
     CS --> D
 ```
@@ -470,16 +481,16 @@ Use this table to decide whether a value belongs in a `ConfigMap` or a `Secret`:
 
 ```mermaid
 flowchart TD
-    A[New env var / config] --> B{Sensitive?}
+    A["New env var / config"] --> B{"Sensitive?"}
     B -->|Yes| C[Secret]
-    B -->|No| D{File or key=value?}
+    B -->|No| D{"File or key=value?"}
     D -->|File| E[ConfigMap with file key]
-    D -->|Key=value| F{Many vars?}
+    D -->|"Key=value"| F{"Many vars?"}
     F -->|Yes| G[ConfigMap with envFrom]
-    F -->|No| H[Inline env: in pod spec]
-    C --> I{Production?}
+    F -->|No| H["Inline env: in pod spec"]
+    C --> I{"Production?"}
     I -->|Yes| J[SealedSecret or External Secrets Operator]
-    I -->|No / dev| K[Plain Secret do not commit to git]
+    I -->|"No / dev"| K[Plain Secret do not commit to git]
 ```
 
 > **SealedSecrets workflow (recommended for production):**
@@ -739,14 +750,14 @@ gantt
 4. PVCs are `ReadWriteMany` — or the service is stateless (no PVCs)
 
 ```yaml
-# Graceful shutdown hook — gives the app 15s to drain in-flight requests
+# Graceful shutdown hook (pod template spec)
+terminationGracePeriodSeconds: 30   # pod-level field, not per container
 containers:
 - name: web
   lifecycle:
     preStop:
       exec:
         command: ["sh", "-c", "sleep 5"]   # let LB drain before SIGTERM
-  terminationGracePeriodSeconds: 30
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -819,7 +830,7 @@ If you are migrating from `podman-compose` (not Docker Compose), watch for these
 ### Flatten YAML anchors before using kompose
 ```bash
 # podman-compose uses YAML anchors (&anchor / *anchor) heavily
-# kompose cannot expand them — flatten first with yq:
+# flatten them first with yq so the converter sees plain keys:
 yq eval 'explode(.)' podman-compose.yml > podman-compose-flat.yml
 kompose convert -f podman-compose-flat.yml --out ./k8s/
 ```
@@ -947,9 +958,9 @@ kubectl diff -k overlays/prod
 ```bash
 # Install kompose
 # pinned release; newer: https://github.com/kubernetes/kompose/releases
-curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
+sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose
-chmod +x /usr/local/bin/kompose
+sudo chmod +x /usr/local/bin/kompose
 
 # Flatten anchors first (podman-compose quirk)
 yq eval 'explode(.)' podman-compose.yml > flat.yml
@@ -960,8 +971,8 @@ kompose convert -f flat.yml --out ./k8s/
 # Review the output
 ls k8s/
 
-# Or convert and immediately apply (not recommended for production)
-kompose up -f flat.yml
+# Apply the reviewed output (kompose no longer has an `up` command)
+kubectl apply -f ./k8s/
 ```
 
 **What kompose gets right:**
@@ -1019,7 +1030,7 @@ See the lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) for the 
 | DNS name not resolving | `nslookup db` fails in pod | Service name ≠ DNS name; check `kubectl get svc -n taskr` |
 | `ReadWriteOnce` PVC blocks rolling update | Redis new pod `Pending` | Use `strategy: type: Recreate` for single-replica RWO workloads |
 | kompose volumes as `hostPath` | Data lost when pod restarts on different node | Replace `hostPath` with PVC and `storageClassName: local-path` |
-| YAML anchor `*foo` in kompose input | `kompose: error parsing` | Run `yq eval 'explode(.)' file.yml` before kompose |
+| YAML anchor `*foo` in kompose input | Missing or wrong keys in the generated manifests | Run `yq eval 'explode(.)' file.yml` before kompose |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -1047,13 +1058,13 @@ See the lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) for the 
 
 # Install kompose if not already present
 # pinned release; newer: https://github.com/kubernetes/kompose/releases
-curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
-  -o /usr/local/bin/kompose && chmod +x /usr/local/bin/kompose
+sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
+  -o /usr/local/bin/kompose && sudo chmod +x /usr/local/bin/kompose
 
 # Install yq for anchor flattening
 # pinned release; newer: https://github.com/mikefarah/yq/releases
-curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
-  -o /usr/local/bin/yq && chmod +x /usr/local/bin/yq
+sudo curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
+  -o /usr/local/bin/yq && sudo chmod +x /usr/local/bin/yq
 
 # ── Part 1: Run the Compose app with podman-compose ────────────────────────
 podman-compose -f labs/podman-compose-example.yml up -d
@@ -1069,6 +1080,14 @@ echo "=== kompose output ===" && ls /tmp/kompose-out/
 # ── Part 3: Apply the hand-crafted production manifest ─────────────────────
 # Review the manifest before applying
 less labs/compose-to-k3s.yaml
+
+# Before you apply, note two things in this file:
+# - It ends with a cert-manager Certificate. Install cert-manager and a
+#   ClusterIssuer named "letsencrypt" first (Module 07), or delete that
+#   last document; otherwise `kubectl apply` fails on the Certificate.
+# - ghcr.io/myorg/taskr-web is a placeholder. Replace it with an image you
+#   built and pushed, or the web pods stay in ImagePullBackOff and the
+#   wait below times out.
 
 # Create the pull secret (update values for your registry)
 # kubectl create secret docker-registry ghcr-creds \

@@ -15,10 +15,15 @@
 - [Replica Placement Across Nodes](#replica-placement-across-nodes)
 - [Prerequisites](#prerequisites)
 - [Installing Longhorn](#installing-longhorn)
+  - [Method 1: Helm (recommended)](#method-1-helm-recommended)
+  - [Method 2: kubectl apply](#method-2-kubectl-apply)
+  - [Method 3: k3s HelmChart CRD (auto-deploy)](#method-3-k3s-helmchart-crd-auto-deploy)
 - [Accessing the Longhorn UI](#accessing-the-longhorn-ui)
 - [Creating Volumes with Longhorn](#creating-volumes-with-longhorn)
 - [Volume Replication](#volume-replication)
 - [Longhorn Snapshots & Backups](#longhorn-snapshots--backups)
+  - [Snapshots](#snapshots)
+  - [Backups to S3](#backups-to-s3)
 - [Monitoring Longhorn](#monitoring-longhorn)
 - [Upgrading Longhorn](#upgrading-longhorn)
 - [Common Pitfalls](#common-pitfalls)
@@ -38,7 +43,7 @@
 
 ```mermaid
 graph TB
-    K8S[Kubernetes / k3s Workload]
+    K8S["Kubernetes / k3s Workload"]
     CSI[Longhorn CSI Driver]
     LM[Longhorn Manager DaemonSet]
     LE[Longhorn Engine per-volume]
@@ -71,7 +76,7 @@ graph TB
 ```mermaid
 flowchart TD
     subgraph "Control Plane"
-        LMG[Longhorn Manager DaemonSet — all nodes]
+        LMG["Longhorn Manager DaemonSet — all nodes"]
         LUI[Longhorn UI Deployment]
         LUI --> LMG
     end
@@ -180,7 +185,7 @@ sequenceDiagram
     Note over ENG,N1: All writes replicated<br/>synchronously to all replicas
 ```
 
-The three replica creation steps happen in parallel — Longhorn selects the best nodes based on available disk space and anti-affinity (it tries not to place two replicas on the same node). Only when all replicas are healthy does the engine start and the PVC transition to `Bound`.
+The three replica creation steps happen in parallel — Longhorn selects the best nodes based on available disk space and anti-affinity (it tries not to place two replicas on the same node). The PVC is `Bound` once the Longhorn volume and its PV exist. The engine itself starts only when a pod attaches the volume on a node.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -220,7 +225,7 @@ graph TD
     style NOTE fill:#fef9c3,color:#854d0e
 ```
 
-Longhorn spreads replicas across nodes by default. If a node fails, the affected engine immediately detects the missing replica and triggers a rebuild on another healthy node. During the rebuild, the volume remains accessible (read/write) because the remaining replicas still satisfy a quorum. Only if a second node fails before the rebuild completes would the volume become degraded.
+Longhorn spreads replicas across nodes by default. If a node fails, the affected engine immediately detects the missing replica and triggers a rebuild on another healthy node. While a replica is missing, the volume is marked `Degraded` but stays readable and writable, because the engine writes to every healthy replica (there is no quorum). Only if all replicas are lost does the volume become `Faulted`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -265,10 +270,12 @@ helm repo add longhorn https://charts.longhorn.io
 helm repo update
 
 # Install Longhorn
+# persistence.defaultClass=false keeps local-path as the only default StorageClass
 helm install longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --create-namespace \
-  --version 1.13.0
+  --version 1.13.0 \
+  --set persistence.defaultClass=false
 
 # Watch pods come up
 kubectl get pods -n longhorn-system -w
@@ -280,9 +287,11 @@ kubectl get pods -n longhorn-system -w
 ```bash
 kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 
-# Wait for all pods
-kubectl rollout status deployment/longhorn-manager -n longhorn-system
+# Wait for the manager (a DaemonSet: one pod per node)
+kubectl rollout status daemonset/longhorn-manager -n longhorn-system
 ```
+
+> **Two defaults:** this manifest marks the `longhorn` StorageClass as default, and k3s already marks `local-path` as default. With two defaults, a PVC with no `storageClassName` lands on either one. Set `storageclass.kubernetes.io/is-default-class: "false"` in the `longhorn-storageclass` ConfigMap (Longhorn builds the StorageClass from it), or make `local-path` non-default if you want Longhorn to be the default.
 
 ### Method 3: k3s HelmChart CRD (auto-deploy)
 
@@ -299,6 +308,9 @@ spec:
   targetNamespace: longhorn-system
   createNamespace: true
   version: "1.13.0"
+  valuesContent: |-
+    persistence:
+      defaultClass: false   # keep local-path as the only default StorageClass
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -385,19 +397,19 @@ Longhorn replicates volumes across nodes for high availability:
 ```mermaid
 flowchart TD
     WRITE[App writes data] --> ENG[Longhorn Engine]
-    ENG -->|"synchronous replica"| R1[(Replica: Node 1)]
-    ENG -->|"synchronous replica"| R2[(Replica: Node 2)]
-    ENG -->|"synchronous replica"| R3[(Replica: Node 3)]
+    ENG -->|"synchronous replica"| R1[("Replica: Node 1")]
+    ENG -->|"synchronous replica"| R2[("Replica: Node 2")]
+    ENG -->|"synchronous replica"| R3[("Replica: Node 3")]
 
-    R1 -->|"Node 1 fails!"| FAIL((💥))
+    R1 -->|"Node 1 fails!"| FAIL(("💥"))
     FAIL --> REBUILD[Engine rebuilds replica on Node 4]
-    REBUILD --> R4[(Replica: Node 4)]
+    REBUILD --> R4[("Replica: Node 4")]
 
     style FAIL fill:#fee2e2
     style R4 fill:#22c55e,color:#fff
 ```
 
-Configure replication per StorageClass or per volume:
+Configure replication per StorageClass or per volume. The same StorageClass is in [labs/longhorn-storageclass.yaml](labs/longhorn-storageclass.yaml) (`kubectl apply -f labs/longhorn-storageclass.yaml`). It uses its own name, because the Helm chart already owns the `longhorn` StorageClass and StorageClass parameters cannot be changed after creation.
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -433,7 +445,8 @@ metadata:
   name: my-snapshot
   namespace: longhorn-system
 spec:
-  volume: pvc-abc123   # Longhorn volume name
+  volume: pvc-abc123      # Longhorn volume name
+  createSnapshot: true    # without this, Longhorn does not take the snapshot
 EOF
 ```
 
@@ -443,18 +456,20 @@ EOF
 # Configure S3 backup target in Longhorn UI:
 # Settings → Backup Target: s3://my-bucket@us-east-1/longhorn
 
-# Or via kubectl
-kubectl edit configmap longhorn-default-setting -n longhorn-system
-# Set:
-# backup-target: s3://my-bucket@us-east-1/longhorn
-# backup-target-credential-secret: aws-secret
-
 # Create AWS credentials secret
 kubectl create secret generic aws-secret \
   -n longhorn-system \
   --from-literal=AWS_ACCESS_KEY_ID=<key> \
   --from-literal=AWS_SECRET_ACCESS_KEY=<secret>
+
+# Or via kubectl: since Longhorn 1.8 the backup target is a BackupTarget
+# resource named "default" (not the backup-target setting)
+kubectl patch backuptargets.longhorn.io default -n longhorn-system --type merge \
+  -p '{"spec":{"backupTargetURL":"s3://my-bucket@us-east-1/longhorn","credentialSecret":"aws-secret"}}'
+kubectl get backuptargets.longhorn.io -n longhorn-system
 ```
+
+> With Helm, you can set the same values at install time with `defaultBackupStore.backupTarget` and `defaultBackupStore.backupTargetCredentialSecret`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -499,8 +514,8 @@ helm upgrade longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --version 1.13.0
 
-# Check upgrade status
-kubectl rollout status deployment/longhorn-manager -n longhorn-system
+# Check upgrade status (longhorn-manager is a DaemonSet)
+kubectl rollout status daemonset/longhorn-manager -n longhorn-system
 
 # After manager upgrade, upgrade engines (via UI or CLI)
 # Longhorn UI: Volume → Upgrade Engine

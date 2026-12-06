@@ -1,0 +1,67 @@
+# ingress.yaml
+# Module 19 · Lab — Expose podinfo through the built-in Traefik (Module 07)
+#
+#   podinfo                HTTPS on :443 (websecure), certificate from podinfo-tls
+#   podinfo-http-redirect  HTTP on :80 (web), answers with a permanent redirect
+#                          to HTTPS through the redirect-https Middleware
+#
+# Test (after exporting lab-ca.crt, see platform-issuers.yaml):
+#   curl --cacert lab-ca.crt https://podinfo.<your-node-ip>.sslip.io/
+#   curl -I http://podinfo.<your-node-ip>.sslip.io/     # 30x, Location: https://...
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: redirect-https
+  namespace: podinfo
+spec:
+  redirectScheme:
+    scheme: https
+    permanent: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: podinfo
+  namespace: podinfo
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: traefik
+  tls:
+  - hosts:
+    - podinfo.192.168.1.10.sslip.io   # ← CHANGE THIS (same name as certificate.yaml)
+    secretName: podinfo-tls
+  rules:
+  - host: podinfo.192.168.1.10.sslip.io   # ← CHANGE THIS
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: podinfo
+            port:
+              name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: podinfo-http-redirect
+  namespace: podinfo
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    # <namespace>-<middleware name>@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: podinfo-redirect-https@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: podinfo.192.168.1.10.sslip.io   # ← CHANGE THIS
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: podinfo
+            port:
+              name: http

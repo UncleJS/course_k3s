@@ -7,22 +7,58 @@
 ## Table of Contents
 1. [Pod Debug Decision Tree](#pod-debug-decision-tree)
 2. [Pod Lifecycle](#pod-lifecycle)
+   - [Phase Transitions](#phase-transitions)
 3. [What kubectl describe pod Reveals](#what-kubectl-describe-pod-reveals)
+   - [Key Fields to Check](#key-fields-to-check)
 4. [Pod Status Cheat Sheet](#pod-status-cheat-sheet)
 5. [Pending Pods — Diagnosis](#pending-pods--diagnosis)
+   - [1. Insufficient Resources](#1-insufficient-resources)
+   - [2. Node Selector or Affinity Mismatch](#2-node-selector-or-affinity-mismatch)
+   - [3. PVC Not Bound](#3-pvc-not-bound)
+   - [4. Taint / Toleration Mismatch](#4-taint--toleration-mismatch)
 6. [CrashLoopBackOff — Diagnosis](#crashloopbackoff--diagnosis)
+   - [Reading Exit Codes](#reading-exit-codes)
+   - [Diagnosing with Logs](#diagnosing-with-logs)
+   - [Debugging a Crash-Looping Container](#debugging-a-crash-looping-container)
+   - [Init Container Failures](#init-container-failures)
 7. [ImagePullBackOff — Diagnosis](#imagepullbackoff--diagnosis)
+   - [Cause 1: Registry Unreachable](#cause-1-registry-unreachable)
+   - [Cause 2: Wrong Image Name or Tag](#cause-2-wrong-image-name-or-tag)
+   - [Cause 3: Missing imagePullSecret](#cause-3-missing-imagepullsecret)
+   - [Cause 4: Docker Hub Rate Limits](#cause-4-docker-hub-rate-limits)
 8. [OOMKilled — Diagnosis](#oomkilled--diagnosis)
+   - [Reading the OOM Event](#reading-the-oom-event)
+   - [Checking dmesg for OOM Messages](#checking-dmesg-for-oom-messages)
+   - [Profiling Memory Usage](#profiling-memory-usage)
+   - [Setting Memory Requests and Limits](#setting-memory-requests-and-limits)
+   - [Common OOMKilled Causes](#common-oomkilled-causes)
 9. [Stuck Terminating Pods](#stuck-terminating-pods)
+   - [Why Pods Get Stuck Terminating](#why-pods-get-stuck-terminating)
+   - [Force Deleting a Stuck Pod](#force-deleting-a-stuck-pod)
+   - [Diagnosing Volume-Related Stuck Termination](#diagnosing-volume-related-stuck-termination)
 10. [Resource Contention](#resource-contention)
+   - [CPU Throttling](#cpu-throttling)
+   - [Memory Pressure and Eviction](#memory-pressure-and-eviction)
+   - [QoS Classes](#qos-classes)
+   - [kubectl top — Live Resource Usage](#kubectl-top--live-resource-usage)
 11. [kubectl exec — Running Commands in a Container](#kubectl-exec--running-commands-in-a-container)
+   - [When exec Fails](#when-exec-fails)
 12. [Debugging with Ephemeral Containers](#debugging-with-ephemeral-containers)
+   - [Debug a Running Pod (No Shell Required)](#debug-a-running-pod-no-shell-required)
+   - [netshoot as Debug Sidecar](#netshoot-as-debug-sidecar)
+   - [Debug a Crashed Pod (CrashLoopBackOff)](#debug-a-crashed-pod-crashloopbackoff)
+   - [Debug a Node via a Privileged Pod](#debug-a-node-via-a-privileged-pod)
 13. [kubectl cp — Copying Files](#kubectl-cp--copying-files)
 14. [kubectl port-forward — Direct Port Access](#kubectl-port-forward--direct-port-access)
+   - [Examples](#examples)
 15. [kubectl run — Temporary Debug Pods](#kubectl-run--temporary-debug-pods)
 16. [Inspecting Running Processes](#inspecting-running-processes)
+   - [From Inside the Container](#from-inside-the-container)
+   - [From the Node (via crictl)](#from-the-node-via-crictl)
 17. [Accessing the Node Filesystem from a Pod](#accessing-the-node-filesystem-from-a-pod)
 18. [Kubernetes Debug Profiles](#kubernetes-debug-profiles)
+   - [Step-by-Step Debug Workflow Example](#step-by-step-debug-workflow-example)
+19. [Further Reading](#further-reading)
 
 ---
 
@@ -342,9 +378,12 @@ If the container exits too fast to exec into, create a debug copy with the comma
 
 ```bash
 # Create a debug copy with 'sleep infinity' as the command
+# --container=<name> replaces that container's command in the copy.
+# Without it, kubectl debug ADDS a new container, and the exec below
+# lands in the original (still crashing) container.
 kubectl debug <pod-name> \
   --copy-to=debug-copy \
-  --image=<same-image-as-original> \
+  --container=<container-name> \
   -- sleep infinity
 
 # Exec into the debug copy
@@ -514,8 +553,8 @@ kubectl top pod <pod-name> --containers
 
 # From inside the container (if still running):
 kubectl exec <pod-name> -- cat /proc/meminfo
-kubectl exec <pod-name> -- cat /sys/fs/cgroup/memory/memory.limit_in_bytes
-kubectl exec <pod-name> -- cat /sys/fs/cgroup/memory/memory.usage_in_bytes
+kubectl exec <pod-name> -- cat /sys/fs/cgroup/memory.max
+kubectl exec <pod-name> -- cat /sys/fs/cgroup/memory.current
 ```
 
 ### Setting Memory Requests and Limits
@@ -802,9 +841,11 @@ When a pod is crash-looping, you can copy it with a modified command:
 
 ```bash
 # Create a copy of the pod with the command overridden to 'sleep infinity'
+# --container=<name> overrides that container's command in the copy
+# (without it, kubectl debug adds a new container instead)
 kubectl debug <pod-name> \
   --copy-to=debug-copy \
-  --image=<original-image> \
+  --container=<container-name> \
   -- sleep infinity
 
 # Exec into the debug copy
@@ -1101,8 +1142,9 @@ kubectl cp my-api-xxxx:/app/logs/app.log ./app.log
 # Step 7: If crashed, create a debug copy
 kubectl debug my-api-xxxx \
   --copy-to=my-api-debug \
+  --container=api \
   -- sleep infinity
-kubectl exec -it my-api-debug -- /bin/sh
+kubectl exec -it my-api-debug -c api -- /bin/sh
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

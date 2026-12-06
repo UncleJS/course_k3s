@@ -8,17 +8,31 @@
 ## Table of Contents
 - [Overview](#overview)
 - [GitHub Actions Architecture](#github-actions-architecture)
+  - [Key concepts](#key-concepts)
 - [Full Pipeline Flow](#full-pipeline-flow)
 - [Deploy-to-k3s Sequence](#deploy-to-k3s-sequence)
 - [Runner Options for k3s](#runner-options-for-k3s)
+  - [Installing a self-hosted runner on k3s](#installing-a-self-hosted-runner-on-k3s)
 - [Setting Up the KUBECONFIG Secret](#setting-up-the-kubeconfig-secret)
+  - [Step 1: Create a dedicated CI ServiceAccount on the k3s cluster](#step-1-create-a-dedicated-ci-serviceaccount-on-the-k3s-cluster)
+  - [Step 2: Build and base64-encode the kubeconfig](#step-2-build-and-base64-encode-the-kubeconfig)
+  - [Step 3: Add to GitHub repository secrets](#step-3-add-to-github-repository-secrets)
 - [Building and Pushing to GHCR](#building-and-pushing-to-ghcr)
 - [Deploying to k3s with kubectl and Helm](#deploying-to-k3s-with-kubectl-and-helm)
+  - [kubectl deploy](#kubectl-deploy)
+  - [Helm deploy](#helm-deploy)
 - [Caching Docker Layers](#caching-docker-layers)
+  - [GitHub Actions Cache (recommended)](#github-actions-cache-recommended)
+  - [Registry cache (useful for self-hosted runners)](#registry-cache-useful-for-self-hosted-runners)
 - [Running Tests](#running-tests)
+  - [Unit tests](#unit-tests)
+  - [Container-level integration tests](#container-level-integration-tests)
 - [Environment Approvals](#environment-approvals)
+  - [Create a protected environment](#create-a-protected-environment)
+  - [Use the environment in a workflow job](#use-the-environment-in-a-workflow-job)
 - [Complete End-to-End Workflow](#complete-end-to-end-workflow)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -104,14 +118,14 @@ flowchart LR
     DEPLOY --> ROLLOUT
     ROLLOUT --> ROLLOUT_OK
     ROLLOUT_OK -->|"yes"| NOTIFY_OK
-    ROLLOUT_OK -->|"no — helm --atomic rolls back"| NOTIFY_FAIL
+    ROLLOUT_OK -->|"no — helm --rollback-on-failure rolls back"| NOTIFY_FAIL
 
     style NOTIFY_OK fill:#16a34a,color:#fff
     style NOTIFY_FAIL fill:#dc2626,color:#fff
     style CANCEL fill:#6b7280,color:#fff
 ```
 
-The `--atomic` flag on `helm upgrade` is critical for production pipelines: if the rollout fails its health checks within the timeout, Helm automatically rolls back to the previous release and the job exits with a non-zero status. This guarantees the deploy job only succeeds when the new version is actually healthy.
+The `--rollback-on-failure` flag on `helm upgrade` is critical for production pipelines: if the rollout fails its health checks within the timeout, Helm automatically rolls back to the previous release and the job exits with a non-zero status. This guarantees the deploy job only succeeds when the new version is actually healthy.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -135,10 +149,10 @@ sequenceDiagram
     GHA->>GHA: decode KUBECONFIG_BASE64 secret
     GHA->>GHA: write ~/.kube/config (chmod 600)
 
-    GHA->>K3S: kubectl cluster-info (connectivity check)
-    K3S-->>GHA: cluster reachable
+    GHA->>K3S: kubectl auth can-i patch deployments -n production<br/>(connectivity + permission check)
+    K3S-->>GHA: yes
 
-    GHA->>HELM: helm upgrade --install my-app<br/>--set image.tag=<sha><br/>--atomic --timeout 5m --wait
+    GHA->>HELM: helm upgrade --install my-app<br/>--set image.tag=<sha><br/>--rollback-on-failure --timeout 5m --wait
 
     HELM->>K3S: get current release state
     K3S-->>HELM: current release manifest
@@ -157,7 +171,7 @@ sequenceDiagram
         HELM-->>GHA: exit 0 (success)
         GHA->>SLACK: POST deployment succeeded
     else rollout fails (CrashLoopBackOff, timeout, etc.)
-        HELM->>K3S: helm rollback (--atomic)
+        HELM->>K3S: helm rollback (--rollback-on-failure)
         K3S-->>DEP: restore previous Deployment
         HELM-->>GHA: exit 1 (failure)
         GHA->>SLACK: POST deployment FAILED — rolled back
@@ -166,8 +180,8 @@ sequenceDiagram
 
 Three things to note in this sequence:
 
-1. **Connectivity check first** — a quick `kubectl cluster-info` before the Helm command gives you a clear error message if the KUBECONFIG is wrong or the cluster is unreachable, rather than a confusing Helm timeout.
-2. **`--wait` vs `--atomic`** — `--wait` blocks until pods are ready; `--atomic` adds automatic rollback on failure. Always use both in production pipelines.
+1. **Connectivity check first** — a quick `kubectl auth can-i patch deployments -n production` before the Helm command gives you a clear error message if the KUBECONFIG is wrong, the cluster is unreachable or the CI account lacks rights, rather than a confusing Helm timeout. (`kubectl cluster-info` and `kubectl get nodes` need cluster-wide rights, so they fail for a namespaced CI account.)
+2. **`--wait` vs `--rollback-on-failure`** — `--wait` blocks until pods are ready; `--rollback-on-failure` adds automatic rollback on failure. Always use both in production pipelines.
 3. **Image pull happens on the node**, not the runner — if the GHCR image is private, the cluster needs an `imagePullSecret` with GHCR credentials, not just the runner's `GITHUB_TOKEN`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -261,7 +275,7 @@ The runner pod already has in-cluster access to the k3s API server — no KUBECO
 
 ### Step 1: Create a dedicated CI ServiceAccount on the k3s cluster
 
-See Module 12 Lesson 01 for RBAC details. Quick summary:
+See Module 12 Lesson 01 for RBAC details. Apply the `production` Namespace, the `ci-deployer` Role and the RoleBinding from that lesson first; the snippet below only adds the ServiceAccount and its token. Quick summary:
 
 ```bash
 # Apply the CI RBAC resources
@@ -353,7 +367,7 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
   with:
     images: ghcr.io/${{ github.repository }}
     tags: |
-      type=sha,prefix=sha-,format=short   # ghcr.io/org/repo:sha-abc1234 (deploy this)
+      type=sha,prefix=,format=long        # ghcr.io/org/repo:<full commit SHA> = ${{ github.sha }} (deploy this)
       type=ref,event=branch                    # ghcr.io/org/repo:main
       type=semver,pattern={{version}}          # ghcr.io/org/repo:1.2.3 (on tags)
 
@@ -406,11 +420,10 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
   run: |
     helm upgrade --install my-app ./charts/my-app \
       --namespace production \
-      --create-namespace \
       --set image.repository=ghcr.io/${{ github.repository }} \
       --set image.tag=${{ github.sha }} \
       --set replicaCount=2 \
-      --atomic \
+      --rollback-on-failure \
       --timeout 5m \
       --wait
 ```
@@ -486,8 +499,9 @@ Caching dramatically speeds up image builds (from minutes to seconds for small c
 ```yaml
 - name: Run integration tests against built image
   run: |
-    # Start the container
-    docker run -d --name app-test \
+    # Start the container (podman is preinstalled on GitHub's Ubuntu runners;
+    # pull the image first if this job did not build it)
+    podman run -d --name app-test \
       -p 8080:8080 \
       -e DATABASE_URL=sqlite:///:memory: \
       ghcr.io/${{ github.repository }}:${{ github.sha }}
@@ -500,7 +514,7 @@ Caching dramatically speeds up image builds (from minutes to seconds for small c
     curl -sf http://localhost:8080/api/v1/status
 
     # Cleanup
-    docker rm -f app-test
+    podman rm -f app-test
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -578,7 +592,8 @@ Key points:
 ```bash
 # Prerequisites:
 # - A GitHub repository with your application code
-# - k3s running and accessible from the internet (or use ngrok for testing)
+# - k3s running and reachable from the GitHub runners (public API address, VPN, or a self-hosted runner;
+#   do not expose the API server through a public tunnel such as ngrok)
 # - Helm chart in ./charts/my-app
 
 # 1. Create the CI ServiceAccount and token
@@ -604,8 +619,8 @@ metadata:
 type: kubernetes.io/service-account-token
 EOF
 
-# 2. Apply RBAC (see labs/github-actions-deploy.yml for full example)
-# ... (apply Role and RoleBinding as shown in Lesson 01)
+# 2. Apply the Role and RoleBinding from Lesson 01 (section "RBAC for CI Service Accounts"),
+#    set to namespace production
 
 # 3. Build and store kubeconfig
 # (see "Setting Up the KUBECONFIG Secret" section above)

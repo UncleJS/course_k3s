@@ -379,6 +379,7 @@ confirm() {
   echo "  Replicas  : ${REPLICAS}"
   echo "  Namespace : cattle-system"
   echo "  Version   : ${RANCHER_VERSION:-latest stable}"
+  echo "  Also installs cert-manager first if it is missing."
   echo ""
   printf 'Proceed with Rancher installation? Type YES to continue: '
   local answer
@@ -572,11 +573,13 @@ main() {
   check_hostname_dns
   echo ""
 
+  # Ask before changing anything, so answering no leaves the cluster untouched
+  confirm
+
   echo "--- cert-manager ---"
   ensure_cert_manager
   echo ""
 
-  confirm
   resolve_bootstrap_password
 
   echo "--- Installing Rancher ---"

@@ -7,15 +7,38 @@
 ## Table of Contents
 - [Overview](#overview)
 - [What Rancher Manager Is](#what-rancher-manager-is)
+  - [The Rancher API Layer](#the-rancher-api-layer)
+  - [What Rancher Is NOT](#what-rancher-is-not)
+  - [The Rancher Server Process](#the-rancher-server-process)
 - [The Management Cluster Concept](#the-management-cluster-concept)
+  - [Management Cluster](#management-cluster)
+  - [Downstream Clusters](#downstream-clusters)
 - [High-Level Architecture](#high-level-architecture)
 - [Rancher Component Stack](#rancher-component-stack)
 - [When to Use Rancher](#when-to-use-rancher)
+  - [Summary Guidance Table](#summary-guidance-table)
 - [Downstream Cluster Lifecycle](#downstream-cluster-lifecycle)
+  - [Import (Bring Your Own Cluster)](#import-bring-your-own-cluster)
+  - [Provision (Rancher-Created Clusters)](#provision-rancher-created-clusters)
+  - [Lifecycle States](#lifecycle-states)
 - [Key Concepts](#key-concepts)
+  - [Projects](#projects)
+  - [Role Templates](#role-templates)
+  - [cattle-system Namespace](#cattle-system-namespace)
+  - [Fleet GitRepo](#fleet-gitrepo)
+  - [ClusterGroups](#clustergroups)
+  - [App Catalogs and Helm Charts](#app-catalogs-and-helm-charts)
 - [What Rancher Adds on Top of k3s](#what-rancher-adds-on-top-of-k3s)
 - [Rancher vs Raw kubectl + GitOps](#rancher-vs-raw-kubectl--gitops)
+  - [Rancher Approach](#rancher-approach)
+  - [Raw kubectl + GitOps Approach](#raw-kubectl--gitops-approach)
+  - [Side-by-Side Comparison](#side-by-side-comparison)
+  - [Decision Rule](#decision-rule)
 - [Rancher Component Versions and Compatibility](#rancher-component-versions-and-compatibility)
+  - [How the Matrix Works](#how-the-matrix-works)
+  - [Compatibility Table](#compatibility-table)
+  - [Upgrade Order](#upgrade-order)
+  - [Embedded Component Versions](#embedded-component-versions)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 
@@ -67,7 +90,7 @@ The Rancher server runs as a Deployment (typically 1–3 replicas) in the `cattl
 - A Go HTTP/HTTPS API server implementing the Norman and Steve APIs
 - A proxy that forwards `kubectl` commands to downstream clusters through the websocket tunnel
 - Embedded Fleet controllers (in Rancher 2.6+)
-- The Rancher UI (a React single-page application served from the same pod)
+- The Rancher UI (a Vue.js single-page application served from the same pod)
 
 Because everything is co-located, the operational footprint is low: a single-node k3s instance with 2 vCPUs and 4 GB RAM is sufficient for a lab environment managing up to a dozen downstream clusters.
 
@@ -88,7 +111,7 @@ Best practice is to dedicate the management cluster to Rancher workloads only an
 Key characteristics of the management cluster:
 
 - Runs `cattle-system` namespace with Rancher pods
-- Runs `fleet-system` namespace with Fleet controllers
+- Runs `cattle-fleet-system` namespace with Fleet controllers
 - Stores all Rancher CRD state (clusters, projects, users, role bindings) in its etcd
 - Is represented as the `local` cluster inside the Rancher UI
 - Must be accessible via HTTPS from your browser and from downstream cluster agents
@@ -109,7 +132,7 @@ The following diagram shows how the management cluster, Rancher server, Fleet co
 flowchart LR
   subgraph "Management Cluster"
     RS["Rancher Server<br/>(cattle-system)"]
-    FC["Fleet Controllers<br/>(fleet-system)"]
+    FC["Fleet Controllers<br/>(cattle-fleet-system)"]
     ET["etcd<br/>(CRD state store)"]
     RS --> FC
     RS <-->|"read/write"| ET
@@ -118,23 +141,19 @@ flowchart LR
 
   subgraph "Downstream Cluster A"
     CA_A["cattle-cluster-agent<br/>(Deployment)"]
-    NA_A["cattle-node-agent<br/>(DaemonSet)"]
     FA_A["fleet-agent<br/>(Deployment)"]
-    CA_A --> NA_A
   end
 
   subgraph "Downstream Cluster B"
     CA_B["cattle-cluster-agent<br/>(Deployment)"]
-    NA_B["cattle-node-agent<br/>(DaemonSet)"]
     FA_B["fleet-agent<br/>(Deployment)"]
-    CA_B --> NA_B
   end
 
   Browser["Browser / kubectl"] -->|"HTTPS"| RS
   CA_A -->|"WSS tunnel"| RS
   CA_B -->|"WSS tunnel"| RS
-  FA_A -->|"Git poll + status"| FC
-  FA_B -->|"Git poll + status"| FC
+  FA_A -->|"Bundles + status"| FC
+  FA_B -->|"Bundles + status"| FC
 ```
 
 Key observations from the architecture:
@@ -152,7 +171,7 @@ Key observations from the architecture:
 
 ```mermaid
 flowchart TD
-  UI["Rancher UI<br/>(React SPA)"]
+  UI["Rancher UI<br/>(Vue SPA)"]
   API["Norman API v3<br/>+ Steve API proxy"]
   CC["cattle-controllers<br/>(cluster / project / user lifecycle)"]
   FL["Fleet Engine<br/>(GitOps reconciler)"]
@@ -177,7 +196,7 @@ Walking the stack from top to bottom:
 
 **cattle-controllers** — A set of Go controllers that watch Rancher CRDs and reconcile state. Examples: the `cluster-controller` watches `Cluster` objects and drives the import/provision lifecycle; the `project-controller` creates backing Kubernetes namespaces and RBAC bindings; the `user-controller` synchronises external identity provider tokens. These controllers run inside the Rancher pod and share the same process.
 
-**Fleet Engine** — Fleet controllers watch `GitRepo`, `Bundle`, and `BundleDeployment` CRDs. They poll Git repositories, create Bundles (packaged manifests), and push BundleDeployments to the appropriate cluster agents. Fleet runs as a separate Deployment in the `fleet-system` namespace but is installed and upgraded as part of the Rancher Helm chart. Fleet is described in depth in Lesson 04.
+**Fleet Engine** — Fleet controllers watch `GitRepo`, `Bundle`, and `BundleDeployment` CRDs. They poll Git repositories, create Bundles (packaged manifests), and push BundleDeployments to the appropriate cluster agents. Fleet runs as a separate Deployment in the `cattle-fleet-system` namespace but is installed and upgraded as part of the Rancher Helm chart. Fleet is described in depth in Lesson 04.
 
 **Downstream Agents** — Lightweight Deployments and DaemonSets running inside each downstream cluster. The `cattle-cluster-agent` maintains the websocket tunnel and proxies Kubernetes API calls from Rancher. The `fleet-agent` polls Fleet controllers for BundleDeployments and applies them to the cluster using `kubectl apply` semantics.
 
@@ -252,7 +271,7 @@ Provision mode means Rancher creates the cluster from scratch using one of its n
 
 - **RKE2 provisioning** — Rancher SSHes into VMs and bootstraps an RKE2 cluster
 - **Cloud provider drivers** — Rancher calls AWS/GCP/Azure APIs to create VMs and install Kubernetes
-- **Custom nodes** — You register nodes with a `docker run` command that Rancher generates
+- **Custom nodes** — You run a registration command (a `curl ... | sudo sh` one-liner) that Rancher generates on each existing machine
 
 Provisioned clusters are fully lifecycle-managed by Rancher (etcd backups, Kubernetes upgrades, node pool scaling). This is more powerful but also means Rancher is a hard dependency; if the management cluster is unavailable, provisioned clusters continue to run but cannot be modified.
 
@@ -278,8 +297,9 @@ Provisioned clusters are fully lifecycle-managed by Rancher (etcd backups, Kuber
 
 A **Project** is a Rancher construct that groups a set of Kubernetes namespaces within a single cluster. It sits above namespaces in the hierarchy:
 
-```
-Cluster → Project → Namespace → Resource
+```mermaid
+flowchart LR
+    CL[Cluster] --> PR[Project] --> NS[Namespace] --> RES[Resource]
 ```
 
 Projects exist only in Rancher's CRD layer; Kubernetes itself has no concept of a Project. However, Rancher enforces resource quotas, network policies, and RBAC at the Project level by translating Project-level settings into per-namespace Kubernetes objects automatically via the project-controller.
@@ -290,7 +310,7 @@ Use-cases for Projects:
 - Granting a developer access to "their" namespaces without granting cluster-admin
 - Namespace-scoped monitoring dashboards
 
-Default Projects: every cluster managed by Rancher gets a **Default** project and a **System** project. The System project contains the namespaces used by Kubernetes and Rancher infrastructure (e.g., `kube-system`, `cattle-system`, `fleet-system`). Never move these to a user Project — it will cause quota enforcement failures on system pods.
+Default Projects: every cluster managed by Rancher gets a **Default** project and a **System** project. The System project contains the namespaces used by Kubernetes and Rancher infrastructure (e.g., `kube-system`, `cattle-system`, `cattle-fleet-system`). Never move these to a user Project — it will cause quota enforcement failures on system pods.
 
 ### Role Templates
 
@@ -345,7 +365,7 @@ Rancher's **Apps & Marketplace** feature provides a curated Helm chart repositor
 | **GitOps at scale (Fleet)** | Deploy to 1 or 1000 clusters from a single GitRepo CRD | Separate Flux/Argo instance per cluster |
 | **App Marketplace** | Helm charts deployable from UI with input forms | `helm install` per cluster, per operator |
 | **Cluster provisioning** | Create RKE2/k3s clusters on VMs/cloud from the UI | Manual bootstrap scripts or Terraform |
-| **Drift detection** | Fleet detects and remediates cluster state drift from Git | Flux or Argo per cluster, no cross-cluster view |
+| **Drift detection** | Fleet detects cluster state drift from Git, and reverts it when `correctDrift` is enabled | Flux or Argo per cluster, no cross-cluster view |
 | **Audit logging** | Centralised record of who did what, when, on which cluster | API server audit log per cluster requiring log aggregation |
 | **kubectl proxy** | Web terminal and API proxy — no local kubeconfig needed | Direct kubeconfig distribution per operator |
 | **Monitoring integration** | One-click Prometheus/Grafana stack per cluster via Apps | Manual Helm install per cluster |

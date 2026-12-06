@@ -17,11 +17,15 @@
 - [Verify the Node Joined](#verify-the-node-joined)
 - [Agent Node Architecture](#agent-node-architecture)
 - [containerd on Agent Nodes](#containerd-on-agent-nodes)
+  - [Image pre-pulling (air-gap / slow networks)](#image-pre-pulling-air-gap--slow-networks)
 - [Environment Variables vs Flags vs config.yaml](#environment-variables-vs-flags-vs-configyaml)
 - [Systemd Service on the Agent](#systemd-service-on-the-agent)
 - [Troubleshooting Join Failures](#troubleshooting-join-failures)
+  - [Useful diagnostic commands on agent node](#useful-diagnostic-commands-on-agent-node)
 - [Removing an Agent Node](#removing-an-agent-node)
 - [Lab](#lab)
+  - [Manual lab steps](#manual-lab-steps)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -54,7 +58,7 @@ A k3s **agent** (worker) node:
 ```mermaid
 graph LR
     subgraph "Control Plane (server node)"
-        S["k3s server<br/>:6443 API<br/>:6444 supervisor<br/>SQLite / etcd"]
+        S["k3s server<br/>:6443 supervisor + API<br/>:6444 apiserver (localhost only)<br/>SQLite / etcd"]
     end
     subgraph "Worker Nodes (agent nodes)"
         A1["k3s agent — worker-01<br/>kubelet + containerd<br/>Flannel VXLAN"]
@@ -66,7 +70,7 @@ graph LR
     A3 -->|"wss tunnel"| S
 ```
 
-The key architectural point is that agents do **not** connect to the API server directly for all operations. Communication flows over a WebSocket tunnel to the server's **supervisor**, which an external agent reaches on **port 6443**. (On a server node the supervisor and the apiserver are multiplexed onto 6443; the dedicated supervisor port **6444 is bound to localhost** and is only used on-host by a colocated agent.) The tunnel also serves as a reverse path for the kubelet's webhook callbacks.
+The key architectural point is that agents do **not** connect to the API server directly for all operations. Communication flows over a WebSocket tunnel to the server's **supervisor**, which an external agent reaches on **port 6443**. (On a server node the supervisor listens on 6443 and proxies API requests to the kube-apiserver, which is **bound to localhost on 6444** and is never reached from other hosts.) The tunnel also serves as a reverse path for the kubelet's webhook callbacks.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -86,7 +90,7 @@ sequenceDiagram
     participant USER as "kubectl"
 
     Note over W,S: Initial connection (outbound from worker)
-    W->>S: HTTPS POST /v1-k3s/connect<br/>(token auth, TLS)
+    W->>S: HTTPS GET /v1-k3s/connect<br/>(token auth, TLS)
     S-->>W: 101 Switching Protocols<br/>(WebSocket upgrade)
     Note over W,S: Persistent bidirectional tunnel established
 
@@ -104,8 +108,8 @@ sequenceDiagram
 ```
 
 This design means:
-- Only **port 6443** on the server needs to be reachable from workers (the supervisor is multiplexed onto it; 6444 is loopback-only and does **not** need to be opened to workers)
-- Workers do not need any inbound ports open
+- Only **port 6443** on the server needs to be reachable from workers for the control connection (the supervisor and API share it; 6444 is loopback-only and does **not** need to be opened)
+- The tunnel carries control traffic only. Pod-to-pod traffic and kubelet metrics still flow directly between nodes, so every node (server and agent) must accept **UDP 8472** (Flannel VXLAN) and **TCP 10250** (kubelet) from the other nodes. Add **UDP 51820** (and 51821 for IPv6) if you use the WireGuard backend.
 - NAT traversal is handled by the outbound connection from the worker
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -121,7 +125,7 @@ Before joining an agent node ensure:
 | OS | Linux (same distros supported as server) |
 | Arch | amd64, arm64, or armv7 |
 | Network | Agent can reach server on **port 6443** (API + multiplexed supervisor) |
-| Firewall | Open TCP 6443 inbound on the server; no inbound needed on worker |
+| Firewall | Server: TCP 6443 from agents. All nodes: UDP 8472 (Flannel VXLAN) and TCP 10250 (kubelet) from the other nodes |
 | Hostname | Unique hostname per node (`hostnamectl set-hostname worker-01`) |
 | Time sync | NTP/chrony synchronized — clock skew > 5 min breaks TLS certificates |
 | No k3s yet | Agent node must **not** already have k3s installed |
@@ -185,7 +189,9 @@ token: "K10abc123::server:def456..."
 node-label:
   - "role=worker"
 EOF
-curl -sfL https://get.k3s.io | sh -
+# The installer picks server or agent from K3S_URL or the command, not from
+# config.yaml. Without K3S_URL, pass "agent" explicitly.
+curl -sfL https://get.k3s.io | sh -s - agent
 ```
 
 What the installer does:
@@ -242,11 +248,11 @@ The complete flow from agent startup to ready node:
 ```mermaid
 sequenceDiagram
     participant W as "Worker (k3s agent)"
-    participant S as "Server (:6444 supervisor)"
-    participant API as "API Server (:6443)"
+    participant S as "Server supervisor (:6443)"
+    participant API as "API Server (via :6443)"
     participant E as "etcd / SQLite"
 
-    W->>S: HTTPS POST /v1-k3s/connect<br/>(X-K3s-Token: <token>)
+    W->>S: HTTPS GET /v1-k3s/connect<br/>(X-K3s-Token: <token>)
     S->>E: Validate token
     E-->>S: Token valid
     S-->>W: 101 WebSocket upgrade
@@ -273,8 +279,9 @@ sequenceDiagram
 k3s bundles containerd as its container runtime — no Docker installation required. Each agent node runs its own containerd instance, configured and managed by k3s.
 
 ```bash
-# View containerd status on agent node
-sudo systemctl status containerd   # (managed by k3s, not as a separate service)
+# containerd has no systemd unit of its own: k3s starts it as a child process
+sudo systemctl status k3s-agent
+pgrep -a containerd
 
 # Interact with containerd directly using crictl
 sudo k3s crictl ps          # list running containers
@@ -378,7 +385,7 @@ The agent's config and data live at:
 /etc/rancher/k3s/config.yaml      # agent configuration
 /var/lib/rancher/k3s/agent/       # agent state: containerd data, kubelet data
 /var/lib/rancher/k3s/agent/containerd/  # container images and layers
-/var/lib/rancher/k3s/agent/pods/  # pod volumes
+/var/lib/kubelet/pods/            # pod volumes (kubelet root dir)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -393,7 +400,7 @@ A systematic approach to diagnosing and fixing agent join failures:
 flowchart TD
     FAIL["Node not Ready / join failed"] --> L1["Check agent logs<br/>journalctl -u k3s-agent"]
     L1 --> E1{"connection refused :6443?"}
-    E1 -->|Yes| FIX1["Open TCP 6443+6444 on server firewall<br/>Verify server IP is correct"]
+    E1 -->|Yes| FIX1["Open TCP 6443 on server firewall<br/>Verify server IP is correct"]
     E1 -->|No| E2{"unauthorized / bad credentials?"}
     E2 -->|Yes| FIX2["Re-copy token from server<br/>/var/lib/rancher/k3s/server/node-token"]
     E2 -->|No| E3{"certificate signed by unknown authority?"}
@@ -407,7 +414,7 @@ Full troubleshooting table:
 
 | Symptom | Likely Cause | Fix |
 |---------|--------------|-----|
-| `connection refused :6443` | Firewall blocking port | Open TCP 6443 and 6444 on server |
+| `connection refused :6443` | Firewall blocking port | Open TCP 6443 on server |
 | `unauthorized: bad credentials` | Wrong or expired token | Re-copy `node-token` from server |
 | Node stays `NotReady` (time skew) | Clock skew > 5 min breaks TLS | `chronyc makestep` then `systemctl restart k3s-agent` |
 | Node stays `NotReady` (flannel) | CNI pods not ready | Wait 60s; `kubectl get pods -n kube-system` |
@@ -458,7 +465,7 @@ kubectl delete node worker-01
 sudo /usr/local/bin/k3s-agent-uninstall.sh
 ```
 
-> **Note:** `k3s-agent-uninstall.sh` also removes: the k3s binary, systemd service, `containerd` state, all cached images, and network interfaces created by k3s. It does **not** delete PersistentVolume data in `/var/lib/rancher/k3s/storage/` — clean that up manually if needed.
+> **Note:** `k3s-agent-uninstall.sh` also removes: the k3s binary, systemd service, `containerd` state, all cached images, and network interfaces created by k3s. It also runs `rm -rf /var/lib/rancher/k3s`, which **destroys any local-path PersistentVolume data** in `/var/lib/rancher/k3s/storage/` on that node. Copy that data off first if you need it.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -509,6 +516,7 @@ kubectl get nodes -o wide -w
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

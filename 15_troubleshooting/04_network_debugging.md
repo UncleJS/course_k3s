@@ -8,13 +8,31 @@
 ## Table of Contents
 1. [Network Troubleshooting Flowchart](#network-troubleshooting-flowchart)
 2. [DNS Debugging In-Cluster](#dns-debugging-in-cluster)
+   - [Basic DNS Resolution Test](#basic-dns-resolution-test)
+   - [DNS with dig (more detail)](#dns-with-dig-more-detail)
+   - [DNS Service Name Formats](#dns-service-name-formats)
+   - [Check CoreDNS Configuration](#check-coredns-configuration)
 3. [Connectivity Testing with netshoot and busybox](#connectivity-testing-with-netshoot-and-busybox)
+   - [netshoot — All-in-one Network Debug Image](#netshoot--all-in-one-network-debug-image)
+   - [busybox — Lightweight Testing](#busybox--lightweight-testing)
 4. [Checking Flannel CNI State](#checking-flannel-cni-state)
+   - [MTU Issues](#mtu-issues)
 5. [Service Endpoint Debugging](#service-endpoint-debugging)
+   - [EndpointSlices (Kubernetes 1.21+)](#endpointslices-kubernetes-121)
+   - [Test Service Cluster IP Directly](#test-service-cluster-ip-directly)
 6. [Traefik Routing Debug](#traefik-routing-debug)
+   - [Check Traefik Status](#check-traefik-status)
+   - [Inspect Traefik Configuration](#inspect-traefik-configuration)
+   - [Debug Routing Issues](#debug-routing-issues)
 7. [iptables / nftables Rules Inspection](#iptables--nftables-rules-inspection)
+   - [Checking Conntrack](#checking-conntrack)
 8. [Checking kube-proxy and Flannel Logs](#checking-kube-proxy-and-flannel-logs)
 9. [Common Network Problems](#common-network-problems)
+   - [Pod-to-Pod Connectivity Failure](#pod-to-pod-connectivity-failure)
+   - [Pod-to-Service Connectivity Failure](#pod-to-service-connectivity-failure)
+   - [External DNS Resolution Failure](#external-dns-resolution-failure)
+   - [High Latency / Packet Loss](#high-latency--packet-loss)
+10. [Further Reading](#further-reading)
 
 ---
 
@@ -22,7 +40,7 @@
 
 ```mermaid
 flowchart TD
-    Start([Network issue reported]) --> Classify{What is failing?}
+    Start([Network issue reported]) --> Classify{"What is failing?"}
 
     Classify -->|Pod cannot reach another pod| PP[Pod-to-Pod]
     Classify -->|Pod cannot reach a Service| PS[Pod-to-Service]
@@ -30,24 +48,24 @@ flowchart TD
     Classify -->|DNS not resolving| DNS[DNS Issue]
 
     PP --> PP1[Check both pods are Running]
-    PP1 --> PP2[kubectl exec pod-a -- ping <pod-b-ip>]
-    PP2 --> PP3{Ping works?}
-    PP3 -->|Yes| PP4[Check app-level connection / port]
+    PP1 --> PP2["kubectl exec pod-a -- ping <pod-b-ip>"]
+    PP2 --> PP3{"Ping works?"}
+    PP3 -->|Yes| PP4["Check app-level connection / port"]
     PP3 -->|No| PP5[Check Flannel CNI logs and state]
     PP5 --> PP6[Check node-to-node network connectivity]
 
-    PS --> PS1[kubectl get endpoints <svc>]
-    PS1 --> PS2{Endpoints populated?}
-    PS2 -->|No| PS3[Fix selector / labels mismatch]
+    PS --> PS1["kubectl get endpoints <svc>"]
+    PS1 --> PS2{"Endpoints populated?"}
+    PS2 -->|No| PS3["Fix selector / labels mismatch"]
     PS2 -->|Yes| PS4[Check kube-proxy iptables or IPVS rules on node]
-    PS4 --> PS5[kubectl exec -- curl <svc-cluster-ip>]
+    PS4 --> PS5["kubectl exec -- curl <svc-cluster-ip>"]
 
     EXT --> EXT1[kubectl get ingress kubectl get svc]
     EXT1 --> EXT2[Check Traefik logs and IngressRoute]
     EXT2 --> EXT3[Check TLS certificate and host header]
 
-    DNS --> DNS1[kubectl exec -- nslookup <svc>]
-    DNS1 --> DNS2{Returns NXDOMAIN?}
+    DNS --> DNS1["kubectl exec -- nslookup <svc>"]
+    DNS1 --> DNS2{"Returns NXDOMAIN?"}
     DNS2 -->|Yes| DNS3[Check CoreDNS pods and ConfigMap]
     DNS2 -->|Timeout| DNS4[Check network to CoreDNS ClusterIP]
 
@@ -188,11 +206,9 @@ k3s uses Flannel as its default CNI (Container Network Interface). Flannel provi
 networking across nodes using a VXLAN overlay.
 
 ```bash
-# Flannel runs as a DaemonSet (embedded in k3s, but also exposes as a pod in some configs)
-kubectl get pods -n kube-system | grep flannel
-
-# Check flannel pod logs
-kubectl logs -n kube-system -l app=flannel --tail=50
+# Flannel is embedded in the k3s process: there is no flannel pod or DaemonSet.
+# Its logs are in the k3s journal (k3s-agent on agent nodes)
+sudo journalctl -u k3s --since "-1h" | grep -i flannel
 
 # Check the flannel network configuration on the node
 cat /run/flannel/subnet.env
@@ -232,10 +248,16 @@ ip link show flannel.1 | grep mtu
 # Test with a large packet
 ping -c3 -M do -s 1400 <pod-ip>  # 1400 bytes + 28 header = 1428
 
-# Fix: Set flannel MTU explicitly in k3s config
-# /etc/rancher/k3s/config.yaml:
-# flannel-iface: eth0
-# flannel-backend: vxlan
+# Fix: flannel takes its MTU from the interface it uses (minus 50 for VXLAN).
+# Point flannel at the right NIC with a config drop-in, then restart k3s
+# (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it
+# in the host network configuration first.
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml > /dev/null <<'EOF'
+flannel-iface: eth0
+flannel-backend: vxlan
+EOF
+sudo systemctl restart k3s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -321,8 +343,10 @@ kubectl logs -n kube-system -l app.kubernetes.io/name=traefik -f
 
 ```bash
 # View the Traefik dashboard (port-forward)
-kubectl port-forward -n kube-system svc/traefik 9000:9000 &
-# Then open http://localhost:9000/dashboard/
+# The traefik Service exposes only 80/443; the dashboard/API entrypoint (8080) is on the pod.
+# The dashboard must be enabled first (see Module 07, ingressRoute.dashboard.enabled).
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
+# Then open http://localhost:8080/dashboard/
 
 # List all IngressRoutes
 kubectl get ingressroutes -A
@@ -347,8 +371,8 @@ openssl s_client -connect my-app.example.com:443 -servername my-app.example.com 
   </dev/null 2>/dev/null | openssl x509 -noout -dates
 
 # Check if Traefik picked up the IngressRoute (via dashboard or API)
-kubectl port-forward -n kube-system svc/traefik 9000:9000 &
-curl http://localhost:9000/api/rawdata | jq '.routers | keys[]'
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
+curl http://localhost:8080/api/rawdata | jq '.routers | keys[]'
 
 # Traefik access log (if enabled)
 kubectl logs -n kube-system -l app.kubernetes.io/name=traefik | grep 404
@@ -413,9 +437,6 @@ sudo journalctl -u k3s | grep -i "proxy\|iptables\|service"
 
 # On agent nodes:
 sudo journalctl -u k3s-agent | grep -i flannel
-
-# Check Flannel pod logs (if running as separate pods)
-kubectl logs -n kube-system -l k8s-app=flannel --tail=50
 
 # Check the Flannel subnet configuration
 cat /run/flannel/subnet.env

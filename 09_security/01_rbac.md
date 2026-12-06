@@ -9,17 +9,25 @@
 - [Overview](#overview)
 - [What is RBAC?](#what-is-rbac)
 - [RBAC Components](#rbac-components)
+  - [Rule anatomy](#rule-anatomy)
 - [Roles vs ClusterRoles](#roles-vs-clusterroles)
+  - [Built-in ClusterRoles](#built-in-clusterroles)
 - [RoleBindings vs ClusterRoleBindings](#rolebindings-vs-clusterrolebindings)
 - [ServiceAccounts](#serviceaccounts)
+  - [Creating and using a ServiceAccount](#creating-and-using-a-serviceaccount)
 - [Practical Examples](#practical-examples)
   - [Read-Only User](#read-only-user)
   - [CI/CD Deployer](#cicd-deployer)
   - [Namespace Admin](#namespace-admin)
 - [kubectl auth can-i](#kubectl-auth-can-i)
 - [Auditing Permissions](#auditing-permissions)
+  - [rakkess — access matrix](#rakkess--access-matrix)
+  - [rbac-lookup](#rbac-lookup)
+  - [kubectl get rolebindings / clusterrolebindings](#kubectl-get-rolebindings--clusterrolebindings)
 - [Least-Privilege Patterns](#least-privilege-patterns)
+  - [Wildcard anti-patterns to avoid](#wildcard-anti-patterns-to-avoid)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -40,7 +48,7 @@ RBAC was promoted to stable in Kubernetes 1.8 and is enabled by default in k3s. 
 ```mermaid
 flowchart LR
     subgraph Subjects
-        U[User / Group]
+        U["User / Group"]
         SA[ServiceAccount]
     end
 
@@ -119,7 +127,7 @@ Common verbs:
 ```mermaid
 graph TD
     subgraph "Namespace: production"
-        R[Role deploy-manager can manage Deployments in 'production' only]
+        R["Role deploy-manager can manage Deployments in 'production' only"]
     end
 
     subgraph "Cluster-wide"
@@ -166,18 +174,18 @@ kubectl describe clusterrole edit
 ```mermaid
 flowchart TD
     subgraph "Option A — namespace-scoped"
-        SA1[ServiceAccount ci-bot] -->|RoleBinding in 'production'| R1[Role deploy-manager in 'production']
-        R1 --> EFF1[Effect: ci-bot can manage Deployments in production ONLY]
+        SA1[ServiceAccount ci-bot] -->|"RoleBinding in 'production'"| R1["Role deploy-manager in 'production'"]
+        R1 --> EFF1["Effect: ci-bot can manage Deployments in production ONLY"]
     end
 
     subgraph "Option B — cluster-scoped with ClusterRole"
         SA2[ServiceAccount ci-bot] -->|ClusterRoleBinding| CR1[ClusterRole deploy-manager]
-        CR1 --> EFF2[Effect: ci-bot can manage Deployments in ALL namespaces]
+        CR1 --> EFF2["Effect: ci-bot can manage Deployments in ALL namespaces"]
     end
 
     subgraph "Option C — reuse ClusterRole namespace-scoped"
-        SA3[ServiceAccount ci-bot] -->|RoleBinding in 'production'| CR2[ClusterRole deploy-manager]
-        CR2 --> EFF3[Effect: ci-bot can manage Deployments in production ONLY but role definition is reusable]
+        SA3[ServiceAccount ci-bot] -->|"RoleBinding in 'production'"| CR2[ClusterRole deploy-manager]
+        CR2 --> EFF3["Effect: ci-bot can manage Deployments in production ONLY but role definition is reusable"]
     end
 ```
 
@@ -192,7 +200,7 @@ flowchart TD
 
 ## ServiceAccounts
 
-Every pod runs as a ServiceAccount. If you don't specify one, it uses the `default` ServiceAccount in its namespace. The `default` ServiceAccount has no RBAC permissions beyond the built-in view of its own namespace in some clusters — but in k3s it starts with zero extra permissions.
+Every pod runs as a ServiceAccount. If you don't specify one, it uses the `default` ServiceAccount in its namespace. In k3s, as in upstream Kubernetes, the `default` ServiceAccount gets no namespace permissions. Like every ServiceAccount it is in the `system:serviceaccounts` and `system:authenticated` groups, so it keeps the built-in discovery and self-review rights (`system:discovery`, `system:basic-user`, `system:public-info-viewer`) and nothing more.
 
 ```mermaid
 sequenceDiagram
@@ -376,8 +384,12 @@ kubectl krew install rbac-lookup
 kubectl rbac-lookup alice
 kubectl rbac-lookup system:serviceaccount:production:ci-bot
 
-# Find who has access to secrets
-kubectl rbac-lookup -k secrets
+# Show only ServiceAccount subjects (-k filters by subject kind, not resource)
+kubectl rbac-lookup -k serviceaccount
+
+# Find who can read secrets: rbac-lookup cannot search by resource,
+# so use the who-can plugin (kubectl krew install who-can)
+kubectl who-can get secrets -n production
 ```
 
 ### kubectl get rolebindings / clusterrolebindings
@@ -402,15 +414,15 @@ kubectl get clusterrolebindings -o json | \
 
 ```mermaid
 flowchart TD
-    START([Design an access policy]) --> Q1{Does the subject need cluster-wide access?}
-    Q1 -->|No| Q2{Does it need write access?}
-    Q1 -->|Yes| Q3{To non-namespaced resources only?}
-    Q2 -->|No| USE_VIEW[Use built-in ClusterRole: view bound with RoleBinding]
-    Q2 -->|Yes| Q4{Full namespace control?}
-    Q4 -->|Yes| USE_ADMIN[Use built-in ClusterRole: admin bound with RoleBinding]
+    START([Design an access policy]) --> Q1{"Does the subject need cluster-wide access?"}
+    Q1 -->|No| Q2{"Does it need write access?"}
+    Q1 -->|Yes| Q3{"To non-namespaced resources only?"}
+    Q2 -->|No| USE_VIEW["Use built-in ClusterRole: view bound with RoleBinding"]
+    Q2 -->|Yes| Q4{"Full namespace control?"}
+    Q4 -->|Yes| USE_ADMIN["Use built-in ClusterRole: admin bound with RoleBinding"]
     Q4 -->|No| CUSTOM[Write a custom ClusterRole with minimal verbs]
-    Q3 -->|Yes| CRB_NODE[ClusterRoleBinding to custom ClusterRole for nodes/PVs only]
-    Q3 -->|No| DANGER[⚠ Review carefully — cluster-admin is almost never appropriate]
+    Q3 -->|Yes| CRB_NODE["ClusterRoleBinding to custom ClusterRole for nodes/PVs only"]
+    Q3 -->|No| DANGER["⚠ Review carefully — cluster-admin is almost never appropriate"]
     CUSTOM --> BIND[RoleBinding in target namespace]
 ```
 
@@ -487,6 +499,7 @@ See [`labs/rbac-role.yaml`](labs/rbac-role.yaml) for the full manifest.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

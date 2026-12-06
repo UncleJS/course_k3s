@@ -10,10 +10,20 @@
 
 - [StorageClass Operations](#storageclass-operations)
 - [PV / PVC Lifecycle](#pv--pvc-lifecycle)
+  - [PV States](#pv-states)
+  - [Reclaim Policies](#reclaim-policies)
+  - [PV / PVC Commands](#pv--pvc-commands)
 - [Dynamic Provisioning Templates](#dynamic-provisioning-templates)
+  - [local-path PVC (k3s built-in)](#local-path-pvc-k3s-built-in)
+  - [Longhorn PVC](#longhorn-pvc)
+  - [ReadWriteMany PVC (Longhorn RWX)](#readwritemany-pvc-longhorn-rwx)
+  - [Static PV + PVC (manual bind)](#static-pv--pvc-manual-bind)
 - [PVC Resize Procedure](#pvc-resize-procedure)
 - [Volume Debug Commands](#volume-debug-commands)
 - [Longhorn Quick Reference](#longhorn-quick-reference)
+  - [Install](#install)
+  - [Access UI](#access-ui)
+  - [Longhorn Operations](#longhorn-operations)
 - [Common PVC Issues](#common-pvc-issues)
 
 ---
@@ -101,8 +111,9 @@ kubectl get pv -o jsonpath='{range .items[?(@.spec.claimRef.name=="<pvc-name>")]
 # Delete PVC
 kubectl delete pvc <name>
 
-# Force delete stuck PVC (remove finalizer)
-kubectl patch pvc <name> -p '{"metadata":{"finalizers":null}}'
+# Force delete stuck PVC (remove finalizer). Only when no Pod uses it any more:
+# removing pvc-protection while a Pod still mounts the volume is unsafe
+kubectl patch pvc <name> --type=merge -p '{"metadata":{"finalizers":null}}'
 
 # Delete PV
 kubectl delete pv <name>
@@ -287,17 +298,31 @@ kubectl get storageclass
 # Port-forward to Longhorn UI
 kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
 
-# Create ingress for Longhorn UI
+# Basic-auth secret for Traefik (htpasswd-format "users" key)
+kubectl -n longhorn-system create secret generic longhorn-basic-auth \
+  --from-literal=users="admin:$(openssl passwd -apr1 'change-me')"
+
+# Ingress for Longhorn UI, protected by a Traefik basicAuth Middleware
 kubectl apply -f - <<'EOF'
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: longhorn-auth
+  namespace: longhorn-system
+spec:
+  basicAuth:
+    secret: longhorn-basic-auth
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: longhorn-ingress
   namespace: longhorn-system
   annotations:
-    nginx.ingress.kubernetes.io/auth-type: basic
-    nginx.ingress.kubernetes.io/auth-secret: longhorn-basic-auth
+    # <namespace>-<middleware name>@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: longhorn-system-longhorn-auth@kubernetescrd
 spec:
+  ingressClassName: traefik
   rules:
     - host: longhorn.example.com
       http:
@@ -371,7 +396,7 @@ EOF
 | PVC stuck in `Pending` | `WaitForFirstConsumer` binding | SC waits for pod; create pod referencing PVC |
 | PVC stuck in `Pending` | Insufficient disk space | Check node disk with `df -h` |
 | PVC stuck in `Terminating` | Pod still using volume | Delete pod first, then PVC |
-| PVC stuck in `Terminating` | Finalizer not removed | `kubectl patch pvc <name> -p '{"metadata":{"finalizers":null}}'` |
+| PVC stuck in `Terminating` | Finalizer not removed | `kubectl patch pvc <name> --type=merge -p '{"metadata":{"finalizers":null}}'` (only if no Pod uses it) |
 | Pod stuck in `ContainerCreating` | Volume not mounted | `kubectl describe pod` → check Events for mount errors |
 | `FailedMount` error | PV on wrong node | Check nodeAffinity; delete PVC and let re-provision |
 | Read-only filesystem | App writing to RO mount | Check `readOnlyRootFilesystem` in SecurityContext |

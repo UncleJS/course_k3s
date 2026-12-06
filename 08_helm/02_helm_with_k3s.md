@@ -8,23 +8,39 @@
 ## Table of Contents
 - [Overview](#overview)
 - [k3s Built-in Helm Controller](#k3s-built-in-helm-controller)
+  - [Viewing Helm Controller Activity](#viewing-helm-controller-activity)
+  - [How k3s Bootstraps Its Own Components](#how-k3s-bootstraps-its-own-components)
 - [HelmChart CRD — Declarative Chart Installation](#helmchart-crd--declarative-chart-installation)
+  - [HelmChart Spec Reference](#helmchart-spec-reference)
+  - [Watching the Installation](#watching-the-installation)
+  - [Updating a HelmChart](#updating-a-helmchart)
 - [HelmChartConfig CRD — Customising Built-in Charts](#helmchartconfig-crd--customising-built-in-charts)
+  - [Customising Traefik (Real Example)](#customising-traefik-real-example)
 - [Auto-deploy Manifests from server/manifests](#auto-deploy-manifests-from-servermanifests)
+  - [Using server/manifests for Bootstrap](#using-servermanifests-for-bootstrap)
+  - [Important Behaviour Notes](#important-behaviour-notes)
 - [Helm vs HelmChart CRD: When to Use Each](#helm-vs-helmchart-crd-when-to-use-each)
 - [Deploying Applications with Helm CLI](#deploying-applications-with-helm-cli)
+  - [Complete Example: Prometheus Stack](#complete-example-prometheus-stack)
 - [Managing Values and Upgrades](#managing-values-and-upgrades)
+  - [Values Hierarchy](#values-hierarchy)
+  - [Upgrade Strategies](#upgrade-strategies)
+  - [Helm Release Secrets](#helm-release-secrets)
 - [Private Chart Repositories](#private-chart-repositories)
+  - [Private Repo in HelmChart CRD](#private-repo-in-helmchart-crd)
 - [OCI Chart Registries](#oci-chart-registries)
+  - [OCI Chart in HelmChart CRD](#oci-chart-in-helmchart-crd)
 - [Helm and GitOps](#helm-and-gitops)
 - [Troubleshooting Helm Releases in k3s](#troubleshooting-helm-releases-in-k3s)
+  - [Common Issues](#common-issues)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
 ## Overview
 
-k3s ships with a built-in **Helm Controller** — a Kubernetes operator that watches for `HelmChart` Custom Resources and automatically installs or upgrades the referenced charts using `helm`. This is exactly how k3s itself deploys its built-in components: Traefik, Flannel's CNI config, and the ServiceLB controller are all managed this way.
+k3s ships with a built-in **Helm Controller** — a Kubernetes operator that watches for `HelmChart` Custom Resources and automatically installs or upgrades the referenced charts using `helm`. This is exactly how k3s itself deploys Traefik (the `traefik` and `traefik-crd` HelmCharts). The other packaged components are different: CoreDNS, local-storage and metrics-server are plain manifests in `/var/lib/rancher/k3s/server/manifests/`, and Flannel and ServiceLB are built into the k3s binary.
 
 Understanding the k3s Helm integration gives you two complementary paths for managing charts:
 
@@ -126,7 +142,7 @@ apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
   name: my-podinfo
-  namespace: kube-system    # MUST be kube-system — controller only watches here
+  namespace: kube-system    # convention; any namespace works
 spec:
   repo: https://stefanprodan.github.io/podinfo
   chart: podinfo
@@ -143,7 +159,7 @@ spec:
         memory: 128Mi
 ```
 
-> **Namespace requirement:** The `HelmChart` resource itself **must** live in `kube-system`. The `targetNamespace` field controls where the Helm release is installed.
+> **Namespace:** The `HelmChart` resource can live in any namespace; `kube-system` is only the usual convention. Secrets it references (`authSecret`, `valuesSecrets`, ...) must be in the same namespace as the `HelmChart`. The `targetNamespace` field controls where the Helm release is installed.
 
 ### HelmChart Spec Reference
 
@@ -158,7 +174,7 @@ spec:
 | `set` | Additional `--set` overrides (map) | — |
 | `jobImage` | Override the klipper-helm image | bundled |
 | `timeout` | Helm operation timeout | `5m0s` |
-| `helmVersion` | Force Helm v2 or v3 | `v3` |
+| `helmVersion` | Helm version; only `v3` is supported | `v3` |
 | `backOffLimit` | Job retry limit | `1000` |
 
 ### Watching the Installation
@@ -218,18 +234,22 @@ metadata:
   namespace: kube-system
 spec:
   valuesContent: |-
-    # Enable access logs
+    # Enable access logs (without filePath they go to the container's stdout,
+    # which needs no extra volume; a filePath needs a writable mounted volume)
     logs:
       access:
         enabled: true
         format: json
-        filePath: /data/log/traefik-access.log
 
     # Redirect HTTP to HTTPS globally
     ports:
       web:
-        redirectTo:
-          port: websecure
+        http:
+          redirections:
+            entryPoint:
+              to: websecure
+              scheme: https
+              permanent: true
 
     # Set resource limits
     resources:
@@ -244,10 +264,6 @@ spec:
     metrics:
       prometheus:
         entryPoint: traefik
-
-    # Additional arguments
-    additionalArguments:
-    - "--providers.kubernetesingress.ingressendpoint.publishedservice=kube-system/traefik"
 ```
 
 ```bash
@@ -327,7 +343,7 @@ k3s detects the file within seconds and begins the installation. No `kubectl` co
 |-----------|---------|
 | **File added** | Resources are created immediately |
 | **File modified** | Resources are updated (`kubectl apply` semantics) |
-| **File deleted** | Resources are **NOT** automatically deleted — you must run `helm uninstall` manually |
+| **File deleted** | Resources are **NOT** deleted: the `HelmChart` stays, so the release stays. Delete the `HelmChart` with `kubectl delete helmchart <name> -n kube-system` and the controller uninstalls the release. Do not use `helm uninstall` while the `HelmChart` exists: the controller reinstalls it |
 | **Idempotent** | Re-applying an unchanged file is safe (no-op) |
 | **Ordering** | Files are applied alphabetically — prefix with `00_`, `01_` etc. if ordering matters |
 
@@ -448,11 +464,13 @@ flowchart LR
 Multiple `--values` files are merged left to right:
 
 ```bash
+# base-values.yaml is applied first, env-prod-values.yaml overrides it,
+# and --set has the highest priority
 helm upgrade prometheus prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
-  --values base-values.yaml \       # Applied first
-  --values env-prod-values.yaml \   # Overrides base
-  --set grafana.adminPassword=newpass  # Highest priority
+  --values base-values.yaml \
+  --values env-prod-values.yaml \
+  --set grafana.adminPassword=newpass
 ```
 
 ### Upgrade Strategies
@@ -489,9 +507,10 @@ Helm stores each release revision as a Kubernetes Secret in the release namespac
 # View release secrets
 kubectl get secrets -n monitoring -l owner=helm
 
-# The most recent release is the current state
+# The most recent release is the current state.
+# The release is base64-encoded twice (Secret data + Helm's own encoding), then gzipped.
 kubectl get secret sh.helm.release.v1.prometheus.v3 -n monitoring \
-  -o jsonpath='{.data.release}' | base64 -d | gzip -d | python3 -m json.tool | less
+  -o jsonpath='{.data.release}' | base64 -d | base64 -d | gzip -d | jq . | less
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -560,9 +579,9 @@ Helm 3.8+ supports OCI (Open Container Initiative) registries. Charts are stored
 
 ```bash
 # Log in to the OCI registry
-helm registry login ghcr.io \
+cat ~/.github-token | helm registry login ghcr.io \
   --username your-github-user \
-  --password "$(cat ~/.github-token)"
+  --password-stdin
 
 # Pull and install in one step (no repo add needed)
 helm install my-app oci://ghcr.io/myorg/charts/myapp --version 1.2.3
@@ -835,12 +854,15 @@ sudo sed -i 's/replicaCount: 1/replicaCount: 2/' \
 # ── Cleanup ─────────────────────────────────────────────────────────
 helm uninstall helm-demo -n helm-demo
 kubectl delete helmchart crd-demo-podinfo -n kube-system
+# Deleting the file does not remove anything, so also delete the HelmChart.
+# The controller then uninstalls the release (helm uninstall would be undone).
 sudo rm /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml
-helm uninstall manifest-demo-podinfo -n manifest-demo   # File deletion doesn't auto-uninstall!
+kubectl delete helmchart manifest-demo-podinfo -n kube-system
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

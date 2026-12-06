@@ -8,13 +8,33 @@
 - [Overview](#overview)
 - [Default Allow-All Behaviour](#default-allow-all-behaviour)
 - [How NetworkPolicy Works Under the Hood](#how-networkpolicy-works-under-the-hood)
+  - [Enforcement Mechanisms by CNI](#enforcement-mechanisms-by-cni)
 - [NetworkPolicy Enforcement on k3s](#networkpolicy-enforcement-on-k3s)
+  - [How to check if NetworkPolicy is enforced](#how-to-check-if-networkpolicy-is-enforced)
+  - [If enforcement is disabled or you need an advanced dataplane](#if-enforcement-is-disabled-or-you-need-an-advanced-dataplane)
 - [NetworkPolicy Spec Anatomy](#networkpolicy-spec-anatomy)
+  - [Key semantics](#key-semantics)
+  - [AND vs OR for combined selectors](#and-vs-or-for-combined-selectors)
 - [The Default-Deny Pattern](#the-default-deny-pattern)
+  - [Why start with deny-all?](#why-start-with-deny-all)
 - [Ingress Policies](#ingress-policies)
+  - [Pattern 1 — Allow from same namespace](#pattern-1--allow-from-same-namespace)
+  - [Pattern 2 — Allow from specific namespace](#pattern-2--allow-from-specific-namespace)
+  - [Pattern 3 — Allow from ingress controller](#pattern-3--allow-from-ingress-controller)
+  - [Pattern 4 — Allow from specific pod label (cross-namespace)](#pattern-4--allow-from-specific-pod-label-cross-namespace)
 - [Egress Policies](#egress-policies)
+  - [Pattern 1 — Allow DNS (critical — always add this first)](#pattern-1--allow-dns-critical--always-add-this-first)
+  - [Pattern 2 — Allow egress to a specific service](#pattern-2--allow-egress-to-a-specific-service)
+  - [Pattern 3 — Allow egress to an external IP range](#pattern-3--allow-egress-to-an-external-ip-range)
+  - [Pattern 4 — Block all egress except DNS](#pattern-4--block-all-egress-except-dns)
 - [Namespace Selector vs Pod Selector](#namespace-selector-vs-pod-selector)
+  - [When to use `namespaceSelector`](#when-to-use-namespaceselector)
+  - [When to use `podSelector`](#when-to-use-podselector)
+  - [AND vs OR — the critical distinction](#and-vs-or--the-critical-distinction)
+  - [Common Mistakes](#common-mistakes)
 - [CNI Compatibility — When to Replace Flannel](#cni-compatibility--when-to-replace-flannel)
+  - [Switching to Canal (for Calico's richer policy model)](#switching-to-canal-for-calicos-richer-policy-model)
+  - [Switching to Calico (for advanced policy or eBPF)](#switching-to-calico-for-advanced-policy-or-ebpf)
 - [Allow Specific Ingress](#allow-specific-ingress)
 - [Allow Specific Egress](#allow-specific-egress)
 - [Namespace Isolation](#namespace-isolation)
@@ -24,9 +44,17 @@
   - [Block Egress to Internet](#block-egress-to-internet)
   - [Allow DNS](#allow-dns)
 - [Testing NetworkPolicy](#testing-networkpolicy)
+  - [Deploy a test pod](#deploy-a-test-pod)
+  - [Testing ingress with curl](#testing-ingress-with-curl)
+  - [Testing with netcat](#testing-with-netcat)
+  - [Using tcpdump to observe drops](#using-tcpdump-to-observe-drops)
+  - [Systematic verification checklist](#systematic-verification-checklist)
 - [NetworkPolicy Limitations](#networkpolicy-limitations)
+  - [What NetworkPolicy cannot do](#what-networkpolicy-cannot-do)
+  - [The service mesh gap](#the-service-mesh-gap)
 - [Writing a NetworkPolicy — Decision Tree](#writing-a-networkpolicy--decision-tree)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -113,8 +141,8 @@ sequenceDiagram
         K->>PodB: forward packet
         PodB-->>Pod: response
     else Policy blocks traffic
-        K->>Pod: drop packet (no response)
-        Note over Pod: connection times out
+        K->>Pod: drop or reject packet
+        Note over Pod: connection times out (drop) or fails fast (reject)
     end
 ```
 
@@ -148,17 +176,20 @@ The built-in controller can be turned off with `--disable-network-policy` at ins
 ### How to check if NetworkPolicy is enforced
 
 ```bash
-# Check which CNI is running
-kubectl get pods -n kube-system -o wide | grep -E 'flannel|canal|calico|cilium|weave'
+# Check which CNI is running. k3s's Flannel is built into the k3s binary,
+# so it has no pods; only a pod-based CNI (canal, calico, cilium) shows here.
+kubectl get pods -n kube-system -o wide | grep -E 'canal|calico|cilium|weave' \
+  || echo "No CNI pods: the embedded Flannel is in use"
 
-# Check the CNI config on a node
-sudo cat /etc/cni/net.d/*.conflist | grep -i type
+# Check the CNI config on a node (k3s keeps it under its own data dir)
+sudo cat /var/lib/rancher/k3s/agent/etc/cni/net.d/*.conflist | grep -i type
 
 # Quick test: apply a deny-all policy and verify it is enforced
 kubectl create namespace netpol-test
-kubectl run server --image=nginx:1.30-alpine -n netpol-test
+# --expose also creates a Service named "server", so http://server resolves
+kubectl run server --image=nginx:1.30-alpine -n netpol-test --expose --port=80
 kubectl run client --image=busybox:1.38 -n netpol-test -- sleep 3600
-kubectl wait --for=condition=ready pod/server -n netpol-test
+kubectl wait --for=condition=ready pod/server pod/client -n netpol-test --timeout=120s
 
 # Before policy: should succeed
 kubectl exec -n netpol-test client -- wget -q -O- --timeout=3 http://server 2>&1 | head -1
@@ -195,8 +226,11 @@ curl -sfL https://get.k3s.io | sh -s - \
   --flannel-backend=none \
   --disable-network-policy
 
-# Install Canal (Flannel networking + Calico policy engine)
-kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/canal.yaml
+# Install Canal (Flannel networking + Calico policy engine).
+# canal.yaml defaults to the 10.244.0.0/16 pod network; k3s uses 10.42.0.0/16.
+curl -fsSLo canal.yaml https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml
+sed -i 's#10.244.0.0/16#10.42.0.0/16#' canal.yaml
+kubectl apply -f canal.yaml
 
 # Verify Canal is running
 kubectl get pods -n kube-system -l k8s-app=canal
@@ -656,8 +690,11 @@ curl -sfL https://get.k3s.io | sh -s - \
   --flannel-backend=none \
   --disable-network-policy
 
-# Install Canal
-kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/canal.yaml
+# Install Canal.
+# canal.yaml defaults to the 10.244.0.0/16 pod network; k3s uses 10.42.0.0/16.
+curl -fsSLo canal.yaml https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/canal.yaml
+sed -i 's#10.244.0.0/16#10.42.0.0/16#' canal.yaml
+kubectl apply -f canal.yaml
 
 # Verify Canal is running
 kubectl get pods -n kube-system -l k8s-app=canal
@@ -671,8 +708,9 @@ curl -sfL https://get.k3s.io | sh -s - \
   --flannel-backend=none \
   --disable-network-policy
 
-# Install Calico operator
-kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/tigera-operator.yaml
+# Install the Calico operator CRDs, then the operator
+kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/operator-crds.yaml
+kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml
 
 # Apply installation config
 kubectl apply -f - <<EOF
@@ -681,12 +719,18 @@ kind: Installation
 metadata:
   name: default
 spec:
-  cniPlugin: Calico
   calicoNetwork:
+    containerIPForwarding: Enabled   # required on k3s (Calico's k3s guide)
     ipPools:
-      - cidr: 10.42.0.0/16   # match k3s default pod CIDR
+      - name: default-ipv4-ippool
+        cidr: 10.42.0.0/16           # match k3s default pod CIDR
         encapsulation: VXLAN
+        natOutgoing: Enabled
+        nodeSelector: all()
 EOF
+
+# Watch the operator roll out Calico
+kubectl get tigerastatus -w
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -912,7 +956,8 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # Allow intra-cluster traffic (pod-to-pod)
+    # Allow traffic to pods in this namespace
+    # (a podSelector without a namespaceSelector means the same namespace only)
     - to:
         - podSelector: {}
     # Allow DNS (required for name resolution)
@@ -970,7 +1015,7 @@ Applying a NetworkPolicy is not enough — you must verify it actually works. Us
 ```bash
 # Deploy netshoot as a debug pod
 kubectl run netshoot \
-  --image=nicolaka/netshoot \
+  --image=nicolaka/netshoot:v0.17 \
   --namespace=my-app \
   --rm -it \
   -- bash
@@ -1000,12 +1045,13 @@ nc -zv database-svc 5432 && echo "OPEN" || echo "BLOCKED"
 ### Using tcpdump to observe drops
 
 ```bash
-# On a node, watch for dropped packets in iptables
-# (requires host network access or running as root on the node)
-sudo iptables -L FORWARD -n --line-numbers | grep DROP
+# On a node, list the policy chains of k3s's built-in controller (kube-router).
+# It blocks with REJECT, not DROP, so grep for its chains instead of "DROP".
+# (requires root on the node)
+sudo iptables -S | grep -E 'KUBE-ROUTER|KUBE-NWPLCY' | head -40
 
-# Watch kernel drop counters
-watch -n1 'sudo iptables -L FORWARD -nv | grep DROP'
+# Watch the packet counters of the REJECT rules
+watch -n1 'sudo iptables -L -nv | grep -E "Chain KUBE-NWPLCY|REJECT"'
 ```
 
 ### Systematic verification checklist
@@ -1048,7 +1094,7 @@ NetworkPolicy is a powerful tool but it has real limits you need to know before 
 | Policy for node-to-pod traffic | Nodes bypass pod-level NetworkPolicy | NodeRestriction admission + firewall |
 | Egress to `hostNetwork` pods | `hostNetwork` pods use the node IP | Host-level firewall (iptables, nftables) |
 | Logging allowed/denied connections | NetworkPolicy has no audit log | Cilium Hubble, Calico flow logs |
-| Rate limiting or connection limits | L4 only, no stateful connection tracking | Service mesh sidecar or API gateway |
+| Rate limiting or connection limits | NetworkPolicy has no rate or connection-count fields | Service mesh sidecar or API gateway |
 | TLS certificate validation | NetworkPolicy is transport-agnostic | cert-manager + service mesh |
 | Policy between services in same pod | Containers in the same pod share a network namespace | Container isolation requires separate pods |
 
@@ -1148,6 +1194,7 @@ See [`labs/network-policy-deny-all.yaml`](labs/network-policy-deny-all.yaml) for
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

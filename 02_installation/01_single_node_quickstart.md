@@ -8,15 +8,24 @@
 ## Table of Contents
 
 - [Prerequisites](#prerequisites)
+  - [Supported Operating Systems](#supported-operating-systems)
+  - [Installation decision tree](#installation-decision-tree)
 - [Installation Methods](#installation-methods)
 - [Method 1: Official Installer Script](#method-1-official-installer-script)
+  - [Watch the install happen](#watch-the-install-happen)
 - [What the Install Script Does](#what-the-install-script-does)
+  - [Step-by-Step Breakdown](#step-by-step-breakdown)
 - [Method 2: Manual Binary Install](#method-2-manual-binary-install)
 - [Configure kubectl Access](#configure-kubectl-access)
 - [Accessing the Cluster Remotely](#accessing-the-cluster-remotely)
+  - [Using Multiple Kubeconfigs](#using-multiple-kubeconfigs)
 - [Verifying the Installation](#verifying-the-installation)
 - [Understanding the Default Configuration](#understanding-the-default-configuration)
+  - [What Runs by Default](#what-runs-by-default)
+  - [Important File Locations](#important-file-locations)
+  - [Auto-Deploying Manifests](#auto-deploying-manifests)
 - [First kubectl Commands](#first-kubectl-commands)
+  - [Expected Output Walkthrough](#expected-output-walkthrough)
 - [Deploy Your First App](#deploy-your-first-app)
 - [Uninstalling k3s](#uninstalling-k3s)
 - [Common Pitfalls](#common-pitfalls)
@@ -47,7 +56,7 @@ free -h
 df -h /
 
 # Check cgroup support
-stat -fc %T /sys/fs/cgroup/
+stat -fc %T /sys/fs/cgroup/   # must print "cgroup2fs": k3s v1.35+ needs cgroup v2
 
 # Swap guidance: recommended to disable for predictable behavior.
 # Older k3s/kubelet versions require swap off.
@@ -103,7 +112,6 @@ k3s can be installed several ways:
 | Installer script | Most users | Automatic, handles systemd | Requires internet |
 | Manual binary | Air-gap, custom | Full control | More steps |
 | k3sup (third party) | Multi-node automation | Fast for clusters | Requires SSH |
-| Helm (k3s-io/k3s) | GitOps install | Declarative | Complex |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -265,7 +273,14 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable k3s
 sudo systemctl start k3s
+
+# 6. Create the kubectl, crictl and ctr links (the installer script does this for you)
+for cmd in kubectl crictl ctr; do
+  sudo ln -sf /usr/local/bin/k3s "/usr/local/bin/${cmd}"
+done
 ```
+
+> **Note:** The manual method does not create `/usr/local/bin/k3s-uninstall.sh`. If you want the uninstall script and the links without downloading again, run the installer against the binary you placed: `curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true sh -`. The installer rewrites `/etc/systemd/system/k3s.service` and its env file, so move any flags from your hand-written unit into `/etc/rancher/k3s/config.yaml` first.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -276,9 +291,11 @@ sudo systemctl start k3s
 By default, the kubeconfig requires root. Configure user access:
 
 ```bash
-# Option A: Set KUBECONFIG env var (reads /etc/rancher/k3s/k3s.yaml)
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-kubectl get nodes
+# Option A: Use sudo (k3s.yaml is root:root, mode 600)
+sudo k3s kubectl get nodes
+# On RHEL-family systems sudo's secure_path leaves out /usr/local/bin, so
+# "sudo k3s" says "command not found". Use the full path there:
+sudo /usr/local/bin/k3s kubectl get nodes
 
 # Option B: Make kubeconfig world-readable (not recommended for shared systems)
 sudo chmod 644 /etc/rancher/k3s/k3s.yaml
@@ -304,14 +321,15 @@ kubectl get nodes
 
 ## Accessing the Cluster Remotely
 
-By default, k3s binds the API server on `127.0.0.1:6443` and the kubeconfig uses that address. To access the cluster from a remote machine, you need to update the kubeconfig to use the server's public IP.
+By default, the k3s API server listens on **all interfaces** on port 6443, but the generated kubeconfig points at `https://127.0.0.1:6443`. To access the cluster from a remote machine, copy the kubeconfig and change the server address to the server's IP. Because the API is reachable from the network, keep port 6443 firewalled to trusted hosts.
 
 ```bash
-# On the k3s server — get the kubeconfig
-sudo cat /etc/rancher/k3s/k3s.yaml
+# On the k3s server — make a copy your user can read (k3s.yaml is root-only)
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/k3s-config
 
-# Copy it to your local machine, then replace 127.0.0.1 with the server's IP:
-scp user@server:/etc/rancher/k3s/k3s.yaml ~/.kube/k3s-config
+# On your local machine — copy it, then replace 127.0.0.1 with the server's IP:
+scp user@server:~/k3s-config ~/.kube/k3s-config
+ssh user@server 'rm ~/k3s-config'
 sed -i 's/127.0.0.1/<SERVER_PUBLIC_IP>/' ~/.kube/k3s-config
 export KUBECONFIG=~/.kube/k3s-config
 kubectl get nodes
@@ -488,7 +506,7 @@ Run these ten commands immediately after installation to orient yourself in the 
 ```bash
 # 1. What version is running?
 kubectl version
-# Client Version: v1.37.3
+# Client Version: v1.37.3+k3s1
 # Server Version: v1.37.3+k3s1
 
 # 2. What nodes are in the cluster?
@@ -609,13 +627,13 @@ For full uninstall guidance (pre-flight backups, multi-node tear-down order, man
 |---------|---------|-----|
 | Swap configuration mismatch | `kubelet` startup errors on older versions | Disable swap with `sudo swapoff -a` or configure kubelet swap behavior for your k3s version |
 | Firewall blocking 6443 | `kubectl` connection refused | Open TCP 6443: `sudo ufw allow 6443/tcp` |
-| SELinux enforcing | Pods crash, permission denied in logs | `sudo setenforce 0` or install k3s SELinux policy |
-| cgroup v1 without memory accounting | Pods OOMKilled | Add `cgroup_enable=memory swapaccount=1` to grub cmdline |
+| SELinux enforcing without policy | Pods crash, permission denied in logs | Install the `k3s-selinux` policy package (the installer does this on RHEL-family hosts); keep SELinux enforcing |
+| cgroup v1 host | kubelet refuses to start (k3s v1.35+ needs cgroup v2) | Boot with cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) or use a newer distro |
 | Low disk space | Pods fail to pull images, API errors | Ensure 5 GB free on the partition with `/var/lib/rancher` |
 | Kubeconfig permissions | `kubectl` permission denied | `sudo chmod 644 /etc/rancher/k3s/k3s.yaml` or copy to `~/.kube/config` |
 | Wrong server IP in kubeconfig | `kubectl` times out from remote | Edit kubeconfig: replace `127.0.0.1` with the server's real IP |
 | Missing TLS SAN for remote access | x509 certificate error | Add `--tls-san <IP>` and rotate certs |
-| Port 6443 not in TLS certificate | TLS handshake fails | Always add external IPs to `--tls-san` before remote access |
+| Hostname or load-balancer address not in TLS certificate | x509 error when you connect by DNS name or through a load balancer | Add every name and address clients use to `--tls-san` before remote access |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

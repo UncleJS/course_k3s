@@ -12,12 +12,18 @@
 - [Contexts](#contexts)
 - [Nodes](#nodes)
 - [Pods](#pods)
+  - [Get / Describe](#get--describe)
+  - [Logs](#logs)
+  - [Exec / Run](#exec--run)
+  - [Delete](#delete)
 - [Deployments](#deployments)
 - [Services](#services)
 - [ConfigMaps & Secrets](#configmaps--secrets)
 - [Namespaces](#namespaces)
 - [Labels & Selectors](#labels--selectors)
 - [Resource Management](#resource-management)
+  - [Apply / Edit / Patch / Delete](#apply--edit--patch--delete)
+  - [Top (Metrics)](#top-metrics)
 - [Port-Forward](#port-forward)
 - [Copy Files](#copy-files)
 - [Events](#events)
@@ -128,7 +134,7 @@
 | `kubectl rollout restart deploy/<name>` | Trigger rolling restart |
 | `kubectl scale deploy/<name> --replicas=3` | Scale deployment |
 | `kubectl set image deploy/<name> app=image:tag` | Update container image |
-| `kubectl autoscale deploy/<name> --min=2 --max=10 --cpu-percent=80` | Create HPA |
+| `kubectl autoscale deploy/<name> --min=2 --max=10 --cpu=80%` | Create HPA |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

@@ -1,0 +1,38 @@
+# kustomization.yaml
+# Module 19 · Lab — The podinfo app, as Flux deploys it from your Git repo
+#
+# Copy this whole app/ folder into your own Git repository (Lesson 04).
+# Before the first commit, replace the hostname podinfo.192.168.1.10.sslip.io
+# in certificate.yaml and ingress.yaml with podinfo.<your-node-ip>.sslip.io.
+#
+# Try it by hand first (Lesson 03):
+#   kubectl apply -k app/
+#   kubectl delete -k app/
+#
+# Render without applying:
+#   kubectl kustomize app/
+#
+# There is deliberately no top-level "namespace:" field: the Grafana dashboard
+# ConfigMap must stay in the monitoring namespace, so every object names its
+# own namespace.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+- pairs:
+    app.kubernetes.io/part-of: e2e-lab
+  includeSelectors: false
+
+resources:
+# Lesson 03: run the app and expose it over HTTPS
+- namespace.yaml
+- deployment.yaml
+- service.yaml
+- pdb.yaml
+- networkpolicy.yaml
+- certificate.yaml
+- ingress.yaml
+# Lesson 05: observe it
+- servicemonitor.yaml
+- prometheusrule.yaml
+- dashboard-configmap.yaml

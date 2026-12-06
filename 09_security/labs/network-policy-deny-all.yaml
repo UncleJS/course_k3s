@@ -5,7 +5,7 @@
 # Demonstrates:
 #   - Namespace creation
 #   - A simple nginx Deployment + Service (the target)
-#   - A client Deployment (busybox with curl — the tester)
+#   - A client Deployment (busybox with wget — the tester)
 #   - deny-all NetworkPolicy that blocks all traffic in the namespace
 #   - allow-internal policy (ingress) that lets nginx accept traffic from the client on port 8080
 #   - allow-client-egress policy (egress) that lets the client open connections to nginx

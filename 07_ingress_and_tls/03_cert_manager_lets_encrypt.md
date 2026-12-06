@@ -14,12 +14,15 @@
 - [HTTP-01 Challenge Sequence](#http-01-challenge-sequence)
 - [DNS-01 Challenge](#dns-01-challenge)
 - [Requesting Certificates](#requesting-certificates)
-- [Certificate Lifecycle](#certificate-lifecycle)
+  - [Explicit Certificate Resource](#explicit-certificate-resource)
 - [Automatic Certificate via Ingress Annotation](#automatic-certificate-via-ingress-annotation)
+- [Certificate Lifecycle](#certificate-lifecycle)
 - [Automatic Certificate via IngressRoute](#automatic-certificate-via-ingressroute)
 - [Certificate Renewal](#certificate-renewal)
 - [Troubleshooting Certificates](#troubleshooting-certificates)
+  - [Common Issues](#common-issues)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -34,7 +37,7 @@ sequenceDiagram
     participant LE as Let's Encrypt
     participant DNS as DNS Provider
 
-    T->>CM: Ingress with cert-manager annotation detected
+    Note over CM: Watches Ingresses and sees one<br/>with the cert-manager annotation
     CM->>LE: Request certificate for domain.com
     LE->>CM: Challenge: prove you own domain.com
     CM->>DNS: Create TXT record _acme-challenge.domain.com (DNS-01)
@@ -115,7 +118,7 @@ spec:
     solvers:
     - http01:
         ingress:
-          class: traefik
+          ingressClassName: traefik
 ```
 
 ```yaml
@@ -133,7 +136,7 @@ spec:
     solvers:
     - http01:
         ingress:
-          class: traefik
+          ingressClassName: traefik
 ```
 
 ```bash
@@ -465,14 +468,17 @@ kubectl apply -f labs/cert-manager-issuer.yaml
 kubectl apply -f labs/ingressroute-tls.yaml
 
 # 4. Watch certificate issuance
-kubectl get certificate -w
+kubectl get certificate -n tls-demo -w
 
-# 5. Verify TLS
-curl -v https://myapp.example.com/ 2>&1 | grep -E "SSL|subject|issuer"
+# 5. Verify TLS. The lab uses the staging issuer, whose root CA is not in
+#    your trust store, so certificate verification fails without -k.
+#    -k is expected here; with letsencrypt-prod, drop it.
+curl -kv https://myapp.example.com/ 2>&1 | grep -E "SSL|subject|issuer"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

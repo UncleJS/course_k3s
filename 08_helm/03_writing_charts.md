@@ -22,6 +22,7 @@
 - [Testing Charts](#testing-charts)
 - [Packaging and Publishing](#packaging-and-publishing)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -428,6 +429,7 @@ kind: Ingress
 metadata:
   name: {{ include "mychart.fullname" . }}
 spec:
+  ingressClassName: {{ .Values.ingress.className }}
   rules:
   - host: {{ .Values.ingress.host }}
     http:
@@ -448,7 +450,7 @@ spec:
 ```
 
 ```yaml
-# Range loop: create ConfigMap from a map value
+# Range loop: render a container env list from a map value
 {{- if .Values.extraEnv }}
 env:
 {{- range $key, $value := .Values.extraEnv }}
@@ -557,21 +559,24 @@ When you increment `version` in `Chart.yaml`, Helm treats the next `helm upgrade
 
 ## Testing Charts
 
+Run these from the `08_helm/` directory, where the chart lives in `labs/mychart`.
+
 ```bash
 # Lint (syntax check)
-helm lint mychart
+helm lint labs/mychart
 
 # Render templates locally (no cluster needed)
-helm template my-release mychart --values labs/values-override.yaml
+helm template my-release labs/mychart --values labs/values-override.yaml
 
 # Dry-run against cluster (validates against API)
-helm install my-release mychart \
+helm install my-release labs/mychart \
   --values labs/values-override.yaml \
-  --dry-run --debug
+  --dry-run=server --debug
 
 # Run helm tests (tests are pods that run and exit 0)
-helm install my-release mychart
+helm install my-release labs/mychart --values labs/values-override.yaml
 helm test my-release
+helm uninstall my-release
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -582,14 +587,15 @@ helm test my-release
 
 ```bash
 # Package into a .tgz archive
-helm package mychart
+helm package labs/mychart
 # Creates: mychart-0.1.0.tgz
 
 # Create/update a chart repository index
 helm repo index . --url https://charts.example.com
 
 # Push to OCI registry
-helm registry login ghcr.io -u <user> -p <token>
+# Read the token from stdin so it stays out of shell history and ps output
+echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GHCR_USER" --password-stdin
 helm push mychart-0.1.0.tgz oci://ghcr.io/myorg/charts
 
 # Install from local package
@@ -639,6 +645,7 @@ helm uninstall demo -n helm-lab
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

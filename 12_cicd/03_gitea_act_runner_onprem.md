@@ -8,12 +8,30 @@
 ## Table of Contents
 - [Overview](#overview)
 - [Gitea Overview](#gitea-overview)
+  - [Gitea vs GitHub vs GitLab](#gitea-vs-github-vs-gitlab)
 - [Installing Gitea with Helm on k3s](#installing-gitea-with-helm-on-k3s)
+  - [Add the Helm repository](#add-the-helm-repository)
+  - [Create namespace](#create-namespace)
+  - [Create values file](#create-values-file)
+  - [Install](#install)
+  - [Verify](#verify)
+  - [Expose via Traefik IngressRoute (optional)](#expose-via-traefik-ingressroute-optional)
 - [Act Runner Overview](#act-runner-overview)
+  - [Compatibility](#compatibility)
 - [Installing Act Runner](#installing-act-runner)
+  - [Step 1: Register a runner token in Gitea](#step-1-register-a-runner-token-in-gitea)
+  - [Step 2: Create a ConfigMap and Secret for the runner](#step-2-create-a-configmap-and-secret-for-the-runner)
+  - [Step 3: Deploy Act Runner as a Deployment](#step-3-deploy-act-runner-as-a-deployment)
+  - [Step 4: Verify registration](#step-4-verify-registration)
 - [Writing a Gitea Actions Workflow](#writing-a-gitea-actions-workflow)
+  - [Basic workflow structure](#basic-workflow-structure)
+  - [Context variable mapping](#context-variable-mapping)
 - [Air-Gapped Environments](#air-gapped-environments)
+  - [Pre-pulling action images](#pre-pulling-action-images)
+  - [Using a local container registry](#using-a-local-container-registry)
+  - [Pre-caching runner base images](#pre-caching-runner-base-images)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -50,7 +68,7 @@ Gitea is an open-source, self-hosted Git service written in Go. It provides:
 flowchart TD
     subgraph Cluster["k3s Cluster"]
         subgraph Gitea["Gitea (namespace: gitea)"]
-            GIT[Gitea Server Git + UI + API]
+            GIT["Gitea Server Git + UI + API"]
             REG[Container Registry port 5000]
             DB[(PostgreSQL)]
         end
@@ -64,7 +82,7 @@ flowchart TD
         end
 
         AR -->|git clone| GIT
-        AR -->|docker push| REG
+        AR -->|push image| REG
         AR -->|helm upgrade| DEPLOY
         DEPLOY -->|imagePull| REG
         GIT --> DB
@@ -82,7 +100,7 @@ flowchart TD
 
 ## Installing Gitea with Helm on k3s
 
-> **Versions:** this lesson uses the Gitea Helm chart 12.7.0 (Gitea 28.4.0). Gitea moved to a new version scheme (28.x), so older tutorials that mention 1.2x are the same product. The runner is now `gitea/runner` (source: gitea.com/gitea/runner, binary `gitea-runner`, tested here with 6.1.0); the old `gitea/act_runner` image is deprecated. Check dl.gitea.com/charts and Docker Hub for newer versions.
+> **Versions:** this lesson uses the Gitea Helm chart 12.7.0, which deploys Gitea 1.27.0 (the chart's `appVersion`). Gitea is moving to a new version scheme (28.x); those releases ship with the 13.x chart line, which is still a release candidate at the time of writing. Tutorials that mention 1.2x or 28.x describe the same product. The runner is now `gitea/runner` (source: gitea.com/gitea/runner, binary `gitea-runner`, tested here with 6.1.0); the old `gitea/act_runner` image is deprecated. Check dl.gitea.com/charts and Docker Hub for newer versions.
 
 ### Add the Helm repository
 
@@ -104,7 +122,7 @@ kubectl create namespace gitea
 gitea:
   admin:
     username: gitea-admin
-    password: "admin123"        # change in production
+    password: "CHANGE_ME"       # placeholder: use gitea.admin.existingSecret or --set from a variable
     email: "admin@example.com"
   config:
     server:
@@ -167,7 +185,7 @@ helm install gitea gitea-charts/gitea \
 
 ```bash
 kubectl get pods -n gitea
-# gitea-0                    1/1     Running   0
+# gitea-<hash>               1/1     Running   0   (the chart runs Gitea as a Deployment)
 # gitea-postgresql-ha-0      1/1     Running   0
 
 # Access via NodePort
@@ -237,8 +255,8 @@ Or via API:
 # Create a runner registration token via API
 curl -X POST \
   -H "Content-Type: application/json" \
-  -u gitea-admin:admin123 \
-  http://gitea.example.com/api/v1/admin/runners/registration-token
+  -u "gitea-admin:${GITEA_ADMIN_PASSWORD}" \
+  http://gitea.example.com/api/v1/admin/actions/runners/registration-token
 # Response: {"token":"<runner-registration-token>"}
 ```
 
@@ -308,6 +326,7 @@ spec:
       # k3s nodes run containerd, NOT Docker — there is no /var/run/docker.sock to mount.
       # The runner's `docker://` job labels need a Docker daemon, so we run one as a
       # privileged docker:dind sidecar and point the runner at it over TCP.
+      # DinD is needed here because the runner starts each job in its own container.
       # (For a daemonless alternative, build with Kaniko or rootless Buildah in the workflow.)
       volumes:
         - name: dind-storage
@@ -315,6 +334,8 @@ spec:
         - name: runner-config
           configMap:
             name: act-runner-config
+        # emptyDir: registration data is lost on a pod restart, so the runner registers
+        # again and shows up as a new runner. For a long-lived runner use a PVC here.
         - name: runner-data
           emptyDir: {}
         - name: cache
@@ -413,6 +434,8 @@ jobs:
         run: docker push registry.example.com/my-app:${{ gitea.sha }}
 ```
 
+> **Why `docker` here:** job steps talk to the runner's Docker-in-Docker sidecar (Step 3), so they use the `docker` CLI. The job image must include the Docker CLI. Outside the runner, use `podman` for the same commands.
+
 > **Note:** In Gitea Actions, use `${{ gitea.sha }}` instead of `${{ github.sha }}`. Most other context variables follow the same pattern with `gitea.` prefix.
 
 ### Context variable mapping
@@ -449,9 +472,11 @@ git clone https://github.com/docker/login-action.git
 git clone https://github.com/docker/metadata-action.git
 
 # Push to your Gitea instance
+# (create an "actions" organisation in Gitea first)
 cd checkout
 git remote add gitea http://gitea.example.com/actions/checkout.git
 git push gitea --all
+git push gitea --tags    # `uses: actions/checkout@v7` resolves the v7 tag
 ```
 
 Then reference local actions:
@@ -466,7 +491,7 @@ Configure Gitea to use the local mirror:
 ```ini
 # app.ini → [actions] section
 [actions]
-DEFAULT_ACTIONS_URL = http://gitea.example.com   # use local Gitea for action lookups
+DEFAULT_ACTIONS_URL = self   # resolve `uses: org/repo` against this Gitea (valid values: github, self)
 ```
 
 #### Option 2: Use shell steps instead of Actions
@@ -510,20 +535,26 @@ steps:
 
 ### Pre-caching runner base images
 
-Pull required Docker images while you have internet access:
+Pull the images you need on a machine with internet access, save them, and load them into the runner's DinD daemon (jobs pull from there, not from containerd):
 
 ```bash
-# On runner nodes
-docker pull node:26-trixie       # for ubuntu-latest label
-docker pull golang:1.27-alpine   # for Go builds
-docker pull python:3.14-slim     # for Python builds
-docker pull docker:29-dind       # for Docker-in-Docker if needed
+# On a machine with internet access
+podman pull docker.io/library/node:26-trixie       # for ubuntu-latest label
+podman pull docker.io/library/golang:1.27-alpine   # for Go builds
+podman pull docker.io/library/python:3.14-slim     # for Python builds
+podman pull docker.io/library/busybox:1.38         # used by the lab workflow's smoke test
 
-# Save to tar for truly offline transfer
-docker save node:26-trixie | gzip > node-26-trixie.tar.gz
-# Transfer to air-gapped system
-# docker load < node-26-trixie.tar.gz
+# Save to a tar for offline transfer
+podman save docker.io/library/node:26-trixie | gzip > node-26-trixie.tar.gz
+
+# On the air-gapped cluster: load the tar into the DinD sidecar
+gunzip -c node-26-trixie.tar.gz \
+  | kubectl exec -i -n gitea deploy/act-runner -c dind -- docker load
 ```
+
+Loaded images are lost when the runner pod restarts, because `dind-storage` is an `emptyDir`. Use a PVC there if you need them to persist.
+
+The `docker:29-dind` and `gitea/runner` images themselves are pulled by k3s (containerd). Import those on each node with `sudo k3s ctr images import <file>.tar`, or serve them from your local registry.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -532,7 +563,8 @@ docker save node:26-trixie | gzip > node-26-trixie.tar.gz
 ## Lab
 
 ```bash
-# 1. Install Gitea
+# 1. Install Gitea (generate the admin password; do not reuse a known one)
+export GITEA_ADMIN_PASSWORD="$(openssl rand -base64 18)"
 helm repo add gitea-charts https://dl.gitea.com/charts/
 helm repo update
 kubectl create namespace gitea
@@ -540,17 +572,17 @@ helm install gitea gitea-charts/gitea \
   --namespace gitea \
   --version 12.7.0 \
   --set gitea.admin.username=gitea-admin \
-  --set gitea.admin.password=admin123 \
+  --set gitea.admin.password="${GITEA_ADMIN_PASSWORD}" \
   --set service.http.type=NodePort \
   --set service.http.nodePort=30380 \
   --set 'gitea.config.actions.ENABLED=true' \
   --set persistence.storageClass=local-path
 
 # 2. Wait for Gitea to start
-kubectl rollout status statefulset/gitea -n gitea
+kubectl rollout status deployment/gitea -n gitea
 
 # 3. Access Gitea at http://<node-ip>:30380
-#    Login with admin / admin123
+#    Login with gitea-admin and the password you generated in step 1
 
 # 4. Create a test repository in the Gitea UI
 #    New Repository → name: "my-app"
@@ -558,8 +590,8 @@ kubectl rollout status statefulset/gitea -n gitea
 # 5. Get a runner registration token
 curl -X POST \
   -H "Content-Type: application/json" \
-  -u gitea-admin:admin123 \
-  http://$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}'):30380/api/v1/admin/runners/registration-token
+  -u "gitea-admin:${GITEA_ADMIN_PASSWORD}" \
+  http://$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}'):30380/api/v1/admin/actions/runners/registration-token
 
 # 6. Update the token in the Secret and deploy the Act Runner
 #    Edit labs/gitea-workflow.yml and set REGISTRY to your local registry
@@ -573,6 +605,10 @@ type: Opaque
 stringData:
   GITEA_RUNNER_REGISTRATION_TOKEN: "TOKEN_FROM_STEP_5"
 EOF
+
+# 6b. Apply the runner ConfigMap (Step 2) and the runner Deployment with its DinD sidecar
+#     (Step 3) from this lesson, then check that the runner pod is Running:
+kubectl rollout status deployment/act-runner -n gitea
 
 # 7. Copy the workflow file to your repo
 mkdir -p .gitea/workflows

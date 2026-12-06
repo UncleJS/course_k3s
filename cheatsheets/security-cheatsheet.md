@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [RBAC Commands](#rbac-commands)
+  - [auth can-i](#auth-can-i)
 - [Role & ClusterRole Templates](#role--clusterrole-templates)
 - [ServiceAccount Operations](#serviceaccount-operations)
 - [Secrets](#secrets)
@@ -149,7 +150,7 @@ kubectl get sa -A
 kubectl create sa my-service-account
 kubectl create sa my-service-account -n production
 
-# Describe (shows secrets)
+# Describe (since Kubernetes 1.24 no token Secret is created automatically)
 kubectl describe sa my-service-account
 
 # Create pod using service account
@@ -159,13 +160,16 @@ kubectl run my-pod --image=nginx --overrides='{"spec":{"serviceAccountName":"my-
 kubectl create token my-service-account
 kubectl create token my-service-account --duration=1h
 
-# Create long-lived SA token secret (legacy)
-kubectl create secret generic my-sa-token \
-  --type=kubernetes.io/service-account-token \
-  --from-literal="" \
-  -n default
-# Then annotate:
-kubectl annotate secret my-sa-token kubernetes.io/service-account.name=my-service-account
+# Create long-lived SA token secret (legacy; the annotation must be set at creation)
+kubectl apply -n default -f - <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: my-sa-token
+  annotations:
+    kubernetes.io/service-account.name: my-service-account
+type: kubernetes.io/service-account-token
+EOF
 
 # Bind ClusterRole to ServiceAccount
 kubectl create clusterrolebinding my-sa-binding \
@@ -268,7 +272,7 @@ spec:
           drop:
             - ALL
           add:
-            - NET_BIND_SERVICE   # only if needed
+            - NET_BIND_SERVICE   # usually not needed on k3s: its containerd lets non-root pods bind ports below 1024
       volumeMounts:
         - name: tmp
           mountPath: /tmp
@@ -323,7 +327,9 @@ tar xzf kubeseal-*.tar.gz && sudo mv kubeseal /usr/local/bin/
 
 # Install controller (Helm)
 helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
-helm install sealed-secrets sealed-secrets/sealed-secrets --version 2.22.0 -n kube-system
+# fullnameOverride keeps the controller name kubeseal looks for by default
+helm install sealed-secrets sealed-secrets/sealed-secrets --version 2.22.0 -n kube-system \
+  --set fullnameOverride=sealed-secrets-controller
 
 # Seal a secret
 kubectl create secret generic db-creds \
@@ -367,8 +373,8 @@ trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 trivy image --format cyclonedx nginx:1.30-alpine
 
 # Scan Kubernetes cluster
-trivy k8s --report summary cluster
-trivy k8s -n production --report all
+trivy k8s --report summary
+trivy k8s --include-namespaces production --report all
 
 # Scan manifest files
 trivy config ./kubernetes/

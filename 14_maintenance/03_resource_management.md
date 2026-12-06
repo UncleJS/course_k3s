@@ -7,14 +7,30 @@
 
 ## Table of Contents
 1. [Resource Requests vs Limits](#resource-requests-vs-limits)
+   - [CPU Units](#cpu-units)
+   - [Memory Units](#memory-units)
 2. [LimitRanges — Per-Namespace Defaults](#limitranges--per-namespace-defaults)
+   - [LimitRange Fields](#limitrange-fields)
+   - [Example LimitRange](#example-limitrange)
 3. [ResourceQuotas — Per-Namespace Totals](#resourcequotas--per-namespace-totals)
+   - [Checking Quota Usage](#checking-quota-usage)
+   - [Quota Scopes](#quota-scopes)
 4. [Namespace Resource Isolation](#namespace-resource-isolation)
+   - [Template for Team Namespace Setup](#template-for-team-namespace-setup)
 5. [Horizontal Pod Autoscaler (HPA)](#horizontal-pod-autoscaler-hpa)
 6. [Vertical Pod Autoscaler (VPA)](#vertical-pod-autoscaler-vpa)
 7. [Priority Classes](#priority-classes)
+   - [Using Priority Classes](#using-priority-classes)
+   - [Built-in System Priority Classes](#built-in-system-priority-classes)
 8. [Quality of Service Classes](#quality-of-service-classes)
+   - [Guaranteed QoS Example](#guaranteed-qos-example)
+   - [Checking a Pod's QoS Class](#checking-a-pods-qos-class)
 9. [k3s-Specific Resource Considerations](#k3s-specific-resource-considerations)
+   - [Server Node Overhead](#server-node-overhead)
+   - [Preventing Workloads from Running on Server Nodes](#preventing-workloads-from-running-on-server-nodes)
+   - [SQLite Performance Limits](#sqlite-performance-limits)
+   - [k3s Memory Optimisation Flags](#k3s-memory-optimisation-flags)
+10. [Further Reading](#further-reading)
 
 ---
 
@@ -46,14 +62,14 @@ resources:
 | `1` | 1 full CPU core (1000 millicores) |
 | `500m` | Half a CPU core (500 millicores) |
 | `100m` | 0.1 CPU core |
-| `10m` | 10 millicores (minimum schedulable unit) |
+| `10m` | 10 millicores (the smallest unit you can set is `1m`) |
 
 ### Memory Units
 
 | Notation | Meaning |
 |---|---|
 | `128Mi` | 128 mebibytes (134,217,728 bytes) — **preferred** |
-| `128M` | 128 megabytes (134,000,000 bytes) |
+| `128M` | 128 megabytes (128,000,000 bytes) |
 | `1Gi` | 1 gibibyte |
 | `1G` | 1 gigabyte |
 
@@ -72,7 +88,7 @@ enforces minimum and maximum bounds.
 graph LR
     LR[LimitRange in namespace] -->|injects defaults| C1[Container no resources set]
     LR -->|validates| C2[Container with resources]
-    C2 -->|rejected if outside min/max bounds| API[API Server]
+    C2 -->|"rejected if outside min/max bounds"| API[API Server]
     C1 -->|defaults applied| API
 ```
 
@@ -105,7 +121,7 @@ spec:
       defaultRequest:
         cpu: "100m"
         memory: "128Mi"
-      # Hard maximums — admission webhook rejects anything higher
+      # Hard maximums — the LimitRanger admission plugin rejects anything higher
       max:
         cpu: "2"
         memory: "2Gi"
@@ -171,6 +187,8 @@ spec:
     services.nodeports: "0"    # Disallow NodePort services
 ```
 
+> **k3s note:** a `LoadBalancer` Service also allocates node ports (ServiceLB uses them), so `services.nodeports: "0"` blocks LoadBalancer Services too. Raise the node port quota if the team needs the one LoadBalancer allowed above, or set `allocateLoadBalancerNodePorts: false` on Services whose load balancer does not need node ports (ServiceLB does).
+
 ### Checking Quota Usage
 
 ```bash
@@ -198,10 +216,11 @@ spec:
   hard:
     pods: "5"
   # Only apply this quota to non-terminating pods
+  # (Terminating/NotTerminating scopes accept only Exists or DoesNotExist)
   scopeSelector:
     matchExpressions:
-      - operator: NotIn
-        scopeName: Terminating
+      - operator: Exists
+        scopeName: NotTerminating
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -216,15 +235,15 @@ Combining LimitRange and ResourceQuota provides complete isolation between teams
 graph TD
     subgraph "Cluster"
         subgraph "namespace: team-a"
-            Q1[ResourceQuota CPU: 4 cores Memory: 8Gi Pods: 20]
-            L1[LimitRange Default: 100m/128Mi Max: 2/2Gi]
+            Q1["ResourceQuota CPU: 4 cores Memory: 8Gi Pods: 20"]
+            L1["LimitRange Default: 100m/128Mi Max: 2/2Gi"]
         end
         subgraph "namespace: team-b"
-            Q2[ResourceQuota CPU: 2 cores Memory: 4Gi Pods: 10]
-            L2[LimitRange Default: 50m/64Mi Max: 1/1Gi]
+            Q2["ResourceQuota CPU: 2 cores Memory: 4Gi Pods: 10"]
+            L2["LimitRange Default: 50m/64Mi Max: 1/1Gi"]
         end
         subgraph "namespace: kube-system"
-            NoQuota([No quota — System pods need flexibility])
+            NoQuota(["No quota — System pods need flexibility"])
         end
     end
 ```
@@ -352,7 +371,8 @@ spec:
     name: my-api
   updatePolicy:
     updateMode: "Off"    # "Off" = recommend only (no auto-apply)
-    # "Auto" = apply recommendations (causes pod restarts)
+    # "Recreate" = apply recommendations by evicting pods
+    # ("Auto" is deprecated; newer VPA also has "InPlaceOrRecreate")
     # "Initial" = apply at pod creation only
 ```
 
@@ -439,11 +459,11 @@ configuration. QoS determines eviction order under memory pressure.
 
 ```mermaid
 graph TD
-    P([Pod]) --> Q1{All containers have requests = limits for CPU AND memory?}
-    Q1 -->|Yes| Guaranteed[QoS: Guaranteed Evicted last]
-    Q1 -->|No| Q2{At least one container has any requests or limits?}
-    Q2 -->|Yes| Burstable[QoS: Burstable Evicted second]
-    Q2 -->|No| BestEffort[QoS: BestEffort Evicted first]
+    P([Pod]) --> Q1{"All containers have requests = limits for CPU AND memory?"}
+    Q1 -->|Yes| Guaranteed["QoS: Guaranteed Evicted last"]
+    Q1 -->|No| Q2{"At least one container has any requests or limits?"}
+    Q2 -->|Yes| Burstable["QoS: Burstable Evicted second"]
+    Q2 -->|No| BestEffort["QoS: BestEffort Evicted first"]
 
     style Guaranteed fill:#d4edda,stroke:#28a745
     style Burstable fill:#fff3cd,stroke:#ffc107
@@ -515,23 +535,25 @@ Single-node k3s with SQLite can become a bottleneck at scale:
 | 100–500 nodes | Degraded | Suitable |
 | > 500 nodes | Not recommended | Suitable |
 
-If you hit SQLite performance limits, migrate to embedded etcd:
+If you hit SQLite performance limits, migrate to embedded etcd. k3s converts an existing SQLite datastore in place when you restart the server with `--cluster-init`:
 
 ```bash
-# Start k3s with --cluster-init to switch to embedded etcd
-# (requires re-initialising the cluster)
+# Back up the SQLite datastore first (Module 13, Lesson 01), then:
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
+sudo systemctl restart k3s
+# k3s migrates the SQLite data into embedded etcd on startup
 ```
 
 ### k3s Memory Optimisation Flags
 
 ```yaml
-# /etc/rancher/k3s/config.yaml
+# /etc/rancher/k3s/config.yaml.d/60-watch-cache.yaml
 # ⚠ ADVANCED / LAST RESORT: disabling the watch cache lowers apiserver RAM but shifts
 # read load onto the datastore (kine/etcd) and usually makes a small node SLOWER.
 # Prefer reducing object count or moving to embedded etcd before reaching for this.
 kube-apiserver-arg:
   - "watch-cache=false"
-  - "default-watch-cache-size=0"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

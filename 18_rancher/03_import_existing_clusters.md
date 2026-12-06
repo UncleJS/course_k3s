@@ -8,13 +8,53 @@
 - [What Import Means](#what-import-means)
 - [Import vs Provision](#import-vs-provision)
 - [What the Registration Manifest Deploys](#what-the-registration-manifest-deploys)
+  - [Namespace: cattle-system](#namespace-cattle-system)
+  - [ServiceAccount: cattle](#serviceaccount-cattle)
+  - [ClusterRole and ClusterRoleBinding](#clusterrole-and-clusterrolebinding)
+  - [cattle-cluster-agent Deployment](#cattle-cluster-agent-deployment)
+  - [cattle-node-agent DaemonSet](#cattle-node-agent-daemonset)
+  - [cattle-credentials Secret](#cattle-credentials-secret)
 - [Full Import Flow](#full-import-flow)
+  - [Token Security](#token-security)
 - [Agent Lifecycle](#agent-lifecycle)
+  - [Understanding Each State](#understanding-each-state)
+  - [Agent Reconnection Behaviour](#agent-reconnection-behaviour)
 - [Network Requirements](#network-requirements)
+  - [Required Egress from Downstream Cluster](#required-egress-from-downstream-cluster)
+  - [No Inbound Ports Required](#no-inbound-ports-required)
+  - [DNS Requirements](#dns-requirements)
+  - [Proxy Configuration](#proxy-configuration)
+  - [NetworkPolicy Considerations](#networkpolicy-considerations)
 - [Security Model](#security-model)
+  - [How Agents Authenticate](#how-agents-authenticate)
+  - [CA Pinning](#ca-pinning)
+  - [What Rancher CAN Do After Import](#what-rancher-can-do-after-import)
+  - [What Rancher CANNOT Do After Import](#what-rancher-cannot-do-after-import)
+  - [kubeconfig After Import](#kubeconfig-after-import)
 - [Managing Multiple Clusters After Import](#managing-multiple-clusters-after-import)
+  - [Navigating Clusters in the UI](#navigating-clusters-in-the-ui)
+  - [Projects Across Clusters](#projects-across-clusters)
+  - [kubectl Access Per Cluster](#kubectl-access-per-cluster)
+  - [Cluster Labels for Fleet Targeting](#cluster-labels-for-fleet-targeting)
 - [Troubleshooting](#troubleshooting)
+  - [Agent Pod CrashLoopBackOff](#agent-pod-crashloopbackoff)
+  - [TLS and CA Certificate Errors](#tls-and-ca-certificate-errors)
+  - [DNS Failures](#dns-failures)
+  - [NetworkPolicy Blocking Egress](#networkpolicy-blocking-egress)
+  - [Cluster Stuck in Waiting State (> 10 minutes)](#cluster-stuck-in-waiting-state--10-minutes)
+  - [Re-import After Removing from Rancher](#re-import-after-removing-from-rancher)
 - [Lab: Step-by-Step Import Walkthrough](#lab-step-by-step-import-walkthrough)
+  - [Prerequisites](#prerequisites)
+  - [Step 1: Create the Import Record in Rancher](#step-1-create-the-import-record-in-rancher)
+  - [Step 2: Inspect the Manifest (Optional but Recommended)](#step-2-inspect-the-manifest-optional-but-recommended)
+  - [Step 3: Apply the Manifest to the Downstream Cluster](#step-3-apply-the-manifest-to-the-downstream-cluster)
+  - [Step 4: Watch the Agent Start](#step-4-watch-the-agent-start)
+  - [Step 5: Verify Agent Logs Show Connected](#step-5-verify-agent-logs-show-connected)
+  - [Step 6: Confirm Active State in Rancher UI](#step-6-confirm-active-state-in-rancher-ui)
+  - [Step 7: Test kubectl Access Through Rancher Proxy](#step-7-test-kubectl-access-through-rancher-proxy)
+  - [Step 8: Verify Fleet Agent Deployed](#step-8-verify-fleet-agent-deployed)
+  - [Using the Automation Script](#using-the-automation-script)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -92,7 +132,7 @@ The primary agent. A single-replica (by default) Deployment running the `rancher
 
 ### cattle-node-agent DaemonSet
 
-A DaemonSet running one pod per node. In Rancher 2.6+, its responsibilities are lighter weight than in earlier versions. It primarily handles node-level operations that require local node access. In imported clusters, it is present but largely passive.
+A DaemonSet running one pod per node on Rancher-provisioned clusters, for node-level operations that need local node access. It is **not deployed on imported clusters**, so you will not see it in `cattle-system` after an import.
 
 ### cattle-credentials Secret
 
@@ -173,16 +213,14 @@ flowchart TD
 
 **Active** — The cluster is fully managed. The websocket tunnel is healthy, Fleet is deployed, and the cluster appears in the Rancher UI ready for use. This is the desired steady state.
 
-**Disconnected** — The websocket connection dropped. The downstream cluster continues running all its workloads normally. The agent has a built-in exponential backoff reconnect loop — it will automatically re-establish the tunnel within seconds to a few minutes after the network issue resolves. No operator intervention is needed for transient disconnections.
+**Disconnected** — The websocket connection dropped. The downstream cluster continues running all its workloads normally. The agent keeps retrying the connection with a backoff — it will automatically re-establish the tunnel once the network issue resolves. No operator intervention is needed for transient disconnections.
 
 **Error** — The registration failed in a way that requires operator intervention (expired token, mismatched CA, etc.). Re-apply a fresh registration manifest to recover.
 
 ### Agent Reconnection Behaviour
 
 If the websocket drops (network blip, Rancher pod restart, downstream cluster node restart), the cattle-cluster-agent automatically retries with exponential backoff:
-- Initial retry: 5 seconds
-- After 3 failures: 30 seconds
-- After 10 failures: 5 minutes (max backoff)
+- The retry interval grows with repeated failures up to a maximum (the exact timings are not documented and vary by version).
 
 The cluster transitions `Active → Disconnected` after the first missed heartbeat. It transitions back to `Active` as soon as the tunnel is re-established. No data loss occurs during disconnection.
 
@@ -197,7 +235,6 @@ graph LR
   subgraph "Downstream Cluster"
     AG["cattle-cluster-agent<br/>(Deployment)"]
     FA["fleet-agent<br/>(Deployment)"]
-    NA["cattle-node-agent<br/>(DaemonSet)"]
     PODS["Application Pods"]
   end
 
@@ -212,9 +249,8 @@ graph LR
 
   AG -->|"TCP 443 out — WSS tunnel"| FW
   FA -->|"TCP 443 out — HTTPS"| FW
-  NA -->|"TCP 443 out — HTTPS"| FW
   FW --> RS
-  FA -->|"Git polling"| GIT
+  RS -->|"Fleet clones Git here, on the management cluster"| GIT
 ```
 
 ### Required Egress from Downstream Cluster
@@ -241,7 +277,7 @@ kubectl run dnstest --image=busybox:1.38 --rm -it --restart=Never -- \
   nslookup rancher.example.com
 ```
 
-If using an `sslip.io` hostname like `rancher.192.168.1.10.sslip.io`, note that `sslip.io` requires external DNS resolution. In an air-gapped environment, add a CoreDNS override in the ConfigMap or use an actual DNS record.
+If using an `sslip.io` hostname like `rancher.192.168.1.10.sslip.io`, note that `sslip.io` requires external DNS resolution. In an air-gapped environment, add a CoreDNS override through the `coredns-custom` ConfigMap (see [DNS Failures](#dns-failures)) or use an actual DNS record.
 
 ### Proxy Configuration
 
@@ -272,12 +308,34 @@ spec:
   policyTypes:
     - Egress
   egress:
+    # Rancher server (HTTPS websocket tunnel)
     - ports:
         - port: 443
           protocol: TCP
         - port: 22
           protocol: TCP
+    # DNS: the agent must resolve the Rancher hostname and in-cluster names
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Kubernetes API server. The agent talks to kubernetes.default (10.43.0.1:443),
+    # but the policy sees the packet after it is rewritten to the server node's
+    # real address on port 6443, so 6443 must be allowed.
+    - ports:
+        - port: 6443
+          protocol: TCP
 ```
+
+Without the DNS rule, `cattle-cluster-agent` fails with `no such host` for the Rancher hostname. Without the 6443 rule, it cannot read or change anything in its own cluster, so Rancher shows the cluster as unavailable even when the tunnel is up.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -301,7 +359,7 @@ Tokens are cluster-specific. A token for Cluster A cannot be used to connect Clu
 
 The agent does not blindly trust the Rancher TLS certificate using the OS trust store. Instead, Rancher embeds a hash of the management cluster's CA certificate in the registration manifest. The agent verifies the Rancher server's TLS certificate against this pinned CA hash during the websocket handshake. This prevents man-in-the-middle attacks even in environments where the agent OS trust store does not include the Rancher CA.
 
-If you change the Rancher TLS certificate after clusters are imported, agents will reject the new certificate (CA hash mismatch) and the cluster will go to `Disconnected`. You must re-import or update the `cattle-credentials` Secret with the new CA hash.
+If you change the Rancher TLS certificate after clusters are imported, agents will reject the new certificate (CA hash mismatch) and the cluster will go to `Disconnected`. The agent reads the CA hash from the `CATTLE_CA_CHECKSUM` environment variable of the `cattle-cluster-agent` Deployment, so re-apply the import manifest (or update that variable) with the new hash.
 
 ### What Rancher CAN Do After Import
 
@@ -349,7 +407,7 @@ After importing multiple clusters, the Rancher UI provides several navigation pa
 
 - **Cluster picker** (top-left dropdown) — switch between clusters; each has its own Dashboard, Workloads, Apps, and Storage sections
 - **Home screen** — all clusters with health status, Kubernetes version, node count, CPU/memory at a glance
-- **Global Apps** — deploy a chart to multiple clusters from a single form
+- **Apps** (Marketplace) — install a chart on the selected cluster; to deploy to many clusters at once, use Fleet
 - **Fleet** (Continuous Delivery) — manage GitRepo CRDs across all clusters from one place
 
 ### Projects Across Clusters
@@ -366,8 +424,9 @@ Projects are per-cluster constructs. A Project in Cluster A is entirely separate
 rancher login https://rancher.example.com --token <api-token>
 rancher clusters ls
 
-# Use rancher kubectl for a specific cluster
-rancher kubectl --cluster my-downstream-k3s get pods -A
+# Select the cluster (interactive picker), then run kubectl through Rancher
+rancher context switch
+rancher kubectl get pods -A
 
 # Or download and use kubeconfig directly
 export KUBECONFIG=my-cluster.yaml
@@ -443,15 +502,23 @@ kubectl -n kube-system get pods -l k8s-app=kube-dns
 kubectl -n kube-system logs -l k8s-app=kube-dns --tail=30
 ```
 
-**Fix:** Add the Rancher hostname to CoreDNS ConfigMap if internal DNS cannot resolve it:
+**Fix:** Add the Rancher hostname to CoreDNS if internal DNS cannot resolve it. On k3s, do not edit the `coredns` ConfigMap: k3s rewrites it on restart. Use the `coredns-custom` ConfigMap instead; keys ending in `.server` are loaded as extra server blocks:
 ```bash
-kubectl -n kube-system edit configmap coredns
-# Add to the Corefile:
-# rancher.example.com {
-#   hosts {
-#     192.168.1.10 rancher.example.com
-#   }
-# }
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  rancher.server: |
+    rancher.example.com:53 {
+      hosts {
+        192.168.1.10 rancher.example.com
+      }
+    }
+EOF
+kubectl -n kube-system rollout restart deployment coredns
 ```
 
 ### NetworkPolicy Blocking Egress
@@ -484,7 +551,7 @@ kubectl -n cattle-system logs cattle-cluster-agent-<hash> | tail -30
 kubectl -n cattle-system logs -l app=rancher --tail=100 | grep -i "error\|warn"
 
 # Step 4: Check Fleet controller logs
-kubectl -n fleet-system logs -l app=fleet-controller --tail=50
+kubectl -n cattle-fleet-system logs -l app=fleet-controller --tail=50
 ```
 
 ### Re-import After Removing from Rancher
@@ -562,7 +629,6 @@ clusterrolebinding.rbac.authorization.k8s.io/cattle-admin-binding created
 clusterrole.rbac.authorization.k8s.io/cattle-admin created
 secret/cattle-credentials-abc123 created
 deployment.apps/cattle-cluster-agent created
-daemonset.apps/cattle-node-agent created
 ```
 
 ### Step 4: Watch the Agent Start
@@ -640,7 +706,7 @@ Add `--insecure` only in labs where Rancher uses a self-signed certificate. The 
 ## Further Reading
 
 - [Rancher — Importing Existing Clusters](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/kubernetes-clusters-in-rancher-setup/register-existing-clusters)
-- [Rancher — Cluster Agents](https://ranchermanager.docs.rancher.com/how-to-guides/new-user-guides/kubernetes-clusters-in-rancher-setup/about-rancher-agents)
+- [Rancher — Cluster Agents](https://ranchermanager.docs.rancher.com/reference-guides/rancher-manager-architecture/communicating-with-downstream-user-clusters)
 - [Rancher Documentation](https://ranchermanager.docs.rancher.com/)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

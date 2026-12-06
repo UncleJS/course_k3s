@@ -8,20 +8,41 @@
 ## Table of Contents
 - [Overview](#overview)
 - [How Traefik Processes Requests](#how-traefik-processes-requests)
+  - [EntryPoints](#entrypoints)
+  - [Routers and Rules](#routers-and-rules)
 - [Standard Kubernetes Ingress](#standard-kubernetes-ingress)
+  - [Path Types](#path-types)
+  - [Annotations: Connecting Standard Ingress to Traefik Features](#annotations-connecting-standard-ingress-to-traefik-features)
 - [Traefik IngressRoute CRD](#traefik-ingressroute-crd)
+  - [Rule Matchers](#rule-matchers)
+  - [Architecture: How IngressRoute Relates to Traefik Internals](#architecture-how-ingressroute-relates-to-traefik-internals)
 - [Path-Based Routing](#path-based-routing)
 - [Host-Based Routing](#host-based-routing)
+  - [Wildcard TLS](#wildcard-tls)
 - [Middleware Chains](#middleware-chains)
 - [Middleware: Redirects and Headers](#middleware-redirects-and-headers)
+  - [HTTP → HTTPS Redirect](#http--https-redirect)
+  - [Security Headers](#security-headers)
 - [Middleware: Rate Limiting](#middleware-rate-limiting)
+  - [Per-Route Rate Limiting](#per-route-rate-limiting)
 - [Middleware: BasicAuth](#middleware-basicauth)
+  - [Generating Credentials](#generating-credentials)
 - [Middleware: Strip Prefix and Add Prefix](#middleware-strip-prefix-and-add-prefix)
+  - [Strip Prefix](#strip-prefix)
+  - [Add Prefix](#add-prefix)
+  - [Path Prefix in Practice: API Gateway Pattern](#path-prefix-in-practice-api-gateway-pattern)
 - [Priority System](#priority-system)
+  - [How Priority Works](#how-priority-works)
+  - [Priority Conventions](#priority-conventions)
 - [Weighted Traffic Splitting](#weighted-traffic-splitting)
+  - [Canary Promotion Pattern](#canary-promotion-pattern)
 - [TCP and UDP Routing](#tcp-and-udp-routing)
+  - [TCP Routing](#tcp-routing)
+  - [TCP Routing Without SNI (Catch-All)](#tcp-routing-without-sni-catch-all)
+  - [UDP Routing](#udp-routing)
 - [Canary Deployment Pattern](#canary-deployment-pattern)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -73,7 +94,7 @@ EntryPoints are the listening sockets. In k3s's default Traefik configuration:
 |-----------|------|---------|
 | `web` | 80 | HTTP |
 | `websecure` | 443 | HTTPS |
-| `traefik` | 9000 | Dashboard/metrics |
+| `traefik` | 8080 | Dashboard/API (internal, not exposed) |
 
 You can add custom TCP/UDP entrypoints via `HelmChartConfig` (covered in lesson 01).
 
@@ -195,13 +216,13 @@ Rules are boolean expressions composed from these matchers:
 | Matcher | Example | Notes |
 |---------|---------|-------|
 | `Host()` | `Host(`api.example.com`)` | Exact hostname match |
-| `HostRegexp()` | `HostRegexp(`{sub:[a-z]+}.example.com`)` | Regex with named capture |
+| `HostRegexp()` | `HostRegexp(`^[a-z]+\.example\.com$`)` | Go regex (v3; the v2 `{name:regex}` syntax is gone) |
 | `PathPrefix()` | `PathPrefix(`/api/v1`)` | String prefix match |
 | `Path()` | `Path(`/health`)` | Exact path match |
 | `PathRegexp()` | `PathRegexp(`/items/[0-9]+`)` | Regex path match |
-| `Method()` | `Method(`POST`, `PUT`)` | HTTP method |
-| `Headers()` | `Headers(`X-API-Version`, `2`)` | Exact header value |
-| `HeadersRegexp()` | `HeadersRegexp(`X-User`, `.+`)` | Header regex |
+| `Method()` | `Method(`POST`) \|\| Method(`PUT`)` | One HTTP method per matcher |
+| `Header()` | `Header(`X-API-Version`, `2`)` | Exact header value (v2 name: `Headers`) |
+| `HeaderRegexp()` | `HeaderRegexp(`X-User`, `.+`)` | Header regex (v2 name: `HeadersRegexp`) |
 | `Query()` | `Query(`debug`, `true`)` | Query parameter |
 | `ClientIP()` | `ClientIP(`10.0.0.0/8`)` | Source IP/CIDR |
 | `&&` | — | Logical AND |
@@ -331,7 +352,7 @@ spec:
   - match: Host(`api.example.com`)
     kind: Rule
     middlewares:
-    - name: rate-limit
+    - name: api-rate-limit
     services:
     - name: api-gateway
       port: 8080
@@ -414,7 +435,15 @@ flowchart LR
 
 Each middleware is declared as an independent CRD resource and referenced by name. This composability means you write a `secure-headers` middleware once and reuse it across every route that needs it.
 
-> **Namespace scoping:** Middlewares are namespace-scoped. To use a middleware from another namespace, reference it as `<namespace>-<name>@kubernetescrd` in the `IngressRoute`. Within the same namespace, just use the name.
+> **Namespace scoping:** Middlewares are namespace-scoped. Within the same namespace, just use the name. To use a middleware from another namespace in an `IngressRoute`, give its namespace:
+>
+> ```yaml
+> middlewares:
+> - name: secure-headers
+>   namespace: shared-middlewares
+> ```
+>
+> Cross-namespace references are off by default in Traefik. Turn them on with `providers.kubernetesCRD.allowCrossNamespace: true` in a `HelmChartConfig` (lesson 01), or the route fails with an error. The `<namespace>-<name>@kubernetescrd` form is only for the `traefik.ingress.kubernetes.io/router.middlewares` annotation on a standard `Ingress`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -446,17 +475,17 @@ metadata:
 spec:
   entryPoints: [web]
   routes:
-  - match: HostRegexp(`{host:.+}`)
+  - match: HostRegexp(`.+`)   # v3 regex syntax: any host
     kind: Rule
     priority: 1
     middlewares:
     - name: https-redirect
     services:
-    - name: noop-svc   # Required field but never reached
-      port: 80
+    - name: noop@internal      # Traefik's built-in no-op service
+      kind: TraefikService
 ```
 
-> The redirect happens before the request reaches a service, so the `services` field is required by the schema but the traffic is redirected before the load-balancer can forward it.
+> The `services` field is required by the schema. A normal Service name must exist, or Traefik skips the whole route. `noop@internal` is a built-in service that is never reached here, because the redirect middleware answers first.
 
 ### Security Headers
 
@@ -506,11 +535,14 @@ spec:
     average: 100    # Sustained requests per second (token refill rate)
     burst: 50       # Maximum burst above sustained rate
     period: 1s      # Rate window
-    sourceCriterion:
-      ipStrategy:
-        depth: 1    # Use X-Forwarded-For[last] as the client IP
-        # depth: 0 uses the direct connection IP (behind a single proxy)
+    # No sourceCriterion: the bucket is per source IP of the connection.
+    # Only when a trusted proxy in front of Traefik sets X-Forwarded-For, use:
+    # sourceCriterion:
+    #   ipStrategy:
+    #     depth: 1    # the right-most X-Forwarded-For entry is the client IP
 ```
+
+> With k3s's ServiceLB and the default `externalTrafficPolicy: Cluster`, Traefik may see a node or svclb address instead of the real client IP, so many clients can share one bucket. Set `externalTrafficPolicy: Local` on the Traefik Service (via `HelmChartConfig`, `service.spec`) to keep client IPs.
 
 ```mermaid
 sequenceDiagram
@@ -660,7 +692,6 @@ spec:
   stripPrefix:
     prefixes:
     - /api
-    # forceSlash: true  (default true — ensures the stripped path starts with /)
 ```
 
 **Example:** Request to `/api/users/42` → forwarded to backend as `/users/42`.
@@ -707,7 +738,7 @@ spec:
     priority: 20
     middlewares:
     - name: strip-v1-users
-    - name: rate-limit
+    - name: api-rate-limit
     services:
     - name: user-service
       port: 8080
@@ -717,7 +748,7 @@ spec:
     priority: 20
     middlewares:
     - name: strip-v1-orders
-    - name: rate-limit
+    - name: api-rate-limit
     services:
     - name: order-service
       port: 8081
@@ -727,7 +758,7 @@ spec:
     priority: 20
     middlewares:
     - name: strip-v1-payments
-    - name: rate-limit
+    - name: api-rate-limit
     - name: payment-auth
     services:
     - name: payment-service
@@ -1055,64 +1086,54 @@ spec:
 
 ## Lab
 
-The lab deploys a three-service application (frontend, API, admin) with full middleware chains and demonstrates the canary pattern.
+The lab file `labs/ingress-basic.yaml` creates the `ingress-demo` namespace with an echo-server Deployment (2 replicas) and Service, a `secure-headers` Middleware, a standard `Ingress` for `demo.example.com`, and an `IngressRoute` for `route.example.com`. The two hosts are different on purpose, so the two routers never compete. The middleware chains and canary pattern above are reference examples; they are not part of the lab file.
 
 ```bash
 # Apply all lab resources
 kubectl apply -f labs/ingress-basic.yaml
+kubectl -n ingress-demo rollout status deployment/echo-server
 
-# Verify IngressRoutes are registered
-kubectl get ingressroute -A
+# Verify the Ingress, IngressRoute and Middleware are registered
+kubectl get ingress,ingressroute,middleware -n ingress-demo
 
-# Check middleware resources
-kubectl get middleware -A
+# Inspect the IngressRoute
+kubectl describe ingressroute demo-ingressroute -n ingress-demo
 
-# Inspect a specific route
-kubectl describe ingressroute myapp-route -n default
-
-# Test path routing (substitute your node IP)
+# Test (substitute your node IP)
 NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
 
-curl -H "Host: app.example.com" http://$NODE_IP/
-curl -H "Host: app.example.com" http://$NODE_IP/api/users
-curl -H "Host: app.example.com" http://$NODE_IP/static/logo.png
+# Standard Ingress: path routing on demo.example.com
+curl -H "Host: demo.example.com" "http://$NODE_IP/"
+curl -H "Host: demo.example.com" "http://$NODE_IP/api/"
 
-# Test host routing
-curl -H "Host: api.example.com" http://$NODE_IP/
-curl -H "Host: admin.example.com" http://$NODE_IP/
-# Admin should return 401 (BasicAuth required)
+# IngressRoute: the /api rule (priority 20) and the catch-all rule (priority 10)
+curl -H "Host: route.example.com" "http://$NODE_IP/api/"
+curl -I -H "Host: route.example.com" "http://$NODE_IP/"
+# The catch-all response carries the secure-headers middleware headers,
+# for example X-Frame-Options: DENY and Strict-Transport-Security
 
-# Test BasicAuth
-curl -u admin:SecretPass -H "Host: admin.example.com" http://$NODE_IP/
+# An unknown host matches no router and returns 404
+curl -s -o /dev/null -w '%{http_code}\n' -H "Host: nope.example.com" "http://$NODE_IP/"
 
 # View all routes in the Traefik dashboard
-kubectl port-forward -n kube-system deploy/traefik 9000:9000 &
-echo "Open http://localhost:9000/dashboard/"
-
-# Test canary split — run 20 requests and count distribution
-for i in $(seq 1 20); do
-  curl -s -H "Host: app.example.com" http://$NODE_IP/version
-done
-# Roughly 18 responses from v1, 2 from v2
-
-# Simulate canary promotion: edit weights and reapply
-kubectl patch traefikservice canary-split \
-  --type='json' \
-  -p='[{"op": "replace", "path": "/spec/weighted/services/0/weight", "value": 50},
-       {"op": "replace", "path": "/spec/weighted/services/1/weight", "value": 50}]'
+# (needs ingressRoute.dashboard.enabled: true, see lesson 01)
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
+echo "Open http://localhost:8080/dashboard/"
 
 # Clean up
+kill %1
 kubectl delete -f labs/ingress-basic.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 
 - [Kubernetes — Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/)
-- [Traefik — Kubernetes IngressRoute (CRD)](https://doc.traefik.io/traefik/routing/providers/kubernetes-crd/)
-- [Traefik — Middlewares](https://doc.traefik.io/traefik/middlewares/overview/)
+- [Traefik — Kubernetes IngressRoute (CRD)](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/crd/http/ingressroute/)
+- [Traefik — Middlewares](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/overview/)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

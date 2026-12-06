@@ -42,6 +42,10 @@
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 - [Lab](#lab)
+  - [Prerequisites](#prerequisites)
+  - [Exercise 1: Run Kompose on the Lab Compose File](#exercise-1-run-kompose-on-the-lab-compose-file)
+  - [Exercise 2: Full Staging Deploy](#exercise-2-full-staging-deploy)
+  - [Exercise 3: Data Migration Drill (PostgreSQL)](#exercise-3-data-migration-drill-postgresql)
 
 ---
 
@@ -51,7 +55,7 @@ This lesson walks through a complete, realistic migration from a Docker-based wo
 
 ```mermaid
 flowchart LR
-    P1[Phase 1 Assess] --> P2[Phase 2 Build & Push]
+    P1[Phase 1 Assess] --> P2["Phase 2 Build & Push"]
     P2 --> P3[Phase 3 Write Manifests]
     P3 --> P4[Phase 4 Staging Test]
     P4 --> P5[Phase 5 Data Migration]
@@ -74,9 +78,9 @@ Throughout this lesson we migrate **"Taskr"** — a task-management web app with
 
 | Component | Technology | Docker setup |
 |---|---|---|
-| Web frontend + API | Node.js 20 | Docker Compose service with `build:` |
-| Database | PostgreSQL 16 | Docker Compose with named volume `pgdata` |
-| Cache / session store | Redis 7 | Docker Compose with named volume `redis_data` |
+| Web frontend + API | Node.js 26 | Docker Compose service with `build:` |
+| Database | PostgreSQL 18 | Docker Compose with named volume `pgdata` |
+| Cache / session store | Redis 8 | Docker Compose with named volume `redis_data` |
 | Reverse proxy | Nginx | Docker Compose with port 443 bind |
 | Data volumes | `taskr_pgdata` / `taskr_redis_data` | Docker named volumes in `/var/lib/docker/volumes/` |
 
@@ -176,9 +180,9 @@ Kompose converts a Docker Compose file to Kubernetes manifests as a starting poi
 ```bash
 # Install Kompose
 # pinned release; newer: https://github.com/kubernetes/kompose/releases
-curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
+sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kompose-linux-amd64 \
   -o /usr/local/bin/kompose
-chmod +x /usr/local/bin/kompose
+sudo chmod +x /usr/local/bin/kompose
 
 # Or on macOS
 brew install kompose
@@ -193,14 +197,14 @@ ls ./k8s-generated/
 
 ```mermaid
 flowchart TD
-    A[docker-compose.yml] -->|kompose convert| B[Generated manifests ./k8s-generated/]
+    A["docker-compose.yml"] -->|kompose convert| B["Generated manifests ./k8s-generated/"]
     B --> C{Review each file}
-    C -->|Service name, port| D[✅ Keep as-is]
-    C -->|PVC storageClass| E[⚠️ Change to local-path]
-    C -->|Deployment image| F[⚠️ Change to registry image]
-    C -->|build: key| G[❌ Remove — Kompose ignores build:]
-    C -->|deploy: Swarm block| H[⚠️ Convert replicas manually]
-    C -->|secrets: Docker secrets| I[⚠️ Convert to k8s Secrets]
+    C -->|"Service name, port"| D["✅ Keep as-is"]
+    C -->|PVC storageClass| E["⚠️ Change to local-path"]
+    C -->|Deployment image| F["⚠️ Change to registry image"]
+    C -->|"build: key"| G["❌ Remove — Kompose ignores build:"]
+    C -->|"deploy: block"| H["⚠️ Check replicas and resources"]
+    C -->|"secrets: Docker secrets"| I["⚠️ Convert to k8s Secrets"]
     style G fill:#7c2d12,color:#fed7aa
     style E fill:#713f12,color:#fef08a
 ```
@@ -214,7 +218,7 @@ flowchart TD
 >
 > **What Kompose does NOT handle:**
 > - `build:` — must be pre-built and pushed to a registry
-> - `deploy:` (Swarm) — replicas are extracted, everything else is dropped
+> - `deploy:` — replicas and resource limits are converted; update and placement settings need checking by hand
 > - `secrets:` (Docker secrets) — converted to opaque file mounts, not sealed
 > - Health checks — converted but may need adjustment
 > - `depends_on` conditions — converted to init containers (basic)
@@ -367,20 +371,26 @@ kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/downloa
 brew install kubeseal   # macOS
 # or: https://github.com/bitnami-labs/sealed-secrets/releases
 
-# Create a plain Secret (not committed)
-kubectl create secret generic taskr-secrets \
+# Create a plain Secret (not committed).
+# Set -n: kubeseal binds the sealed data to this namespace (strict scope),
+# so a Secret sealed for "default" cannot be decrypted in "taskr".
+kubectl create secret generic taskr-secrets -n taskr \
   --from-literal=postgres-password=CHANGE_ME_STRONG_PASSWORD \
   --from-literal=redis-password=CHANGE_ME_REDIS_PASSWORD \
   --from-literal=app-secret-key=CHANGE_ME_APP_KEY_32CHARS \
   --dry-run=client -o yaml > /tmp/taskr-secrets.yaml
 
 # Seal it (safe to commit)
-kubeseal --format yaml < /tmp/taskr-secrets.yaml > k8s/sealedsecret-taskr.yaml
+kubeseal --format yaml < /tmp/taskr-secrets.yaml > k8s/overlays/production/sealedsecret-taskr.yaml
+
+# Staging needs its own copy, sealed for taskr-staging
+sed 's/namespace: taskr$/namespace: taskr-staging/' /tmp/taskr-secrets.yaml \
+  | kubeseal --format yaml > k8s/overlays/staging/sealedsecret-taskr.yaml
 rm /tmp/taskr-secrets.yaml
 ```
 
 ```yaml
-# k8s/sealedsecret-taskr.yaml (example structure — actual values encrypted)
+# k8s/overlays/production/sealedsecret-taskr.yaml (example structure — actual values encrypted)
 apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
 metadata:
@@ -732,43 +742,7 @@ spec:
 
 ```yaml
 # k8s/networkpolicy.yaml
-# Allow web → postgres (port 5432)
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-web-to-postgres
-  namespace: taskr
-spec:
-  podSelector:
-    matchLabels:
-      app: postgres
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app: taskr-web
-      ports:
-        - port: 5432
----
-# Allow web → redis (port 6379)
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-web-to-redis
-  namespace: taskr
-spec:
-  podSelector:
-    matchLabels:
-      app: redis
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app: taskr-web
-      ports:
-        - port: 6379
----
-# Default deny-all in namespace
+# 1. Default deny-all in the namespace, except DNS egress for every pod
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -786,7 +760,120 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
+---
+# 2. Allow web and the migration Job → postgres (receiving side)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-to-postgres
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: taskr-web
+        - podSelector:
+            matchLabels:
+              app: taskr-migrate
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# 3. Allow web → redis (receiving side)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-to-redis
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: taskr-web
+      ports:
+        - port: 6379
+          protocol: TCP
+---
+# 4. Allow web egress → postgres and redis (sending side).
+#    default-deny-all blocks Egress too, so both ends need an allow.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-egress-to-backends
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: taskr-web
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - port: 6379
+          protocol: TCP
+---
+# 5. Allow the migration Job egress → postgres
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-migrate-egress-to-postgres
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: taskr-migrate
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# 6. Allow Traefik (kube-system) → web, so the Ingress can reach it
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-web
+  namespace: taskr
+spec:
+  podSelector:
+    matchLabels:
+      app: taskr-web
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 3000
+          protocol: TCP
 ```
+
+> **Egress needs both ends.** With `Egress` in the default-deny policy, a connection works only if the sender may send and the receiver may accept. That is why web has an egress policy (4) as well as the ingress policies on postgres and redis (2, 3). The migration Job below carries the label `app: taskr-migrate` so policies 2 and 5 match it.
 
 ### Database Migration Job
 
@@ -800,6 +887,9 @@ metadata:
 spec:
   backoffLimit: 3
   template:
+    metadata:
+      labels:
+        app: taskr-migrate   # matched by the NetworkPolicies above
     spec:
       restartPolicy: OnFailure
       initContainers:
@@ -844,13 +934,16 @@ k8s/
 │   ├── redis.yaml
 │   ├── web.yaml
 │   ├── ingress.yaml
-│   └── networkpolicy.yaml
+│   ├── networkpolicy.yaml
+│   └── migration-job.yaml
 └── overlays/
     ├── staging/
     │   ├── kustomization.yaml    # namespace: taskr-staging, replicas: 1
+    │   ├── sealedsecret-taskr.yaml   # sealed for taskr-staging
     │   └── patch-web-staging.yaml
     └── production/
         ├── kustomization.yaml    # namespace: taskr, replicas: 2
+        ├── sealedsecret-taskr.yaml   # sealed for taskr
         └── patch-web-prod.yaml
 ```
 
@@ -866,6 +959,9 @@ resources:
   - web.yaml
   - ingress.yaml
   - networkpolicy.yaml
+  - migration-job.yaml
+# The SealedSecret is NOT in base: sealed data is bound to one namespace,
+# so each overlay carries its own copy.
 ```
 
 ```yaml
@@ -875,6 +971,7 @@ kind: Kustomization
 namespace: taskr-staging
 resources:
   - ../../base
+  - sealedsecret-taskr.yaml
 patches:
   - path: patch-web-staging.yaml
 images:
@@ -898,9 +995,10 @@ kubectl apply -k k8s/overlays/staging/
 
 # Run smoke tests against staging
 kubectl port-forward svc/taskr-web 8080:3000 -n taskr-staging &
+PF_PID=$!
+sleep 3   # give the port-forward a moment to start
 curl -f http://localhost:8080/health
-curl -f http://localhost:8080/ready
-kill %1
+kill "$PF_PID"
 
 # If staging passes, promote to production
 kubectl apply -k k8s/overlays/production/
@@ -916,11 +1014,11 @@ This is the most Docker-specific phase. Docker named volumes are stored in `/var
 
 ```mermaid
 flowchart TD
-    A[Docker named volume /var/lib/docker/volumes/taskr_pgdata/_data] -->|pg_dump| B[SQL dump file /tmp/taskr-dump.sql]
+    A["Docker named volume /var/lib/docker/volumes/taskr_pgdata/_data"] -->|"pg_dump"| B["SQL dump file /tmp/taskr-dump.sql"]
     B -->|kubectl cp| C[Postgres Pod in k3s]
-    C -->|psql restore| D[k3s PVC /var/lib/rancher/k3s/storage/...]
+    C -->|psql restore| D["k3s PVC /var/lib/rancher/k3s/storage/..."]
     
-    E[Docker named volume taskr_redis_data] -->|redis-cli BGSAVE| F[dump.rdb file]
+    E["Docker named volume taskr_redis_data"] -->|redis-cli BGSAVE| F["dump.rdb file"]
     F -->|kubectl cp| G[Redis Pod in k3s]
     G -->|restore from RDB| H[k3s Redis PVC]
 
@@ -987,28 +1085,69 @@ kubectl scale deployment taskr-web --replicas=2 -n taskr
 # === On the Docker host ===
 
 REDIS_CONTAINER=$(docker ps --filter "name=redis" --format "{{.Names}}" | head -1)
+# Read the password from the Compose secret (it is not set in your shell)
+REDIS_PASSWORD=$(docker exec "$REDIS_CONTAINER" cat /run/secrets/redis_password)
 
 # Method 1: RDB snapshot (for cache data — loss of a few seconds is acceptable)
-docker exec "$REDIS_CONTAINER" redis-cli -a "$REDIS_PASSWORD" BGSAVE
-sleep 3   # wait for background save to complete
+docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" "$REDIS_CONTAINER" redis-cli BGSAVE
+until docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" "$REDIS_CONTAINER" \
+    redis-cli INFO persistence | grep -q 'rdb_bgsave_in_progress:0'; do
+  sleep 1
+done
 
 # Copy the RDB file out of the container
 docker cp "$REDIS_CONTAINER":/data/dump.rdb /tmp/taskr-redis-dump.rdb
+```
 
+Redis reads `dump.rdb` only at startup, and it ignores the file when AOF is on (this Deployment runs with `--appendonly yes`). `DEBUG RELOAD` does not help: it is disabled by default since Redis 7, and it saves the current (empty) dataset over `dump.rdb` before reloading. So stop Redis, load the RDB in a helper pod with AOF off, and let that helper write a fresh AOF.
+
+```bash
 # === In k3s ===
 
-REDIS_POD=$(kubectl get pod -n taskr -l app=redis -o name | head -1 | sed 's|pod/||')
+# 1. Stop Redis so nothing else uses the volume
+kubectl scale deployment/redis -n taskr --replicas=0
+kubectl wait pod -n taskr -l app=redis --for=delete --timeout=60s
 
-# Stop Redis temporarily to restore
-kubectl exec -n taskr "$REDIS_POD" -- redis-cli -a "$REDIS_PASSWORD" SHUTDOWN NOSAVE || true
-# Pod will restart automatically (restartPolicy: Always)
+# 2. Start a helper pod that mounts the same PVC
+kubectl apply -n taskr -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: redis-restore
+spec:
+  restartPolicy: Never
+  containers:
+    - name: restore
+      image: redis:8-alpine
+      command: ["sleep", "3600"]
+      volumeMounts:
+        - name: redis-data
+          mountPath: /data
+  volumes:
+    - name: redis-data
+      persistentVolumeClaim:
+        claimName: redis-data
+YAML
+kubectl wait pod/redis-restore -n taskr --for=condition=Ready --timeout=60s
 
-# Wait for it to come back
-kubectl wait pod -n taskr -l app=redis --for=condition=Ready --timeout=60s
+# 3. Copy the RDB in, load it with AOF off, then turn AOF on to write a new AOF
+kubectl cp /tmp/taskr-redis-dump.rdb taskr/redis-restore:/data/dump.rdb
+kubectl exec -n taskr redis-restore -- sh -c '
+  rm -rf /data/appendonlydir
+  redis-server --dir /data --appendonly no --daemonize yes
+  until redis-cli ping >/dev/null 2>&1; do sleep 1; done
+  echo "keys loaded: $(redis-cli DBSIZE)"
+  redis-cli CONFIG SET appendonly yes
+  sleep 1
+  while redis-cli INFO persistence | grep -Eq "aof_rewrite_(in_progress|scheduled):1"; do sleep 1; done
+  redis-cli SHUTDOWN'
+kubectl delete pod redis-restore -n taskr
 
-# Copy and restore RDB
-kubectl cp /tmp/taskr-redis-dump.rdb "taskr/$REDIS_POD":/data/dump.rdb
-kubectl exec -n taskr "$REDIS_POD" -- redis-cli -a "$REDIS_PASSWORD" DEBUG RELOAD
+# 4. Start Redis again; it loads the new AOF
+kubectl scale deployment/redis -n taskr --replicas=1
+kubectl rollout status deployment/redis -n taskr --timeout=120s
+kubectl exec -n taskr deployment/redis -- \
+  sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli DBSIZE'
 ```
 
 > **For session data (must not lose):** Use Redis `DUMP` / `RESTORE` per-key for critical keys, or run both Redis instances simultaneously and let sessions expire naturally during the transition window.
@@ -1025,8 +1164,8 @@ Before cutting over DNS fully, run a canary: send a small percentage of traffic 
 
 ```mermaid
 flowchart LR
-    LB[Load Balancer or DNS weighted] -->|90%| A[Docker stack taskr.example.com]
-    LB -->|10%| B[k3s Ingress taskr-canary.example.com]
+    LB[Load Balancer or DNS weighted] -->|"90%"| A["Docker stack taskr.example.com"]
+    LB -->|"10%"| B["k3s Ingress taskr-canary.example.com"]
     B --> C[k3s Pods]
     A --> D[Docker Containers]
 
@@ -1177,13 +1316,13 @@ If you are migrating from **Docker Swarm** (not just Compose), the mapping is mo
 ```mermaid
 flowchart LR
     subgraph Docker Swarm
-        S1[Service replicas=3] --> S2[Task Container]
+        S1["Service replicas=3"] --> S2[Task Container]
         S3[Stack] --> S1
         S4[Overlay network] --- S1
         S5[Swarm secret] -.-> S1
     end
     subgraph k3s
-        K1[Deployment replicas: 3] --> K2[Pod Container]
+        K1["Deployment replicas: 3"] --> K2[Pod Container]
         K3[Namespace] --> K1
         K4[NetworkPolicy] --- K1
         K5[Secret] -.-> K1
@@ -1256,7 +1395,7 @@ spec:
   template:
     spec:
       nodeSelector:
-        node-role.kubernetes.io/worker: "true"   # placement constraint
+        node-role.kubernetes.io/worker: "true"   # placement constraint (k3s agents have no role label by default: add it with kubectl label node <name> node-role.kubernetes.io/worker=true)
       containers:
         - name: web
           resources:
@@ -1285,7 +1424,7 @@ kubectl delete namespace taskr-staging
 # 1. Scale k3s web to 0
 kubectl scale deployment taskr-web --replicas=0 -n taskr
 # 2. Start Docker web containers
-docker compose -f docker-compose.yml up -d web nginx
+docker compose -f docker-compose.yml up -d web proxy
 # 3. Revert DNS to Docker host IP
 echo "Revert DNS A record for taskr.example.com → $DOCKER_HOST_IP"
 
@@ -1299,9 +1438,9 @@ kubectl scale deployment taskr-web --replicas=0 -n taskr
 
 ```mermaid
 flowchart TD
-    A[Issue detected post-cutover] --> B{Severity?}
-    B -->|Minor — logs/metrics| C[Monitor 15 min check again]
-    B -->|Major — errors > 5%| D[Scale k3s web to 0]
+    A[Issue detected post-cutover] --> B{"Severity?"}
+    B -->|"Minor — logs/metrics"| C[Monitor 15 min check again]
+    B -->|"Major — errors > 5%"| D[Scale k3s web to 0]
     D --> E[Start Docker stack]
     E --> F[Revert DNS]
     F --> G[Notify team]
@@ -1344,18 +1483,18 @@ gantt
 
 | Issue | Symptom | Fix |
 |---|---|---|
-| Kompose-generated PVCs lack storageClass | PVC stays `Pending` | Add `storageClassName: local-path` to all PVCs |
-| `build:` key in Compose → Kompose error | `build: is not supported` | Pre-build and push all images; remove `build:` before Kompose |
+| Kompose-generated PVCs lack storageClass | Usually none (k3s sets `local-path` as the default class, and the PVC binds when a Pod uses it) | Set `storageClassName: local-path` explicitly to be safe |
+| `build:` key in Compose | Kompose ignores `build:`, so the generated Deployment has no usable image | Pre-build and push all images; set `image:` in the Compose file before running Kompose |
 | Docker secret not migrated | App crashes with missing env var | Inventory all `secrets:` in Compose; create k8s Secrets / SealedSecrets |
 | Volume data on wrong node | DB starts empty after PVC provision | `local-path` PVs are node-local; schedule DB Pod on the node with the data |
 | Row count mismatch after restore | Data loss during cutover window | Do a final incremental dump during the maintenance window |
 | Docker Swarm placement constraints | Pod pending — no matching node | Convert `constraints` to `nodeSelector` or `nodeAffinity` |
-| Redis RDB restore fails | Redis starts with empty data | Check RDB file version compatibility; Redis 6 RDB ≠ Redis 7 compatible |
+| Redis RDB restore fails | Redis starts with empty data | Check RDB version compatibility: a newer Redis reads older RDB files, but an older Redis cannot read a newer file |
 | Nginx config not migrated | 404 / 502 in k3s | Translate Nginx config to Traefik annotations or IngressRoute CRDs |
 | `links:` not converted by Kompose | Service DNS resolution fails | Remove `links:` from Compose; update env vars to use Service DNS names |
 | Docker Hub rate limit during migration | `ImagePullBackOff` at worst time | Pre-pull all images before cutover; use `ctr -n k8s.io images import` |
 | CrashLoopBackOff on web Pod | App can't connect to DB | Check init container logs; verify Secret names and keys are correct |
-| PVC stuck in `Terminating` | Old namespace not cleaning up | `kubectl patch pvc NAME -p '{"metadata":{"finalizers":null}}'` |
+| PVC stuck in `Terminating` | Old namespace not cleaning up | `kubectl patch pvc NAME -n NAMESPACE --type=merge -p '{"metadata":{"finalizers":null}}'` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -1408,7 +1547,7 @@ ls /tmp/kompose-out/
 # Look for:
 # - Missing storageClassName
 # - 'build:' key warnings
-# - Swarm deploy: block handling
+# - deploy: block handling (replicas, resources)
 
 # Compare Kompose output with the refined lab manifests
 diff <(kubectl kustomize /tmp/kompose-out/ 2>/dev/null || cat /tmp/kompose-out/*.yaml) \
@@ -1418,12 +1557,14 @@ diff <(kubectl kustomize /tmp/kompose-out/ 2>/dev/null || cat /tmp/kompose-out/*
 ### Exercise 2: Full Staging Deploy
 
 ```bash
-# Create staging namespace
-kubectl create namespace taskr-staging
-
 # Apply the lab manifests to staging
 # (Uses the refined manifests from labs/docker-compose-to-k3s.yaml)
-kubectl apply -f labs/docker-compose-to-k3s.yaml -n taskr-staging
+# Every object in the file sets `namespace: taskr`, and `kubectl apply -n`
+# refuses a namespace that differs from the file. Rewrite it with sed instead.
+# The second expression renames the Namespace object itself.
+sed -e 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' \
+    -e '/^kind: Namespace$/,/^---$/ s/^  name: taskr$/  name: taskr-staging/' \
+    labs/docker-compose-to-k3s.yaml | kubectl apply -f -
 
 # Watch Pods come up (init containers first)
 kubectl get pods -n taskr-staging -w &

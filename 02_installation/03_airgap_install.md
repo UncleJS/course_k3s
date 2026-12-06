@@ -9,17 +9,29 @@
 
 - [What is an Air-Gap Install?](#what-is-an-air-gap-install)
 - [Why Air-Gap?](#why-air-gap)
+  - [Regulatory and Compliance Reasons](#regulatory-and-compliance-reasons)
+  - [Security Reasons](#security-reasons)
+  - [Operational Reasons](#operational-reasons)
 - [Air-Gap Architecture](#air-gap-architecture)
 - [Required Artifacts Checklist](#required-artifacts-checklist)
+  - [Architecture Variants](#architecture-variants)
 - [Air-Gap Install Workflow](#air-gap-install-workflow)
 - [Step 1: Download Artifacts (Online Machine)](#step-1-download-artifacts-online-machine)
+  - [What you're downloading](#what-youre-downloading)
 - [Step 2: Transfer Artifacts to Air-Gapped Host](#step-2-transfer-artifacts-to-air-gapped-host)
 - [Step 3: Load Container Images](#step-3-load-container-images)
+  - [What's in the Airgap Images Tarball?](#whats-in-the-airgap-images-tarball)
 - [Step 4: Run the Installer](#step-4-run-the-installer)
+  - [What `INSTALL_K3S_SKIP_DOWNLOAD=true` does](#what-install_k3s_skip_downloadtrue-does)
 - [Step 5: Verify Installation](#step-5-verify-installation)
 - [Private Registry Setup](#private-registry-setup)
+  - [Option A: Load images directly into containerd](#option-a-load-images-directly-into-containerd)
+  - [Option B: Run a local registry mirror](#option-b-run-a-local-registry-mirror)
 - [Registries.yaml Configuration](#registriesyaml-configuration)
+  - [How Mirror Resolution Works](#how-mirror-resolution-works)
+  - [Applying Registry Changes](#applying-registry-changes)
 - [Updating an Air-Gapped Cluster](#updating-an-air-gapped-cluster)
+  - [Update Considerations](#update-considerations)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 
@@ -132,8 +144,7 @@ Before initiating the air-gap transfer, verify you have every required file. Mis
 | `k3s` binary | ~100 MB | GitHub Releases | The k3s runtime |
 | `k3s-airgap-images-<arch>.tar.zst` | ~200–300 MB | GitHub Releases | All system container images |
 | `install.sh` | ~30 KB | `get.k3s.io` | Official installer script |
-| `SHA256SUMS` | Tiny | GitHub Releases | Checksum file for verification |
-| `SHA256SUMS.asc` | Tiny | GitHub Releases | GPG signature for checksum file |
+| `SHA256SUMS` | Tiny | GitHub Releases (`sha256sum-<arch>.txt`) | Official checksum file for verification |
 | Helm chart archives (if using custom apps) | Varies | Your chart repos | Application Helm charts |
 | App container image tars | Varies | Your registry | Application images |
 | `registries.yaml` | Tiny | Your config | Private registry config |
@@ -146,7 +157,8 @@ Before initiating the air-gap transfer, verify you have every required file. Mis
 | `amd64` | Standard x86_64 servers, VMs |
 | `arm64` | ARM servers, Raspberry Pi 4 (64-bit), AWS Graviton |
 | `arm` | ARMv7, Raspberry Pi 3, 32-bit ARM |
-| `s390x` | IBM Z mainframes |
+
+> **Note:** k3s also publishes `s390x` builds. The download script below covers only `amd64`, `arm64` and `arm`; extend its `case` if you need s390x.
 
 > **Tip:** Always verify checksums after transfer. Corruption during USB or SCP transfer is more common than you might expect, especially for large files.
 
@@ -171,11 +183,11 @@ sequenceDiagram
     GH-->>BM: k3s-airgap-images-amd64.tar.zst (~270 MB)
     BM->>GH: Download install.sh
     GH-->>BM: install.sh (~30 KB)
-    BM->>BM: Generate SHA256SUMS
+    BM->>BM: Verify against SHA256SUMS, write BUNDLE_SHA256SUMS
     BM->>USB: Copy artifact bundle
 
     USB->>AG: Transfer artifacts
-    AG->>AG: sha256sum -c SHA256SUMS (verify)
+    AG->>AG: sha256sum -c BUNDLE_SHA256SUMS (verify)
     AG->>AG: cp k3s /usr/local/bin/k3s
     AG->>AG: mkdir -p /var/lib/rancher/k3s/agent/images/
     AG->>AG: cp k3s-airgap-images*.tar.zst to agent/images/
@@ -230,8 +242,22 @@ echo "=== Downloading checksum file ==="
 curl -Lo "${OUTPUT_DIR}/SHA256SUMS" \
   "https://github.com/k3s-io/k3s/releases/download/${K3S_VERSION}/sha256sum-${ARCH}.txt"
 
+echo "=== Verifying downloads against the official checksums ==="
+# SHA256SUMS lists every release asset; check only the two we downloaded.
+# The binary was saved as 'k3s', so rename the arm64/armhf entry to match.
+(
+  cd "$OUTPUT_DIR" || exit 1
+  grep -E "  (${K3S_BIN}|k3s-airgap-images-${ARCH}\.tar\.zst)\$" SHA256SUMS \
+    | sed "s/  ${K3S_BIN}\$/  k3s/" \
+    | sha256sum -c -
+) || { echo "Checksum verification FAILED" >&2; exit 1; }
+
 echo "=== Creating checksums for transferred files ==="
-sha256sum "${OUTPUT_DIR}"/* > "${OUTPUT_DIR}/BUNDLE_SHA256SUMS"
+# Relative names, so 'sha256sum -c' works from inside the folder after transfer
+(
+  cd "$OUTPUT_DIR" || exit 1
+  sha256sum k3s ./*.tar.* install.sh SHA256SUMS > BUNDLE_SHA256SUMS
+)
 
 echo "=== Package contents ==="
 ls -lh "${OUTPUT_DIR}/"
@@ -259,7 +285,7 @@ scp -r k3s-airgap-YOUR_K3S_VERSION/ user@airgap-host:/tmp/
 
 # Via USB drive (physical transfer)
 # Copy files to USB, then on the air-gapped host:
-cp /media/usb/k3s-airgap-* /tmp/
+cp -r /media/usb/k3s-airgap-* /tmp/
 
 # Verify checksums on the air-gapped host
 cd /tmp/k3s-airgap-YOUR_K3S_VERSION/
@@ -299,11 +325,13 @@ The airgap images tarball contains all container images needed to run k3s's buil
 | `rancher/mirrored-pause` | Pod sandbox (infra container) |
 | `rancher/mirrored-coredns-coredns` | CoreDNS |
 | `rancher/mirrored-metrics-server` | Metrics Server |
-| `rancher/klipper-helm` | Helm controller |
-| `rancher/klipper-lb` | Klipper LoadBalancer |
+| `rancher/klipper-helm` | Helm controller jobs (install the bundled Traefik charts) |
+| `rancher/klipper-lb` | Klipper LoadBalancer (ServiceLB) |
 | `rancher/local-path-provisioner` | local-path storage provisioner |
-| `traefik` | Traefik ingress controller |
-| `rancher/mirrored-library-traefik` | Traefik CRD installer |
+| `rancher/mirrored-library-busybox` | Helper pods that create and delete local-path volumes |
+| `rancher/mirrored-library-traefik` | Traefik ingress controller |
+
+The exact list for a release is in the `k3s-images.txt` asset on the GitHub release page.
 
 Application images (your workloads) are **not** included. You must pre-load those separately.
 
@@ -329,9 +357,11 @@ sudo INSTALL_K3S_SKIP_DOWNLOAD=true \
 sudo INSTALL_K3S_SKIP_DOWNLOAD=true \
      INSTALL_K3S_VERSION="YOUR_K3S_VERSION" \
      ./install.sh server \
-     --write-kubeconfig-mode 644 \
+     --write-kubeconfig-mode 600 \
      --tls-san 192.168.1.10
 ```
+
+> **SELinux hosts (RHEL, Rocky, Fedora):** the installer tries to install the `k3s-selinux` RPM from the internet. In an air gap, install `k3s-selinux` (and `container-selinux`) from your internal mirror first, or set `INSTALL_K3S_SKIP_SELINUX_RPM=true` and install the policy yourself before you start k3s.
 
 ### What `INSTALL_K3S_SKIP_DOWNLOAD=true` does
 
@@ -390,16 +420,16 @@ For custom application images in an air-gapped environment, you have two main op
 This is the simplest approach for small numbers of custom images:
 
 ```bash
-# Export an image from Docker on an online machine
-docker pull nginx:1.30-alpine
-docker save nginx:1.30-alpine -o nginx-alpine.tar
+# Export an image with Podman on an online machine
+podman pull docker.io/library/nginx:1.30-alpine
+podman save --format docker-archive -o nginx-alpine.tar docker.io/library/nginx:1.30-alpine
 
 # Transfer to air-gapped host, then import
 sudo k3s ctr images import nginx-alpine.tar
 
 # Verify
 sudo k3s crictl images | grep nginx
-# docker.io/library/nginx   alpine   sha256:...   17.5MB
+# docker.io/library/nginx   1.30-alpine   sha256:...   17.5MB
 ```
 
 This approach works but does not scale well for many images or frequent updates.
@@ -413,17 +443,31 @@ A private registry running inside the air-gapped zone provides a scalable, manag
 | **Harbor** | Apache 2.0 | Enterprise; has vulnerability scanning, RBAC, replication |
 | **Gitea with registry** | MIT | Small teams; combined git + registry |
 | **Nexus Repository** | OSS / Pro | Organizations already using Nexus for artifacts |
-| **Docker Registry v2** | Apache 2.0 | Minimal, simple setup |
+| **Distribution registry** (`registry:3`) | Apache 2.0 | Minimal, simple setup |
 
 ```bash
-# Run a basic Docker Registry v2 in the air-gapped zone
+# Run a basic Distribution registry in the air-gapped zone
 # (requires a node with containerd — use k3s itself or a separate node)
 
-# Load the registry image (must be pre-loaded in the air-gap bundle)
-sudo k3s ctr images import registry-2.tar
+# Load the registry image (must be pre-loaded in the air-gap bundle,
+# e.g. podman save --format docker-archive -o registry-3.tar docker.io/library/registry:3)
+sudo k3s ctr images import registry-3.tar
 
-# Create a registry pod/service
+# Create a registry PVC, Deployment and Service
 kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: registry-data
+  namespace: kube-system
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -531,10 +575,10 @@ When a pod requests `nginx:1.30-alpine`, containerd resolves it as follows:
 
 1. Check if `docker.io` has a mirror configured in `registries.yaml`
 2. If yes, try each endpoint in order until one succeeds
-3. If all mirrors fail and `insecure_skip_verify` is false, fail the pull
-4. If no mirror is configured, attempt the original registry (blocked in air-gap)
+3. If all mirror endpoints fail, fall back to the original registry (`registry-1.docker.io`), which is unreachable in an air gap
+4. If no mirror is configured, go straight to the original registry
 
-This means that in a properly configured air-gap, a failed mirror pull does **not** fall back to the public internet — it simply fails. This is the desired behavior for compliance.
+k3s always adds the upstream registry as the last endpoint. To stop that fallback (often a compliance requirement), start k3s with `--disable-default-registry-endpoint` (or `disable-default-registry-endpoint: true` in `config.yaml`). Then a failed mirror pull simply fails.
 
 ### Applying Registry Changes
 
@@ -558,7 +602,7 @@ Updating an air-gapped k3s cluster requires the same bundle-and-transfer process
 ```mermaid
 flowchart TD
     A["New k3s version released"] --> B["Download new binary + airgap images<br/>on online build machine"]
-    B --> C["Verify checksums<br/>sha256sum -c SHA256SUMS"]
+    B --> C["Verify checksums<br/>against SHA256SUMS"]
     C --> D["Transfer bundle to air-gapped zone<br/>(USB / approved transfer)"]
     D --> E["Replace image tarball in<br/>/var/lib/rancher/k3s/agent/images/"]
     E --> F["Stop k3s service<br/>systemctl stop k3s"]
@@ -578,17 +622,22 @@ flowchart TD
 # On air-gapped host — update k3s binary and images
 
 NEW_VERSION="YOUR_NEW_VERSION"
+BUNDLE="/tmp/k3s-airgap-${NEW_VERSION}"
+
+# 0. Verify the bundle before touching the running cluster.
+#    Every line must say OK; if any fails, stop here and re-transfer.
+(cd "$BUNDLE" && sha256sum -c BUNDLE_SHA256SUMS)
 
 # 1. Place new images tarball (remove old one first to free disk space)
-sudo rm /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
-sudo cp /tmp/k3s-airgap-${NEW_VERSION}/k3s-airgap-images-amd64.tar.zst \
+sudo rm -f /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
+sudo cp "${BUNDLE}/k3s-airgap-images-amd64.tar.zst" \
   /var/lib/rancher/k3s/agent/images/
 
 # 2. Stop the service
 sudo systemctl stop k3s
 
 # 3. Replace binary
-sudo cp /tmp/k3s-${NEW_VERSION}/k3s /usr/local/bin/k3s
+sudo cp "${BUNDLE}/k3s" /usr/local/bin/k3s
 sudo chmod +x /usr/local/bin/k3s
 
 # 4. Start the service
@@ -602,7 +651,7 @@ k3s --version
 ### Update Considerations
 
 **Before updating:**
-- Take an etcd snapshot: `sudo k3s etcd-snapshot save --name pre-update-$(date +%F)`
+- Back up the datastore. Embedded etcd: `sudo k3s etcd-snapshot save --name pre-update-$(date +%F)`. SQLite (single server without `--cluster-init`): `etcd-snapshot` fails there, so stop k3s and copy `/var/lib/rancher/k3s/server/db/` instead
 - Review the k3s changelog for breaking changes
 - Test on a non-production cluster first if possible
 - For multi-node clusters, update one server at a time

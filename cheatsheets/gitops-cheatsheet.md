@@ -9,9 +9,26 @@
 ## Table of Contents
 
 - [Flux CLI](#flux-cli)
+  - [Install Flux CLI](#install-flux-cli)
+  - [Bootstrap](#bootstrap)
+  - [Get Resources](#get-resources)
+  - [Reconcile](#reconcile)
+  - [Suspend / Resume](#suspend--resume)
+  - [Logs](#logs)
+  - [Diagnostics](#diagnostics)
 - [Flux YAML Snippets](#flux-yaml-snippets)
+  - [GitRepository](#gitrepository)
+  - [Kustomization](#kustomization)
+  - [HelmRelease](#helmrelease)
+  - [HelmRepository Source](#helmrepository-source)
 - [ArgoCD CLI](#argocd-cli)
+  - [Install](#install)
+  - [App Management](#app-management)
+  - [Server & Cluster Management](#server--cluster-management)
 - [ArgoCD YAML Snippets](#argocd-yaml-snippets)
+  - [Application](#application)
+  - [Helm Application](#helm-application)
+  - [AppProject](#appproject)
 - [GitOps Repo Structure](#gitops-repo-structure)
 
 ---
@@ -104,8 +121,8 @@ flux reconcile ks <name>
 flux reconcile helmrelease <name>
 flux reconcile hr <name> -n <namespace>
 
-# Force reconcile (ignore git interval)
-flux reconcile source git flux-system --with-source
+# Force reconcile (ignore git interval); --with-source only exists on ks/hr
+flux reconcile source git flux-system
 
 # Reconcile and wait
 flux reconcile ks <name> --with-source
@@ -166,9 +183,9 @@ flux export helmrelease --all -A > helmreleases.yaml
 # Trace reconciliation
 flux trace kustomization <name>
 
-# Uninstall Flux (keep CRDs and namespace by default)
-flux uninstall
-flux uninstall --namespace=flux-system --keep-namespace=false
+# Uninstall Flux: removes the controllers, CRDs and the flux-system namespace
+# (add --keep-namespace to keep it). Workloads Flux deployed stay running.
+flux uninstall --silent
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -322,11 +339,9 @@ kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argop
 kubectl get secret argocd-initial-admin-secret -n argocd \
   -o jsonpath='{.data.password}' | base64 -d
 
-# Login
-argocd login localhost:8080 --username admin --password <password> --insecure
-# or
+# Login (needs the port-forward first)
 kubectl port-forward svc/argocd-server 8080:443 -n argocd &
-argocd login localhost:8080 --username admin --insecure
+argocd login localhost:8080 --username admin --password <password> --insecure
 ```
 
 ### App Management

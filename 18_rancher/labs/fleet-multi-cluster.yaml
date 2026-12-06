@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Copyright (C) 2026 UncleJS
 # =============================================================================
 # fleet-multi-cluster.yaml
 #
@@ -91,7 +93,8 @@ spec:
     - simple   # Plain YAML manifests (fleet-examples/simple/)
 
   # targets: defines WHICH clusters receive this GitRepo's content.
-  # Fleet evaluates targets in order — FIRST matching target wins for each cluster.
+  # Targets select clusters; keep the most specific target first so that per-target
+  # customizations are easy to reason about.
   targets:
     # Target 1: US production clusters (higher replicas for primary region)
     - name: production-us

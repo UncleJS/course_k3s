@@ -8,14 +8,38 @@
 ## Table of Contents
 - [Overview](#overview)
 - [Accessing Grafana](#accessing-grafana)
+  - [Port-forward (quick access, no ingress required)](#port-forward-quick-access-no-ingress-required)
+  - [Find the admin password](#find-the-admin-password)
+  - [NodePort access (useful for remote clusters)](#nodeport-access-useful-for-remote-clusters)
 - [Built-in Dashboards in kube-prometheus-stack](#built-in-dashboards-in-kube-prometheus-stack)
+  - [Key pre-built dashboards](#key-pre-built-dashboards)
+  - [Navigating dashboards](#navigating-dashboards)
 - [Importing Community Dashboards](#importing-community-dashboards)
+  - [Dashboard ID 1860 — Node Exporter Full](#dashboard-id-1860--node-exporter-full)
+  - [Dashboard ID 15757 — Kubernetes / Views / Global](#dashboard-id-15757--kubernetes--views--global)
+  - [Importing from a JSON file](#importing-from-a-json-file)
+  - [Provisioning dashboards via ConfigMap](#provisioning-dashboards-via-configmap)
 - [Creating a Custom Dashboard](#creating-a-custom-dashboard)
+  - [Using the Grafana UI](#using-the-grafana-ui)
+  - [Useful panel types](#useful-panel-types)
+  - [Dashboard variables](#dashboard-variables)
+  - [Persisting custom dashboards as code](#persisting-custom-dashboards-as-code)
 - [Datasource Configuration](#datasource-configuration)
+  - [Verify the datasource](#verify-the-datasource)
+  - [Adding a second Prometheus (e.g., a remote cluster)](#adding-a-second-prometheus-eg-a-remote-cluster)
+  - [Thanos / VictoriaMetrics datasource](#thanos--victoriametrics-datasource)
 - [Persistent Storage for Grafana](#persistent-storage-for-grafana)
+  - [Enable via Helm values](#enable-via-helm-values)
+  - [What is persisted](#what-is-persisted)
+  - [Best practice: dashboards-as-code](#best-practice-dashboards-as-code)
 - [Exposing Grafana via Traefik IngressRoute](#exposing-grafana-via-traefik-ingressroute)
 - [Authentication Options](#authentication-options)
+  - [Built-in username/password](#built-in-usernamepassword)
+  - [OAuth / SSO (GitHub, Google, GitLab)](#oauth--sso-github-google-gitlab)
+  - [LDAP / Active Directory](#ldap--active-directory)
+  - [Disabling anonymous access](#disabling-anonymous-access)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -47,7 +71,8 @@ Default credentials set in the Helm values:
 # With grafana.admin.existingSecret (the lab setup):
 kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 --decode
 
-# If you did not set a password or Secret, the chart generates one:
+# If you did not set a password or Secret, the Grafana subchart generates a
+# random admin password and stores it in the chart's Secret:
 kubectl get secret -n monitoring kube-prometheus-stack-grafana \
   -o jsonpath="{.data.admin-password}" | base64 --decode
 ```
@@ -127,13 +152,13 @@ sequenceDiagram
     Grafana-->>User: Dashboard saved and displayed
 ```
 
-### Dashboard ID 6417 — Kubernetes Cluster (Prometheus)
+### Dashboard ID 15757 — Kubernetes / Views / Global
 
-Comprehensive cluster overview with pod, node, namespace, and deployment panels.
+Cluster overview with node, namespace, and pod panels. It uses current kube-state-metrics v2 and cAdvisor metric names. (Older community dashboards such as 6417 query metrics that kube-state-metrics v2 removed, so their panels show "No data".) The same author publishes 15758 (namespaces), 15759 (nodes), and 15760 (pods).
 
 **To import:**
 1. Go to **Dashboards → Import**.
-2. Enter `6417`.
+2. Enter `15757`.
 3. Load and select the Prometheus datasource.
 4. Import.
 
@@ -169,7 +194,7 @@ data:
 
 ### Using the Grafana UI
 
-1. Click **+** → **New Dashboard**.
+1. Go to **Dashboards** → **New** → **New dashboard**.
 2. Click **Add visualization**.
 3. Select the **Prometheus** datasource.
 4. Enter a PromQL query, for example:
@@ -224,7 +249,7 @@ kube-prometheus-stack automatically provisions a Prometheus datasource pointing 
 
 ### Verify the datasource
 
-1. Go to **Configuration** (gear icon) → **Data Sources**.
+1. Go to **Connections** → **Data sources** in the left menu.
 2. Click on **Prometheus**.
 3. The URL should be `http://kube-prometheus-stack-prometheus.monitoring:9090`.
 4. Click **Save & Test** — you should see "Data source is working".
@@ -300,7 +325,7 @@ spec:
         - name: kube-prometheus-stack-grafana
           port: 80
   tls:
-    certResolver: letsencrypt   # requires cert-manager or Traefik ACME
+    certResolver: letsencrypt   # only works if a Traefik ACME resolver named letsencrypt is configured
 ```
 
 Or with standard Kubernetes Ingress:
@@ -423,11 +448,11 @@ kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-passwor
 # 4. Import dashboard 1860 (Node Exporter Full)
 #    Dashboards → Import → enter 1860 → Load → select Prometheus → Import
 
-# 5. Import dashboard 6417 (Kubernetes Cluster)
-#    Dashboards → Import → enter 6417 → Load → select Prometheus → Import
+# 5. Import dashboard 15757 (Kubernetes / Views / Global)
+#    Dashboards → Import → enter 15757 → Load → select Prometheus → Import
 
 # 6. Create a custom panel
-#    + → New Dashboard → Add visualization
+#    Dashboards → New → New dashboard → Add visualization
 #    Enter: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
 #    Visualization: Time series
 #    Title: "Node CPU Usage %"

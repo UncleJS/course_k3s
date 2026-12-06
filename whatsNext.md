@@ -17,7 +17,7 @@ This file tracks planned additions and improvements to the course.
 - Expand storage: Longhorn backups to S3-compatible storage such as SeaweedFS (MinIO's community repo is archived), restore drills, and failure modes
 - Expand security: PSA profiles, Kyverno/OPA Gatekeeper policy examples, and audit log analysis
 - Add an "operations" module: capacity planning, SLOs, runbooks, and on-call checklists
-- Add more end-to-end labs: a small app with ingress + TLS + GitOps + monitoring
+- More end-to-end labs in the style of [Module 19](19_end_to_end_lab/01_lab_overview.md): a stateful app (database + backups with Velero), and a multi-node variant with node drain under load
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 

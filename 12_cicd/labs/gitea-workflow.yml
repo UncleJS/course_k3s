@@ -63,7 +63,7 @@ jobs:
   # ----------------------------------------------------------------------------
   # JOB 1: TEST — Run unit tests using a local runner image
   # runs-on: ubuntu-latest maps to the runner label configured in Act Runner
-  # (typically maps to a pre-pulled local Docker image)
+  # (typically maps to an image pre-loaded into the runner's DinD daemon)
   # ----------------------------------------------------------------------------
   test:
     name: Test
@@ -110,8 +110,10 @@ jobs:
           path: test-results/
 
   # ----------------------------------------------------------------------------
-  # JOB 2: BUILD — Build the Docker image and push to local registry
+  # JOB 2: BUILD — Build the container image and push to local registry
   # No internet access required — all base images are pre-pulled locally
+  # The steps use the `docker` CLI because jobs run against the runner's
+  # Docker-in-Docker sidecar (Lesson 03, Step 3); the job image needs the docker CLI.
   # ----------------------------------------------------------------------------
   build:
     name: Build and Push Image
@@ -174,19 +176,23 @@ jobs:
         run: |
           TAG="${{ steps.set-tag.outputs.tag }}"
 
-          # Start the container
-          # --network host: the job runs in a container, so localhost would not
-          # reach a published port on the Docker host. The app listens on 8080.
+          # Start the container. The job itself runs in a separate container, so
+          # "localhost" here would not reach the app. Instead, each check runs
+          # in a throwaway busybox container that joins the app container's
+          # network namespace, where the app listens on localhost:8080.
           CONTAINER_ID=$(docker run -d \
             --rm \
             --name "smoke-test-$$" \
-            --network host \
             -e DATABASE_URL=sqlite:///:memory: \
             "${{ env.IMAGE_FULL }}:${TAG}")
+          probe() {
+            docker run --rm --network "container:${CONTAINER_ID}" \
+              busybox:1.38 wget -qO- http://localhost:8080/healthz
+          }
 
           # Wait up to 30s for the app to be ready
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:8080/healthz > /dev/null 2>&1; then
+            if probe > /dev/null 2>&1; then
               echo "App is healthy after ${i} seconds"
               break
             fi
@@ -194,7 +200,7 @@ jobs:
           done
 
           # Assert health check response
-          curl -sf http://localhost:8080/healthz | grep -q '"status":"ok"' || \
+          probe | grep -q '"status":"ok"' || \
             (echo "Health check failed" && docker stop "$CONTAINER_ID" && exit 1)
 
           docker stop "$CONTAINER_ID"
@@ -250,11 +256,13 @@ jobs:
           echo "${{ secrets.KUBECONFIG_BASE64 }}" | base64 -d > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
 
-      # Verify the cluster is reachable from the runner
+      # Verify the cluster is reachable and the CI account can deploy.
+      # The CI account has a namespaced Role, so cluster-wide checks such as
+      # `kubectl cluster-info` or `kubectl get nodes` would be forbidden.
       - name: Verify cluster connectivity
         run: |
-          kubectl cluster-info
-          kubectl get nodes -o wide
+          kubectl auth can-i patch deployments -n "${{ env.DEPLOY_NAMESPACE }}"
+          kubectl get deployments -n "${{ env.DEPLOY_NAMESPACE }}"
 
       # Deploy the application via Helm
       - name: Deploy with Helm
@@ -264,7 +272,6 @@ jobs:
           helm upgrade --install "${{ env.HELM_RELEASE_NAME }}" \
             "${{ env.HELM_CHART_PATH }}" \
             --namespace "${{ env.DEPLOY_NAMESPACE }}" \
-            --create-namespace \
             --set image.repository="${{ env.IMAGE_FULL }}" \
             --set image.tag="${TAG}" \
             --set image.pullPolicy=Always \
@@ -273,7 +280,7 @@ jobs:
             --set resources.requests.memory=64Mi \
             --set resources.limits.cpu=200m \
             --set resources.limits.memory=128Mi \
-            --atomic \
+            --rollback-on-failure \
             --timeout "${{ env.DEPLOY_TIMEOUT }}" \
             --wait \
             --history-max 5       # keep only last 5 releases in Helm history
@@ -302,7 +309,7 @@ jobs:
           echo " Commit:     ${{ gitea.sha }}"
           echo " Branch:     ${{ gitea.ref_name }}"
           echo " Actor:      ${{ gitea.actor }}"
-          echo " Deployed:   $(date -u)"
+          echo " Deployed:   $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
           echo "============================================"
 
   # ----------------------------------------------------------------------------

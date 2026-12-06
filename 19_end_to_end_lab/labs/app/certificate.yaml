@@ -1,0 +1,28 @@
+# certificate.yaml
+# Module 19 · Lab — TLS certificate for the app, signed by the lab CA
+#
+# cert-manager stores the key pair in the Secret "podinfo-tls", which the
+# Ingress serves. It renews the certificate 30 days before it expires.
+#
+# Watch it:  kubectl get certificate -n podinfo -w
+# Debug it:  kubectl describe certificate podinfo -n podinfo
+#            kubectl get certificaterequest,order,challenge -n podinfo
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: podinfo
+  namespace: podinfo
+spec:
+  secretName: podinfo-tls
+  duration: 2160h       # 90 days
+  renewBefore: 720h     # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+  - podinfo.192.168.1.10.sslip.io     # ← CHANGE THIS to podinfo.<your-node-ip>.sslip.io
+  issuerRef:
+    name: lab-ca                      # or letsencrypt-staging on a public cluster
+    kind: ClusterIssuer
+    group: cert-manager.io

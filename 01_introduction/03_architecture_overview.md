@@ -10,8 +10,15 @@
 
 - [High-Level Architecture](#high-level-architecture)
 - [Server Node (Control Plane)](#server-node-control-plane)
+  - [Key server paths](#key-server-paths)
 - [Agent Node (Worker)](#agent-node-worker)
+  - [Agent registration flow](#agent-registration-flow)
 - [Embedded Components Deep Dive](#embedded-components-deep-dive)
+  - [containerd](#containerd)
+  - [Flannel CNI](#flannel-cni)
+  - [CoreDNS](#coredns)
+  - [Traefik](#traefik)
+  - [Klipper LoadBalancer](#klipper-loadbalancer)
 - [Networking Architecture](#networking-architecture)
 - [Storage Architecture](#storage-architecture)
 - [Request Lifecycle](#request-lifecycle)
@@ -30,7 +37,7 @@ graph TB
             API[kube-apiserver]
             SCH[kube-scheduler]
             CM[controller-manager]
-            DS[(SQLite / etcd)]
+            DS[("SQLite / etcd")]
             API <--> DS
             API --> SCH
             API --> CM
@@ -64,7 +71,7 @@ graph TB
         FL1 <-->|"VXLAN overlay"| FL2 <-->|"VXLAN overlay"| FL3
     end
 
-    USER[kubectl / User] -->|"HTTPS :6443"| API
+    USER["kubectl / User"] -->|"HTTPS :6443"| API
     style API fill:#6366f1,color:#fff
     style DS fill:#f59e0b,color:#fff
     style USER fill:#22c55e,color:#fff
@@ -85,7 +92,7 @@ A k3s server node runs these components inside a single `k3s` process:
 
 ```mermaid
 flowchart TD
-    K3S["k3s server process (PID 1)"]
+    K3S["k3s server process (one process)"]
     K3S --> API["kube-apiserver REST API :6443 Validates & stores resources"]
     K3S --> SCH["kube-scheduler Watches unscheduled Pods Assigns to Nodes"]
     K3S --> CM["kube-controller-manager Deployment controller Node controller Endpoint controller etc."]
@@ -145,7 +152,7 @@ sequenceDiagram
     participant API as k3s API Server
     participant DS as Datastore
 
-    AG->>API: POST /v1/nodes (with token auth)
+    AG->>API: POST /api/v1/nodes (with token auth)
     API->>DS: Store Node object
     DS-->>API: ACK
     API-->>AG: 201 Created — Node registered
@@ -229,30 +236,30 @@ For a `Service` of type `LoadBalancer`, k3s's ServiceLB (Klipper) runs a DaemonS
 ```mermaid
 graph TB
     subgraph "External"
-        CLIENT[Client Browser 203.0.113.1]
+        CLIENT["Client Browser 203.0.113.1"]
     end
 
     subgraph "Node (192.168.1.10)"
-        IPTABLES[iptables / nftables kube-proxy rules]
+        IPTABLES["iptables / nftables kube-proxy rules"]
 
         subgraph "Pod Network 10.42.0.0/24"
-            POD1[Pod A 10.42.0.5]
-            POD2[Pod B 10.42.0.6]
+            POD1["Pod A 10.42.0.5"]
+            POD2["Pod B 10.42.0.6"]
         end
 
         subgraph "Services 10.43.0.0/16"
-            SVC[ClusterIP Service 10.43.0.25:80]
+            SVC["ClusterIP Service 10.43.0.25:80"]
         end
 
-        TR[Traefik :80/:443]
-        VXLAN[flannel.1 VXLAN interface]
+        TR["Traefik :80/:443"]
+        VXLAN["flannel.1 VXLAN interface"]
     end
 
     subgraph "Node 2 (192.168.1.11)"
         subgraph "Pod Network 10.42.1.0/24"
-            POD3[Pod C 10.42.1.5]
+            POD3["Pod C 10.42.1.5"]
         end
-        VXLAN2[flannel.1 VXLAN interface]
+        VXLAN2["flannel.1 VXLAN interface"]
     end
 
     CLIENT -->|":80"| TR
@@ -318,9 +325,10 @@ sequenceDiagram
     API->>API: Authenticate + Authorize + Validate
     API->>DS: Write Deployment object
     DS-->>API: ACK
+    API-->>U: 201 Created (the Pods are not running yet)
 
     API-->>CM: Watch event: Deployment created
-    CM->>API: POST /v1/pods (create ReplicaSet + Pods)
+    CM->>API: Create ReplicaSet, then its Pods (/api/v1/.../pods)
     API->>DS: Write ReplicaSet + Pod objects (Pending)
 
     API-->>SCH: Watch event: Unscheduled Pod
@@ -333,8 +341,6 @@ sequenceDiagram
     CT-->>KL: Container running
     KL->>API: PATCH Pod.status = Running
     API->>DS: Update Pod (Running)
-
-    API-->>U: 201 Created
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -348,7 +354,7 @@ When running k3s in HA mode (3+ server nodes with embedded etcd):
 ```mermaid
 graph TB
     subgraph "Load Balancer (optional)"
-        LB[nginx / HAProxy 192.168.1.100:6443]
+        LB["nginx / HAProxy 192.168.1.100:6443"]
     end
 
     subgraph "Server Nodes"

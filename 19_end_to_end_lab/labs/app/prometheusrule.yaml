@@ -1,0 +1,68 @@
+# prometheusrule.yaml
+# Module 19 · Lab — Alerts for podinfo (Module 10, Lesson 03)
+#
+# podinfo exports two request metrics:
+#   http_requests_total{status}                          counter
+#   http_request_duration_seconds_bucket{method,path,status,le}  histogram
+#
+# Trigger them on purpose (Lesson 05):
+#   PodinfoHighErrorRate   request /status/500 in a loop
+#   PodinfoHighLatency     request /delay/2 in a loop
+#   PodinfoDown            kubectl scale deploy/podinfo -n podinfo --replicas=0
+#                          (suspend the Flux Kustomization first, or Flux
+#                          puts the replicas back at the next reconcile)
+#
+# Check: Prometheus UI → Alerts, or Alertmanager UI
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: podinfo
+  namespace: podinfo
+  labels:
+    app.kubernetes.io/name: podinfo
+    release: kube-prometheus-stack
+spec:
+  groups:
+  - name: podinfo.rules
+    rules:
+    # Recording rules: compute once, reuse in alerts and the dashboard
+    - record: podinfo:http_requests:rate5m
+      expr: sum by (namespace, status) (rate(http_requests_total{namespace="podinfo"}[5m]))
+    - record: podinfo:http_request_duration_seconds:p95_5m
+      expr: |
+        histogram_quantile(0.95,
+          sum by (namespace, le) (rate(http_request_duration_seconds_bucket{namespace="podinfo"}[5m])))
+
+  - name: podinfo.alerts
+    rules:
+    - alert: PodinfoDown
+      # absent() fires when no podinfo target reports up == 1
+      expr: absent(up{namespace="podinfo", job="podinfo"} == 1)
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: "podinfo has no healthy scrape target"
+        description: "Prometheus has not scraped a running podinfo pod for 2 minutes. Check: kubectl get pods -n podinfo"
+
+    - alert: PodinfoHighErrorRate
+      expr: |
+        sum by (namespace) (podinfo:http_requests:rate5m{status=~"5.."})
+          /
+        sum by (namespace) (podinfo:http_requests:rate5m)
+          > 0.05
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: "podinfo is answering more than 5 % of requests with 5xx"
+        description: "Error ratio is {{ $value | humanizePercentage }} over the last 5 minutes."
+
+    - alert: PodinfoHighLatency
+      expr: podinfo:http_request_duration_seconds:p95_5m > 0.5
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: "podinfo p95 latency is above 500 ms"
+        description: "p95 latency is {{ $value | humanizeDuration }} over the last 5 minutes."

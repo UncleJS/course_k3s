@@ -34,11 +34,12 @@ defaultRules:
     # Disable components that are not applicable to k3s
     etcd: false                   # single-server k3s has no etcd (SQLite/kine); HA etcd uses non-standard certs
     kubeControllerManager: false  # not exposed on the standard port in k3s
-    kubeScheduler: false          # not exposed on the standard port in k3s
+    kubeSchedulerAlerting: false  # not exposed on the standard port in k3s
+    kubeSchedulerRecording: false
     kubeProxy: false              # k3s uses kube-proxy differently
   disabled:
     # These rules generate false positives on small/single-node clusters
-    KubeAPIErrorsHigh: true
+    KubeAPIErrorBudgetBurn: true
     KubeClientErrors: true
     # Disable noisy watchdog alert (re-enable once Slack receiver is confirmed working)
     # Watchdog: true
@@ -62,7 +63,7 @@ prometheus:
   prometheusSpec:
     # ---- Retention ----
     retention: 30d          # keep 30 days of metrics
-    retentionSize: "8GiB"   # cap by size (applied first when both set)
+    retentionSize: "8GiB"   # cap by size (whichever limit is hit first applies)
 
     # ---- Scrape intervals (increase to reduce load on small clusters) ----
     scrapeInterval: "60s"

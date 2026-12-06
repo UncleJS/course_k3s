@@ -8,18 +8,42 @@
 ## Table of Contents
 - [Overview](#overview)
 - [ArgoCD Architecture](#argocd-architecture)
+  - [Components](#components)
 - [ArgoCD Component Connections](#argocd-component-connections)
 - [Sync Flow Sequence](#sync-flow-sequence)
 - [Application CR Fields Overview](#application-cr-fields-overview)
 - [Installing ArgoCD via Helm](#installing-argocd-via-helm)
+  - [Add the Helm repo](#add-the-helm-repo)
+  - [Create the namespace](#create-the-namespace)
+  - [Install](#install)
+  - [Verify](#verify)
 - [Accessing the UI](#accessing-the-ui)
+  - [Port-forward (quick access)](#port-forward-quick-access)
+  - [NodePort access](#nodeport-access)
+  - [Expose via Traefik IngressRoute](#expose-via-traefik-ingressroute)
+  - [Standard Kubernetes Ingress](#standard-kubernetes-ingress)
 - [Initial Admin Password](#initial-admin-password)
+  - [Change the password](#change-the-password)
 - [Creating an Application via the UI](#creating-an-application-via-the-ui)
 - [Creating an Application via YAML](#creating-an-application-via-yaml)
 - [Sync Policies](#sync-policies)
+  - [Manual sync](#manual-sync)
+  - [Automated sync](#automated-sync)
+  - [`prune: true` — important consideration](#prune-true--important-consideration)
+  - [`selfHeal: true` — important consideration](#selfheal-true--important-consideration)
 - [App Health and Sync Status](#app-health-and-sync-status)
+  - [Sync status](#sync-status)
+  - [Health status](#health-status)
+  - [Resource-level health](#resource-level-health)
 - [Useful argocd CLI Commands](#useful-argocd-cli-commands)
+  - [Install the CLI](#install-the-cli)
+  - [Authentication](#authentication)
+  - [Managing applications](#managing-applications)
+  - [Managing repositories](#managing-repositories)
+  - [Managing clusters](#managing-clusters)
+  - [Viewing logs and events](#viewing-logs-and-events)
 - [Lab](#lab)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -65,11 +89,12 @@ graph TD
     REPO_SRV -->|"fetch charts"| HELM_REPO
     REPO_SRV -->|"pull artifact"| OCI
     REPO_SRV --> REDIS
-    API --> APP_CTRL
+    API -->|"read Application CRs"| K8S1
     APP_CTRL -->|watch| K8S1
     APP_CTRL -->|watch| K8S2
     APP_CTRL -->|watch| K8S3
-    APP_CTRL --> DEXSERVER
+    APP_CTRL --> REPO_SRV
+    API --> DEXSERVER
     NOTIF -->|"Slack / email"| USER
 
     style API fill:#6366f1,color:#fff
@@ -113,15 +138,15 @@ flowchart LR
     REPO -->|"check cache"| REDIS
     REPO -->|"cache miss:<br/>clone / fetch"| GIT
     GIT -->|"raw manifests"| REPO
-    REPO -->|"rendered manifests"| API
-    API -->|"desired state"| CTRL
+    REPO -->|"rendered manifests"| CTRL
+    CTRL -->|"request manifests"| REPO
     CTRL -->|"compare vs live state"| K8S
     CTRL -->|"apply diff (sync)"| K8S
     CTRL -->|"emit sync event"| NOTIF
     NOTIF -->|"Slack / email / webhook"| DEV
 ```
 
-Two things to note: First, `argocd-repo-server` is the CPU-intensive component — it runs `helm template`, `kustomize build`, and custom plugins for every diff and sync. Sizing it correctly matters. Second, `argocd-application-controller` is the only component with direct write access to target clusters; the API server itself never touches cluster resources directly.
+Two things to note: First, `argocd-repo-server` is the CPU-intensive component — it runs `helm template`, `kustomize build`, and custom plugins for every diff and sync. Sizing it correctly matters. Second, `argocd-application-controller` is the component that compares and syncs resources in target clusters. The API server also reads cluster resources (for the UI, logs and manual actions), but it does not run the reconcile loop.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -161,7 +186,7 @@ sequenceDiagram
         CTRL->>CTRL: auto-triggers sync
     end
 
-    CTRL->>K8S: kubectl apply (server-side apply)
+    CTRL->>K8S: kubectl apply (client-side apply by default; server-side is opt-in)
     K8S-->>CTRL: resources created / updated
 
     loop Health check polling
@@ -594,7 +619,7 @@ With `selfHeal: true`, **any manual change to the cluster is immediately reverte
 | **Healthy** | All resources pass health checks (Deployments ready, Services up, etc.) |
 | **Progressing** | Resources are being created or updated |
 | **Degraded** | Resources failed health check (e.g., Deployment not available) |
-| **Suspended** | Sync is suspended |
+| **Suspended** | The resource is suspended, for example a paused Rollout or a suspended CronJob |
 | **Missing** | Resources defined in Git do not exist in the cluster |
 | **Unknown** | Health cannot be determined |
 
@@ -711,6 +736,7 @@ helm repo update
 kubectl create namespace argocd
 helm install argocd argo/argo-cd \
   --namespace argocd \
+  --version 10.20.4 \
   --set server.service.type=NodePort \
   --set server.service.nodePortHttps=30443
 
@@ -732,8 +758,8 @@ argocd login localhost:8080 \
 # 5. Apply the lab Application from labs/argocd-application.yaml
 kubectl apply -f labs/argocd-application.yaml
 
-# 6. Watch sync
-argocd app get podinfo-helm-demo --watch
+# 6. Wait for sync and health (`argocd app get` has no --watch flag)
+argocd app wait podinfo-helm-demo --sync --health --timeout 300
 
 # 7. Check health
 argocd app list

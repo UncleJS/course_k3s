@@ -33,6 +33,7 @@
 | 16 | [Moving from Podman to k3s](#module-16--moving-from-podman-to-k3s) | 🟢–🟡 Beginner/Intermediate | 4 |
 | 17 | [Moving from Docker to k3s](#module-17--moving-from-docker-to-k3s) | 🟢–🟡 Beginner/Intermediate | 5 |
 | 18 | [Rancher (Multi-Cluster Management)](#module-18--rancher-multi-cluster-management) | 🔴 Advanced | 4 |
+| 19 | [Capstone — End-to-End Lab](#module-19--capstone--end-to-end-lab) | 🔴 Advanced | 6 |
 
 ### 📋 Cheatsheets
 
@@ -54,6 +55,9 @@
 | File | Description |
 |---|---|
 | [GLOSSARY.md](GLOSSARY.md) | Alphabetical dictionary of 70+ Kubernetes, k3s, and ecosystem terms |
+| [Course Overview](#course-overview) | Learning path and levels |
+| [How to Use This Course](#how-to-use-this-course) | Order, labs, cheatsheets and glossary |
+| [Requirements](#requirements) | Supported OS, hardware and tools |
 | [Validating the Course Files](#validating-the-course-files) | Lint every lab script, manifest, chart and lesson in a rootless Podman container |
 
 ---
@@ -83,7 +87,8 @@ flowchart TD
     O --> P[13 Backup & DR]
     P --> Q[14 Maintenance]
     Q --> R[15 Troubleshooting]
-    R --> S([🎓 Certified k3s Expert])
+    R --> W[19 Capstone: End-to-End Lab]
+    W --> S([🎓 Certified k3s Expert])
     B -.->|Coming from Podman?| T[16 Podman → k3s]
     T -.-> E
     B -.->|Coming from Docker?| U[17 Docker → k3s]
@@ -95,6 +100,7 @@ flowchart TD
     style T fill:#0ea5e9,color:#fff
     style U fill:#0ea5e9,color:#fff
     style V fill:#14b8a6,color:#fff
+    style W fill:#6366f1,color:#fff
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
@@ -413,6 +419,25 @@ flowchart TD
 
 ---
 
+## Module 19 — Capstone — End-to-End Lab
+
+> 🔴 Advanced · One app, every layer: Ingress + TLS + security + GitOps + monitoring, then break it and fix it
+
+| Lesson | File |
+|--------|------|
+| 01 | [Overview and Plan](19_end_to_end_lab/01_lab_overview.md) |
+| 02 | [Platform Setup](19_end_to_end_lab/02_platform_setup.md) |
+| 03 | [App, Ingress and TLS](19_end_to_end_lab/03_app_ingress_and_tls.md) |
+| 04 | [Deliver with GitOps](19_end_to_end_lab/04_deliver_with_gitops.md) |
+| 05 | [Observe and Alert](19_end_to_end_lab/05_observe_and_alert.md) |
+| 06 | [Verify, Break and Tear Down](19_end_to_end_lab/06_verify_break_and_teardown.md) |
+| Labs | [app/](19_end_to_end_lab/labs/app/) · [platform-issuers.yaml](19_end_to_end_lab/labs/platform-issuers.yaml) · [flux-sync.yaml](19_end_to_end_lab/labs/flux-sync.yaml) · [verify.sh](19_end_to_end_lab/labs/verify.sh) |
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
+
+
+---
+
 ## How to Use This Course
 
 1. **Follow the modules in order** if you are new to Kubernetes/k3s
@@ -430,8 +455,8 @@ flowchart TD
 | Requirement | Detail |
 |---|---|
 | OS | Linux (Ubuntu 22.04/24.04/26.04, Debian 12/13, RHEL/Rocky/Alma 9/10, Fedora (current), SLES/openSUSE 15.x/16, Raspberry Pi OS) |
-| RAM | 512 MB minimum, 2 GB recommended for single-node |
-| CPU | 1 core minimum, 2+ recommended |
+| RAM | 2 GB minimum for a server node, 512 MB for an agent; 4 GB recommended for the later labs |
+| CPU | 2 cores minimum for a server node, 1 core for an agent |
 | Disk | 5 GB minimum |
 | Network | Internet access for initial install (air-gap install covered in Module 02) |
 | Tools | `curl`, `bash`, optional: `git`, `helm`, `flux`, `argocd` CLI |
@@ -459,7 +484,7 @@ For maintainers: every lab file can be checked in a throwaway container, without
 | `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
 | `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout |
 | `scripts/start.sh` | Runs the lint job once and prints its report; exits non-zero on any failure |
-| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
+| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would (a lab folder with a `kustomization.yaml` as one `kubectl apply -k` unit) and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
 | `scripts/stop.sh` | Stops the lint unit and the smoke-test cluster if they are running |
 | `scripts/restart.sh` | `stop.sh` then `start.sh` |
 | `scripts/uninstall.sh` | Removes the containers, the lint image and its build cache, and the pulled base and k3s images. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units |
@@ -474,7 +499,15 @@ scripts/smoke.sh        # apply every lab manifest to a throwaway k3s v1.37 clus
 scripts/uninstall.sh --purge --remove-quadlets
 ```
 
-Every script accepts `-h`/`--help`.
+Every script accepts `-h`/`--help`, and so does `lint/run-all.sh` (the lint job inside the image).
+
+To run a second, independent copy next to the main one (for example from a parallel worktree), set `JOB=<slug>` (lowercase letters, digits and `-`). Every name then gets the prefix `course-k3s-job-<slug>`: units, image, containers, volumes and the `io.unclejs.repo` label. A JOB uninstall keeps the shared base images, since the main checkout still uses them.
+
+```bash
+JOB=fix-docs scripts/install.sh
+JOB=fix-docs scripts/start.sh
+JOB=fix-docs scripts/uninstall.sh --purge --remove-quadlets
+```
 
 What the smoke test covers: the API server accepts every lab manifest as written, including API versions, CRD schemas, admission (Pod Security labels on the lab namespaces), and the order of objects within a file. The cluster runs with `--disable-agent`: there is no node, so pods are never scheduled and workloads are not exercised. (A k3s agent inside rootless Podman needs the `cpuset` cgroup controller, which systemd does not delegate to user sessions by default.) The Helm chart and the lab shell scripts, which install k3s on the host, are covered by the lint checks only.
 

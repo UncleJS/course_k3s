@@ -1,0 +1,69 @@
+# platform-issuers.yaml
+# Module 19 · Lab — A private lab CA for cert-manager
+#
+# Builds a small certificate authority inside the cluster, so the lab gets real
+# TLS on a home network or laptop without public DNS or an open port 80:
+#
+#   1. selfsigned-bootstrap (ClusterIssuer, selfSigned) signs the root CA.
+#   2. lab-root-ca (Certificate, isCA) stores the CA key pair in a Secret.
+#   3. lab-ca (ClusterIssuer, ca) uses that Secret to sign the app's
+#      podinfo-tls certificate. Lesson 01 has the diagram.
+#
+# Prerequisites:
+#   cert-manager installed (Lesson 02):
+#     kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+#
+# Apply:
+#   kubectl apply -f platform-issuers.yaml
+#
+# Verify:
+#   kubectl get clusterissuer                       # both READY=True
+#   kubectl get certificate -n cert-manager         # lab-root-ca READY=True
+#
+# Export the CA so curl and browsers can trust the lab certificates:
+#   kubectl get secret lab-root-ca -n cert-manager \
+#     -o jsonpath='{.data.ca\.crt}' | base64 -d > lab-ca.crt
+#
+# Public cluster with real DNS? Skip this file, create the Let's Encrypt
+# issuers from 07_ingress_and_tls/labs/cert-manager-issuer.yaml instead, and
+# set issuerRef.name in app/certificate.yaml to letsencrypt-staging.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── 1. Bootstrap issuer: signs exactly one certificate, the root CA ──────────
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+# ── 2. The root CA certificate ───────────────────────────────────────────────
+# A ClusterIssuer reads its Secret from the "cluster resource namespace",
+# which is cert-manager's own namespace by default. So the CA lives there.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: lab-root-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: k3s-course-lab-ca
+  secretName: lab-root-ca
+  duration: 8760h          # 1 year
+  renewBefore: 720h        # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# ── 3. The issuer the app uses: signs leaf certificates with the lab CA ──────
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: lab-ca
+spec:
+  ca:
+    secretName: lab-root-ca

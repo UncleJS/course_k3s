@@ -1,0 +1,78 @@
+# dashboard-configmap.yaml
+# Module 19 · Lab — A Grafana dashboard for podinfo, shipped as code
+#
+# The Grafana sidecar in kube-prometheus-stack loads every ConfigMap that has
+# the label grafana_dashboard: "1" in the namespace it watches (the course
+# values file sets searchNamespace: monitoring), so this ConfigMap lives in
+# monitoring, not in podinfo. Flux manages it like any other app object.
+#
+# Check: Grafana → Dashboards → "podinfo (e2e lab)"
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: podinfo-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  podinfo-e2e-lab.json: |
+    {
+      "uid": "podinfo-e2e-lab",
+      "title": "podinfo (e2e lab)",
+      "tags": ["k3s-course", "podinfo"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "30s",
+      "time": {"from": "now-1h", "to": "now"},
+      "templating": {
+        "list": [
+          {"name": "datasource", "label": "Data source", "type": "datasource", "query": "prometheus"}
+        ]
+      },
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Healthy targets",
+          "gridPos": {"x": 0, "y": 0, "w": 6, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "targets": [{"refId": "A", "expr": "sum(up{namespace=\"podinfo\", job=\"podinfo\"})"}]
+        },
+        {
+          "id": 2, "type": "stat", "title": "Error ratio (5xx, 5m)",
+          "gridPos": {"x": 6, "y": 0, "w": 6, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "fieldConfig": {"defaults": {"unit": "percentunit",
+            "thresholds": {"mode": "absolute", "steps": [
+              {"color": "green", "value": null}, {"color": "red", "value": 0.05}]}}},
+          "targets": [{"refId": "A", "expr": "sum(podinfo:http_requests:rate5m{status=~\"5..\"}) / sum(podinfo:http_requests:rate5m) or vector(0)"}]
+        },
+        {
+          "id": 3, "type": "stat", "title": "p95 latency (5m)",
+          "gridPos": {"x": 12, "y": 0, "w": 6, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "fieldConfig": {"defaults": {"unit": "s",
+            "thresholds": {"mode": "absolute", "steps": [
+              {"color": "green", "value": null}, {"color": "red", "value": 0.5}]}}},
+          "targets": [{"refId": "A", "expr": "podinfo:http_request_duration_seconds:p95_5m"}]
+        },
+        {
+          "id": 4, "type": "stat", "title": "Firing alerts",
+          "gridPos": {"x": 18, "y": 0, "w": 6, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "targets": [{"refId": "A", "expr": "count(ALERTS{alertname=~\"Podinfo.*\", alertstate=\"firing\"}) or vector(0)"}]
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Requests per second by status",
+          "gridPos": {"x": 0, "y": 5, "w": 12, "h": 9},
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "fieldConfig": {"defaults": {"unit": "reqps"}},
+          "targets": [{"refId": "A", "expr": "podinfo:http_requests:rate5m", "legendFormat": "{{status}}"}]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "p95 latency",
+          "gridPos": {"x": 12, "y": 5, "w": 12, "h": 9},
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "fieldConfig": {"defaults": {"unit": "s"}},
+          "targets": [{"refId": "A", "expr": "podinfo:http_request_duration_seconds:p95_5m", "legendFormat": "p95"}]
+        }
+      ]
+    }

@@ -10,6 +10,10 @@
 
 - [Pod States Decision Table](#pod-states-decision-table)
 - [Quick Diagnosis Commands](#quick-diagnosis-commands)
+  - [Describe (always first)](#describe-always-first)
+  - [Logs](#logs)
+  - [Events](#events)
+  - [Exec for Live Debugging](#exec-for-live-debugging)
 - [Node Troubleshooting](#node-troubleshooting)
 - [Network Debugging One-liners](#network-debugging-one-liners)
 - [Common Error Patterns & Fixes](#common-error-patterns--fixes)
@@ -204,8 +208,8 @@ kubectl get endpoints <service-name>
 kubectl run netshoot -it --rm --image=nicolaka/netshoot:v0.17 -- \
   nmap -p 8080 <service-cluster-ip>
 
-# Check kube-proxy / flannel
-kubectl get pods -n kube-system | grep -E "flannel|kube-proxy"
+# Check kube-proxy / flannel: both are embedded in the k3s process (no pods)
+sudo journalctl -u k3s --since "-1h" | grep -iE "flannel|proxy"
 
 # Check CoreDNS
 kubectl get pods -n kube-system -l k8s-app=kube-dns
@@ -221,7 +225,7 @@ sudo iptables -t nat -L KUBE-SERVICES -n | grep <cluster-ip>
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| `ImagePullBackOff` | Wrong image name/tag | Fix `image:` field; check with `docker pull` locally |
+| `ImagePullBackOff` | Wrong image name/tag | Fix `image:` field; check with `podman pull` locally or `sudo k3s crictl pull` on the node |
 | `ImagePullBackOff` | Private registry, no credentials | Add `imagePullSecrets` + create docker-registry secret |
 | `CrashLoopBackOff` | App exits immediately | Check `kubectl logs --previous`; fix app or entrypoint |
 | `CrashLoopBackOff` | Missing env var / secret | `kubectl describe pod` → check `CreateContainerConfigError` |
@@ -229,11 +233,11 @@ sudo iptables -t nat -L KUBE-SERVICES -n | grep <cluster-ip>
 | `Pending` forever | No nodes match affinity | `kubectl describe pod` → check `NodeAffinity` events |
 | `Pending` forever | Insufficient CPU/memory | `kubectl describe pod` → `Insufficient cpu/memory`; scale nodes |
 | `Pending` forever | PVC not bound | Check PVC status; check StorageClass |
-| `Terminating` forever | Finalizer blocking deletion | `kubectl patch <resource> -p '{"metadata":{"finalizers":null}}'` |
-| `Error from server: etcdserver: request timeout` | etcd overloaded | Check etcd disk I/O; use SSD |
+| `Terminating` forever | Finalizer blocking deletion | `kubectl patch <resource> <name> --type=merge -p '{"metadata":{"finalizers":null}}'` (last resort: it skips the cleanup the finalizer does) |
+| `Error from server: etcdserver: request timeout` | Embedded etcd overloaded (not seen with SQLite) | Check etcd disk I/O; use SSD |
 | `connection refused` on service | No endpoints / selector mismatch | `kubectl get ep <svc>`; check pod labels vs service selector |
 | `no such host` DNS error | CoreDNS not running / wrong namespace | Check CoreDNS pods; verify FQDN |
-| `x509: certificate` error | TLS cert mismatch / expired | Check cert SANs; `k3s certificate rotate` |
+| `x509: certificate` error | TLS cert mismatch / expired | Check cert SANs; `sudo k3s certificate rotate` (stop k3s first) |
 | `cannot list resource "pods"` | Missing RBAC permissions | Add Role/ClusterRole with correct rules |
 | `resource quota exceeded` | Namespace quota hit | `kubectl describe quota -n <ns>`; increase or clean up |
 | `pod disruption budget` blocks drain | PDB minAvailable not met | Temporarily delete PDB or scale up first |
@@ -317,14 +321,16 @@ sudo openssl x509 -noout -text -in /var/lib/rancher/k3s/server/tls/server-ca.crt
   grep -E 'Not (Before|After)'
 
 # List all k3s TLS certs and expiry
-for cert in /var/lib/rancher/k3s/server/tls/*.crt; do
+# The tls directory is root-only, so run the whole loop as root
+sudo bash -c 'for cert in /var/lib/rancher/k3s/server/tls/*.crt; do
   echo "=== $cert ==="
   openssl x509 -noout -dates -in "$cert" 2>/dev/null
-done
+done'
 
-# Rotate k3s certificates
-k3s certificate rotate
-systemctl restart k3s
+# Rotate k3s certificates (k3s must be stopped while rotating)
+sudo systemctl stop k3s
+sudo k3s certificate rotate
+sudo systemctl start k3s
 
 # Check cert-manager certificates
 kubectl get certificates -A
@@ -353,7 +359,7 @@ kubectl get pods -A -o json | jq -r '.items[] | "\(.metadata.namespace)/\(.metad
 # Check etcd performance
 k3s etcd-snapshot list
 # Check etcd latency via metrics (requires port-forward)
-kubectl port-forward -n kube-system svc/prometheus-kube-prometheus-prometheus 9090:9090
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
 # Query: histogram_quantile(0.99, rate(etcd_disk_wal_fsync_duration_seconds_bucket[5m]))
 
 # API server latency
