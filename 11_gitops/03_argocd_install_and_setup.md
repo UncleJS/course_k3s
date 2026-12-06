@@ -186,7 +186,7 @@ sequenceDiagram
         CTRL->>CTRL: auto-triggers sync
     end
 
-    CTRL->>K8S: kubectl apply (client-side apply by default; server-side is opt-in)
+    CTRL->>K8S: kubectl apply (client-side apply by default, server-side is opt-in)
     K8S-->>CTRL: resources created / updated
 
     loop Health check polling
