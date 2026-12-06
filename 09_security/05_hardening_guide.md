@@ -191,7 +191,57 @@ kube-apiserver-arg:
   - "request-timeout=300s"
 ```
 
-The PSA admission file referenced above (`/var/lib/rancher/k3s/server/psa.yaml`) uses the same `AdmissionConfiguration` format shown in `03_pod_security_standards.md` (defaults `enforce: baseline`, `warn`/`audit: restricted`, plus exemptions for `kube-system` and friends). This lesson does not create it: write that file first. If the path in `admission-control-config-file` or `audit-policy-file` does not exist, the API server does not start.
+If a file named in `admission-control-config-file` or `audit-policy-file` does not exist, the API server does not start. So **before** you add these flags to `config.yaml` and restart k3s, create the files with the block below. It writes:
+
+- `/var/lib/rancher/k3s/server/psa.yaml`: the `AdmissionConfiguration` format from [`03_pod_security_standards.md`](03_pod_security_standards.md#namespace-exemptions-most-common) (defaults `enforce: baseline`, `warn`/`audit: restricted`). It exempts the system namespaces and the namespaces of later modules whose agents need host access (`monitoring` for node-exporter, `velero` for the node-agent, `longhorn-system`); without those exemptions their DaemonSets are rejected.
+- `/etc/k3s/audit-policy.yaml`: a minimal Metadata-level policy, so k3s starts. Replace it with the full policy from [Audit policy file](#audit-policy-file) when you get there.
+- the audit log directory.
+
+Existing files are left alone.
+
+```bash
+sudo mkdir -p -m 700 /var/lib/rancher/k3s/server/logs
+sudo mkdir -p /etc/k3s
+
+[ -f /var/lib/rancher/k3s/server/psa.yaml ] || sudo tee /var/lib/rancher/k3s/server/psa.yaml >/dev/null <<'EOF'
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: PodSecurity
+    configuration:
+      apiVersion: pod-security.admission.config.k8s.io/v1
+      kind: PodSecurityConfiguration
+      defaults:
+        enforce: baseline
+        enforce-version: latest
+        warn: restricted
+        warn-version: latest
+        audit: restricted
+        audit-version: latest
+      exemptions:
+        usernames: []
+        runtimeClasses: []
+        namespaces:
+          - kube-system
+          - kube-public
+          - kube-node-lease
+          - monitoring
+          - velero
+          - longhorn-system
+EOF
+
+[ -f /etc/k3s/audit-policy.yaml ] || sudo tee /etc/k3s/audit-policy.yaml >/dev/null <<'EOF'
+apiVersion: audit.k8s.io/v1
+kind: Policy
+rules:
+  - level: Metadata
+    omitStages:
+      - RequestReceived
+EOF
+
+# Both must exist before k3s restarts with the flags above
+sudo ls -l /var/lib/rancher/k3s/server/psa.yaml /etc/k3s/audit-policy.yaml
+```
 
 ### Controller Manager Flags
 
@@ -344,6 +394,8 @@ rules:
 ```
 
 ```bash
+sudo dnf install -y jq
+
 # Query audit logs for secret reads
 sudo grep '"resource":"secrets"' /var/lib/rancher/k3s/server/logs/audit.log | \
   jq 'select(.verb=="get") | {user: .user.username, secret: .objectRef.name, ns: .objectRef.namespace, time: .requestReceivedTimestamp}'
@@ -383,6 +435,10 @@ flowchart TD
     NODES --> P5
 ```
 
+There are two host firewalls below. **Choose ONE**: UFW is for Ubuntu/Debian only. On Rocky/RHEL (this course's setup) use firewalld and skip the UFW block.
+
+**UFW (choose ONE): Ubuntu/Debian only, not for Rocky/RHEL.**
+
 ```bash
 # Using UFW (Ubuntu/Debian)
 # Default deny incoming, allow outgoing
@@ -415,51 +471,103 @@ sudo ufw enable
 sudo ufw status verbose
 ```
 
+**firewalld (choose ONE): Rocky/RHEL/AlmaLinux.**
+
+> **Warning: these steps can lock you out of SSH, Cockpit and kubectl.** Step 4 removes SSH and Cockpit from the default `public` zone, so afterwards only the sources you put into `k3s-mgmt` can reach the node. Before you start, make sure you can reach the VM's **console** (hypervisor or cloud console), not only SSH. Do the steps in order, one block at a time, and don't skip the test in step 4.
+
+**Recovery from the console** if you do get locked out:
+
 ```bash
-# Using firewalld (RHEL/Rocky/AlmaLinux; on Fedora Server/Workstation first run
-# "sudo firewall-cmd --set-default-zone=public", their default zones are looser)
-# firewalld is on by default on RHEL. Keep it, and give each source network its
-# own zone: a packet goes to the zone of its source address, and anything that
-# matches no source lands in the default zone (public), which we lock down.
-# Run firewall-cmd --reload only while setting up: on a live cluster, add rules
-# with --permanent AND without it (runtime) instead of reloading.
-
-# 1. Pod and Service CIDRs go to the trusted zone (accept everything).
-#    In-cluster clients reach the API via 10.43.0.1, DNAT'd to node:6443 with a
-#    pod source IP; CoreDNS, Traefik and metrics-server need this (k3s docs).
-sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
-sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
-
-# 2. Management network: SSH and the API server from kubectl workstations
-sudo firewall-cmd --permanent --new-zone=k3s-mgmt
-sudo firewall-cmd --permanent --zone=k3s-mgmt --add-source=192.168.1.0/24
-sudo firewall-cmd --permanent --zone=k3s-mgmt --add-service=ssh
-sudo firewall-cmd --permanent --zone=k3s-mgmt --add-port=6443/tcp
-
-# 3. Node network: API server, kubelet and Flannel VXLAN between nodes.
-#    Use your real node subnet. It must not overlap the pod/service CIDRs
-#    (10.42/16, 10.43/16): with overlapping sources firewalld may match the
-#    wrong zone and drop pod traffic. 10.0.0.0/8 would overlap, so don't use it.
-sudo firewall-cmd --permanent --new-zone=k3s-nodes
-sudo firewall-cmd --permanent --zone=k3s-nodes --add-source=10.0.1.0/24
-sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=6443/tcp
-sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=10250/tcp
-sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=8472/udp
-#    Only if used: embedded etcd (HA servers) and Flannel WireGuard
-# sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=2379-2380/tcp
-# sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=51820/udp
-
-# 4. Everyone else (default zone public): no SSH, no Cockpit.
-#    A bastion host or VPN that runs kubectl or SSH needs its address in
-#    k3s-mgmt too:  --zone=k3s-mgmt --add-source=<bastion-ip>/32
-sudo firewall-cmd --permanent --zone=public --remove-service=ssh
-sudo firewall-cmd --permanent --zone=public --remove-service=cockpit
-
-# Apply and check (make sure your own SSH source is in 192.168.1.0/24 first!)
+sudo firewall-cmd --permanent --zone=public --add-service=ssh --add-service=cockpit
 sudo firewall-cmd --reload
-sudo firewall-cmd --get-active-zones
-sudo firewall-cmd --zone=k3s-nodes --list-all
 ```
+
+Steps 1-3 only **add** access, so they can't lock you out. Set your own values on the first lines:
+
+```bash
+# Your management network (where your workstation lives), e.g. 192.168.1.0/24
+MGMT_NET="REPLACE_ME"
+# The address your current SSH session comes from (empty if you're on the console)
+MY_IP=${SSH_CLIENT%% *}
+echo "SSH session source: ${MY_IP:-none (console)}"
+
+if [ "$MGMT_NET" = REPLACE_ME ]; then
+  echo "set MGMT_NET first"
+else
+  # firewalld is on by default on RHEL. Keep it, and give each source network its
+  # own zone: a packet goes to the zone of its source address, and anything that
+  # matches no source lands in the default zone (public), which step 4 locks down.
+  # (On Fedora Server/Workstation first run "sudo firewall-cmd --set-default-zone=public":
+  # their default zones are looser.)
+
+  # 1. Pod and Service CIDRs go to the trusted zone (accept everything).
+  #    In-cluster clients reach the API via 10.43.0.1, DNAT'd to node:6443 with a
+  #    pod source IP; CoreDNS, Traefik and metrics-server need this (k3s docs).
+  sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+  sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+
+  # 2. Management zone: SSH, Cockpit and the API server from your workstations.
+  #    Your current SSH source is added too, in case it is outside MGMT_NET
+  #    (VPN, another LAN, a NAT'd hypervisor).
+  sudo firewall-cmd --permanent --new-zone=k3s-mgmt 2>/dev/null || true
+  sudo firewall-cmd --permanent --zone=k3s-mgmt --add-source="$MGMT_NET"
+  [ -n "$MY_IP" ] && sudo firewall-cmd --permanent --zone=k3s-mgmt --add-source="$MY_IP/32"
+  sudo firewall-cmd --permanent --zone=k3s-mgmt --add-service=ssh
+  sudo firewall-cmd --permanent --zone=k3s-mgmt --add-service=cockpit
+  sudo firewall-cmd --permanent --zone=k3s-mgmt --add-port=6443/tcp
+
+  # 3. Load the new zones. public still allows SSH at this point.
+  sudo firewall-cmd --reload
+  sudo firewall-cmd --get-active-zones
+fi
+```
+
+> A bastion host or VPN that runs kubectl or SSH needs its address in `k3s-mgmt` too: `sudo firewall-cmd --permanent --zone=k3s-mgmt --add-source=BASTION_IP/32`, then `--reload`.
+
+**Multi-node only:** a node zone for the API server, kubelet and Flannel VXLAN between nodes. Skip this on a single node. Use your real node subnet. It must not overlap the pod/service CIDRs (10.42/16, 10.43/16): with overlapping sources firewalld may match the wrong zone and drop pod traffic. 10.0.0.0/8 would overlap, so don't use it.
+
+```bash
+NODE_NET="REPLACE_ME"     # e.g. 192.168.10.0/24
+if [ "$NODE_NET" = REPLACE_ME ]; then
+  echo "set NODE_NET first"
+else
+  sudo firewall-cmd --permanent --new-zone=k3s-nodes 2>/dev/null || true
+  sudo firewall-cmd --permanent --zone=k3s-nodes --add-source="$NODE_NET"
+  sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=6443/tcp
+  sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=10250/tcp
+  sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=8472/udp
+  # Only if used: embedded etcd (HA servers) and Flannel WireGuard
+  # sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=2379-2380/tcp
+  # sudo firewall-cmd --permanent --zone=k3s-nodes --add-port=51820/udp
+  sudo firewall-cmd --reload
+  sudo firewall-cmd --zone=k3s-nodes --list-all
+fi
+```
+
+**Step 4: lock down the default zone, with an automatic undo.** This removes SSH and Cockpit from `public` in the **runtime** config only, and schedules a `--reload` in 5 minutes, which restores the permanent config (where `public` still allows SSH). If you get locked out, wait 5 minutes and reconnect.
+
+```bash
+# Clear a failed fw-revert unit left over from an earlier try, then remove SSH
+# and Cockpit only if the automatic undo was really scheduled
+sudo systemctl reset-failed fw-revert.timer fw-revert.service 2>/dev/null || true
+if sudo systemd-run --unit=fw-revert --on-active=5m /usr/bin/firewall-cmd --reload; then
+  sudo firewall-cmd --zone=public --remove-service=ssh
+  sudo firewall-cmd --zone=public --remove-service=cockpit
+else
+  echo "Could not schedule the automatic undo: nothing removed."
+  echo "If fw-revert.timer is still active from an earlier try, wait 5 minutes or run: sudo systemctl stop fw-revert.timer"
+fi
+```
+
+Now open a **new** SSH session from your workstation (keep the old one open) and run `kubectl get nodes` from the workstation. Only if both work, cancel the undo and make the change permanent:
+
+```bash
+sudo systemctl stop fw-revert.timer
+sudo firewall-cmd --runtime-to-permanent
+sudo firewall-cmd --get-active-zones
+```
+
+> On a live cluster, prefer adding rules both with `--permanent` and without it (runtime) over `--reload`.
 
 > **Zones do not filter Service traffic.** NodePorts (30000-32767) and the ServiceLB ports Traefik uses (80/443) are DNAT'd by kube-proxy before firewalld's input rules run, and firewalld accepts DNAT'd packets. So they stay reachable from every network, whatever the zones say. To restrict them, put a firewall in front of the nodes, limit NodePorts with the kube-proxy `nodeport-addresses` setting, or (firewalld 2.3+) set `StrictForwardPorts=yes` in `/etc/firewalld/firewalld.conf`.
 
@@ -467,9 +575,16 @@ sudo firewall-cmd --zone=k3s-nodes --list-all
 
 ### SSH Hardening
 
+> **This turns off password logins.** Only run it after you have logged in with an SSH key (the block checks that your user has an `authorized_keys` file), and keep your current session open until a new key-based login works. sshd uses the **first** value it reads for each setting and reads drop-ins in name order, so the file is called `10-hardening.conf` to come before RHEL's `50-redhat.conf` and cloud-init's `50-cloud-init.conf`.
+
 ```bash
-# /etc/ssh/sshd_config.d/hardening.conf
-sudo tee /etc/ssh/sshd_config.d/hardening.conf <<'EOF'
+if [ "$(id -u)" -eq 0 ]; then
+  echo "You are root: PermitRootLogin no would lock root out. Log in as a normal user with a key; nothing changed"
+elif [ ! -s ~/.ssh/authorized_keys ]; then
+  echo "No ~/.ssh/authorized_keys for $USER: set up key login first; nothing changed"
+else
+# /etc/ssh/sshd_config.d/10-hardening.conf
+sudo tee /etc/ssh/sshd_config.d/10-hardening.conf <<'EOF'
 # Disable password authentication — key-based only
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -495,22 +610,41 @@ AllowTcpForwarding no
 LogLevel VERBOSE
 EOF
 
-sudo systemctl reload sshd
+# Check the config, then reload only if it is valid; otherwise remove the
+# drop-in again so it cannot break sshd at its next restart
+if sudo sshd -t; then
+  sudo systemctl reload sshd
+else
+  sudo rm -f /etc/ssh/sshd_config.d/10-hardening.conf
+  echo "sshd -t failed: 10-hardening.conf removed, sshd unchanged"
+fi
+fi
 ```
 
 ### Minimal Package Surface
 
+Remove unneeded services: **choose ONE** block for your distribution.
+
+Ubuntu/Debian (choose ONE):
+
 ```bash
-# Ubuntu/Debian — remove unnecessary services
 sudo systemctl disable --now avahi-daemon 2>/dev/null || true
 sudo systemctl disable --now cups 2>/dev/null || true
 sudo systemctl disable --now bluetooth 2>/dev/null || true
 sudo apt-get remove --purge -y telnet rsh-client ftp 2>/dev/null || true
 sudo apt-get autoremove -y
+```
 
-# RHEL/Rocky — remove unnecessary services
+RHEL/Rocky (choose ONE):
+
+```bash
 sudo systemctl disable --now avahi-daemon 2>/dev/null || true
 sudo dnf remove -y telnet rsh ftp 2>/dev/null || true
+```
+
+Then, on any distribution:
+
+```bash
 
 # Check listening ports — reduce to minimum
 sudo ss -tlnp
@@ -536,18 +670,31 @@ The API server (port 6443) should never be exposed to the internet:
 # Check current exposure
 curl -k "https://$(hostname -I | awk '{print $1}'):6443/version"
 sudo ss -tlnp | grep 6443    # 0.0.0.0:6443 or *:6443 means every interface
-
-# Listen on the internal interface only. Use the k3s flags, not
-# kube-apiserver-arg (see the note in the API server flags above).
-sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml <<'EOF'
-bind-address: 10.0.1.5        # your node's internal IP
-advertise-address: 10.0.1.5
-EOF
-sudo systemctl restart k3s
 ```
 
-> After this change the API no longer answers on 127.0.0.1, so point `server:` in any kubeconfig you copied off the node at `https://10.0.1.5:6443`. k3s rewrites `/etc/rancher/k3s/k3s.yaml` itself on restart.
+> **Before you change the bind address:** afterwards the API no longer answers on 127.0.0.1, so every kubeconfig that points at `https://127.0.0.1:6443` (for example a copy in `~/.kube/config` on the node, or an SSH tunnel) stops working until you change its `server:` to `https://NODE_IP:6443`. k3s rewrites `/etc/rancher/k3s/k3s.yaml` itself on restart. The address must be one that this host really has, or k3s fails to start; the block below checks that.
+
+```bash
+# Listen on the internal interface only. Use the k3s flags, not
+# kube-apiserver-arg (see the note in the API server flags above).
+# NODE_IP defaults to this node's first address. If the node has several and
+# you want a different one, run `NODE_IP=...` first: the check below then makes
+# sure the address you typed really belongs to this host.
+NODE_IP=${NODE_IP:-$(hostname -I | awk '{print $1}')}
+echo "Binding the API server to $NODE_IP"
+if [ -n "$NODE_IP" ] && ip -o addr show | grep -q "inet $NODE_IP/"; then
+  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+  sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml <<EOF
+bind-address: $NODE_IP
+advertise-address: $NODE_IP
+EOF
+  sudo systemctl restart k3s
+else
+  echo "$NODE_IP is not an address of this host; nothing changed"
+fi
+```
+
+To undo: `sudo rm /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml && sudo systemctl restart k3s`.
 
 ### Using a bastion / jump host
 
@@ -917,17 +1064,27 @@ helm install falco falcosecurity/falco \
   --create-namespace \
   --set driver.kind=modern_ebpf
 
-# Watch Falco logs for detections (this blocks: run the next steps in a
-# second terminal)
-kubectl logs -n falco daemonset/falco -f
+# The DaemonSet creates its pod a few seconds after helm returns: wait for it to exist first
+timeout 120 sh -c 'until kubectl get pod -n falco -l app.kubernetes.io/name=falco -o name 2>/dev/null | grep -q .; do sleep 2; done'
+kubectl wait --for=condition=Ready pod -l app.kubernetes.io/name=falco -n falco --timeout=300s
 
 # Trigger a Falco alert (terminal shell in container)
 kubectl run test-shell --image=alpine:3.25 --restart=Never -- sleep 3600
-kubectl exec -it test-shell -- sh   # this triggers "Terminal shell in container"
-# Check falco logs — should show an alert
+kubectl wait --for=condition=Ready pod/test-shell --timeout=120s
+# -t gives the shell a terminal, which the "Terminal shell in container" rule looks for
+kubectl exec -t test-shell -- sh -c 'id'
+
+# Check the Falco logs for the alert
+kubectl logs -n falco daemonset/falco --tail=50 | grep -i shell
 
 # Clean up
 kubectl delete pod test-shell
+```
+
+To watch Falco detections live, run this in its own terminal (Ctrl-C to stop):
+
+```bash
+kubectl logs -n falco daemonset/falco -f
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

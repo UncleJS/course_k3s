@@ -38,6 +38,8 @@ A k3s cluster becomes truly powerful when you add **agent nodes** — worker mac
 - **Resource isolation**: pin high-CPU or high-memory workloads to dedicated nodes
 - **Geographic distribution**: place nodes in different racks, availability zones, or edge locations
 
+> **You need a second VM for this lesson.** Every agent step runs ON A SEPARATE WORKER VM, never on the server you built in Module 02. Installing an agent on the server host creates a second, crash-looping service, and its uninstall script later stops your server too. Steps that run on the server are labelled "on the SERVER". If you have only one VM, read this lesson without running the worker steps.
+
 This lesson walks through the exact steps to join one or more Linux hosts to an existing k3s server, explains what happens under the hood during join, and gives you a systematic troubleshooting guide for when things go wrong.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -131,16 +133,39 @@ Before joining an agent node ensure:
 | No k3s yet | Agent node must **not** already have k3s installed |
 | Sufficient memory | Minimum 512 MB RAM; 1 GB+ recommended for running actual workloads |
 
-Verify reachability from the worker node before running the installer:
+Open the ports with firewalld. These are the multi-node rules on top of the single-node ones from [Module 02](../02_installation/01_single_node_quickstart.md#firewall-and-kernel-modules-before-the-first-install) (`kernel-modules-extra` and the trusted zone for `10.42.0.0/16` and `10.43.0.0/16` are needed on **every** node, workers included).
+
+**On the SERVER:**
 
 ```bash
-# From the worker node — test server reachability (6443 only;
-# 6444 is loopback-only on the server and will show as closed)
-nc -zv <SERVER_IP> 6443
+sudo firewall-cmd --permanent --add-port=6443/tcp     # API + supervisor, from agents
+sudo firewall-cmd --permanent --add-port=8472/udp     # Flannel VXLAN
+sudo firewall-cmd --permanent --add-port=10250/tcp    # kubelet
+sudo firewall-cmd --reload
+```
 
-# Or with a TLS check against the unauthenticated /ping endpoint (expected: "pong")
-# (install curl if not present)
-curl -k https://<SERVER_IP>:6443/ping
+**On each WORKER VM:**
+
+```bash
+sudo dnf install -y kernel-modules-extra
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --permanent --add-port=8472/udp
+sudo firewall-cmd --permanent --add-port=10250/tcp
+sudo firewall-cmd --reload
+```
+
+Verify reachability **from the worker VM** before running the installer:
+
+```bash
+SERVER_IP="REPLACE_ME"   # the server's IP address
+if [ "$SERVER_IP" = REPLACE_ME ]; then
+  echo "Set SERVER_IP first"
+else
+  # TLS check against the unauthenticated /ping endpoint (expected: "pong").
+  # Only 6443 matters; 6444 is loopback-only on the server.
+  curl -k --connect-timeout 5 "https://${SERVER_IP}:6443/ping"; echo
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -157,7 +182,7 @@ sudo cat /var/lib/rancher/k3s/server/node-token
 # K10abc123def456::server:xyz789abc...
 ```
 
-> **Tip:** Instead of sharing the long-lived node token, you can mint a short-lived join token with `sudo k3s token create --ttl 1h` and use that value as `K3S_TOKEN` on the agent. It expires on its own, and the lab script `labs/join-agent.sh` recommends this approach.
+> **Tip:** Instead of sharing the long-lived node token, you can mint a short-lived join token with `sudo /usr/local/bin/k3s token create --ttl 1h` and use that value as `K3S_TOKEN` on the agent. It expires on its own, and the lab script `labs/join-agent.sh` recommends this approach.
 
 > **Security note:** The node token grants the right to join the cluster. A compromised token allows an attacker to add a rogue node that could intercept pod scheduling, read cluster secrets, or exfiltrate workloads. Treat it like a root password: don't paste it in chat, don't commit it to Git, and rotate it periodically with `k3s token rotate`.
 
@@ -167,31 +192,52 @@ sudo cat /var/lib/rancher/k3s/server/node-token
 
 ## Join an Agent Node
 
-Run the following on each **worker** machine:
+> **Warning: run this ON THE WORKER VM, never on the server.** Each block starts with a guard that stops it on a host where the k3s server is running.
+
+The two methods below are **alternatives: choose ONE**. Both use variables you fill in first; the token comes from the server's `node-token` file (see above).
+
+**Method 1: environment variables on the installer command** (recommended for scripting)
 
 ```bash
-# Method 1 — environment variables (clean, recommended for scripting)
-export K3S_URL="https://<SERVER_IP>:6443"
-export K3S_TOKEN="<NODE_TOKEN>"
-curl -sfL https://get.k3s.io | sh -
-
-# Method 2 — inline one-liner
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+SERVER_IP="REPLACE_ME"     # the server's IP
+NODE_TOKEN="REPLACE_ME"    # contents of /var/lib/rancher/k3s/server/node-token
+if [ "$SERVER_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
+  echo "Set SERVER_IP and NODE_TOKEN first"; exit 1
+fi
 curl -sfL https://get.k3s.io | \
-  K3S_URL=https://<SERVER_IP>:6443 \
-  K3S_TOKEN=<NODE_TOKEN> \
+  K3S_URL="https://${SERVER_IP}:6443" \
+  K3S_TOKEN="$NODE_TOKEN" \
   sh -
+)
+```
 
-# Method 3 — config file (best for reproducible infrastructure)
+The subshell `( ... )` keeps `K3S_URL` and `K3S_TOKEN` out of your login shell. If they stayed exported, a later `curl -sfL https://get.k3s.io | sh -` in the same shell would install an agent instead of a server.
+
+**Method 2: config file** (best for reproducible infrastructure)
+
+```bash
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+[ ! -e /etc/rancher/k3s/config.yaml ] || { echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1; }
+SERVER_IP="REPLACE_ME"     # the server's IP
+NODE_TOKEN="REPLACE_ME"    # contents of /var/lib/rancher/k3s/server/node-token
+if [ "$SERVER_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
+  echo "Set SERVER_IP and NODE_TOKEN first"; exit 1
+fi
 sudo mkdir -p /etc/rancher/k3s
-sudo tee /etc/rancher/k3s/config.yaml <<'EOF'
-server: "https://192.168.1.10:6443"
-token: "K10abc123::server:def456..."
+sudo tee /etc/rancher/k3s/config.yaml >/dev/null <<EOF
+server: "https://${SERVER_IP}:6443"
+token: "${NODE_TOKEN}"
 node-label:
   - "role=worker"
 EOF
+sudo chmod 600 /etc/rancher/k3s/config.yaml
 # The installer picks server or agent from K3S_URL or the command, not from
 # config.yaml. Without K3S_URL, pass "agent" explicitly.
 curl -sfL https://get.k3s.io | sh -s - agent
+)
 ```
 
 What the installer does:
@@ -217,7 +263,7 @@ Expected output:
 
 ```
 NAME        STATUS   ROLES                  AGE   VERSION        INTERNAL-IP    OS-IMAGE
-server-01   Ready    control-plane,master   10m   v1.37.3+k3s1  192.168.1.10   Ubuntu 24.04
+server-01   Ready    control-plane          10m   v1.37.3+k3s1  192.168.1.10   Ubuntu 24.04
 worker-01   Ready    <none>                 2m    v1.37.3+k3s1  192.168.1.11   Ubuntu 24.04
 worker-02   Ready    <none>                 1m    v1.37.3+k3s1  192.168.1.12   Ubuntu 24.04
 ```
@@ -233,8 +279,13 @@ Check that the new node is `Ready`. If it shows `NotReady`, inspect the agent lo
 
 ```bash
 # On the worker node
-sudo journalctl -u k3s-agent -f --no-pager
 sudo journalctl -u k3s-agent --since "5 minutes ago" --no-pager
+```
+
+To follow the log live, run this on its own (Ctrl-C to stop):
+
+```bash
+sudo journalctl -u k3s-agent -f
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -284,16 +335,17 @@ sudo systemctl status k3s-agent
 pgrep -a containerd
 
 # Interact with containerd directly using crictl
-sudo k3s crictl ps          # list running containers
-sudo k3s crictl images      # list cached images
-sudo k3s crictl logs <id>   # view container logs
+sudo /usr/local/bin/k3s crictl ps          # list running containers
+sudo /usr/local/bin/k3s crictl images      # list cached images
+CID=$(sudo /usr/local/bin/k3s crictl ps -q | head -1)   # first container ID
+sudo /usr/local/bin/k3s crictl logs --tail 20 "$CID"   # view container logs
 
 # Or use ctr (lower-level)
-sudo k3s ctr containers list
-sudo k3s ctr images list
+sudo /usr/local/bin/k3s ctr containers list
+sudo /usr/local/bin/k3s ctr images list
 
 # Containerd data directory on agent
-ls /var/lib/rancher/k3s/agent/containerd/
+sudo ls /var/lib/rancher/k3s/agent/containerd/
 ```
 
 ### Image pre-pulling (air-gap / slow networks)
@@ -373,10 +425,13 @@ sudo systemctl restart k3s-agent
 sudo systemctl enable k3s-agent
 
 # View recent logs
-sudo journalctl -u k3s-agent --since "5 minutes ago"
+sudo journalctl -u k3s-agent --since "5 minutes ago" --no-pager
+```
 
-# Follow live logs
-sudo journalctl -u k3s-agent -f --no-pager
+Follow live logs in their own step (Ctrl-C to stop):
+
+```bash
+sudo journalctl -u k3s-agent -f
 ```
 
 The agent's config and data live at:
@@ -430,13 +485,13 @@ Full troubleshooting table:
 sudo journalctl -u k3s-agent -n 100 --no-pager | grep -E "agent|connect|error|fatal"
 
 # Check containerd is running
-sudo k3s crictl info
+sudo /usr/local/bin/k3s crictl info
 
 # Check kubelet is registered
-sudo k3s kubectl get nodes  # only works if kubeconfig is on this node too
+sudo /usr/local/bin/k3s kubectl get nodes  # only works if kubeconfig is on this node too
 
 # Check flannel is up
-sudo k3s crictl pods | grep flannel
+sudo /usr/local/bin/k3s crictl pods | grep flannel
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -445,24 +500,29 @@ sudo k3s crictl pods | grep flannel
 
 ## Removing an Agent Node
 
-To cleanly remove a worker node from the cluster:
+To cleanly remove a worker node from the cluster, first run this **on the SERVER**:
 
 ```bash
-# Step 1: Drain the node (evict all pods gracefully)
-kubectl drain worker-01 \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --force
+WORKER="REPLACE_ME"   # the worker's node name from: kubectl get nodes
+if [ "$WORKER" = REPLACE_ME ]; then
+  echo "Set WORKER first"
+else
+  # Step 1: Drain the node (evict all pods gracefully)
+  kubectl drain "$WORKER" --ignore-daemonsets --delete-emptydir-data --force
+  # Step 2: Verify all pods moved to other nodes
+  # (should only show DaemonSet pods: they're excluded from drain)
+  kubectl get pods -A -o wide --field-selector "spec.nodeName=$WORKER"
+  # Step 3: Delete the node from the API
+  kubectl delete node "$WORKER"
+fi
+```
 
-# Step 2: Verify all pods moved to other nodes
-kubectl get pods -A -o wide | grep worker-01
-# Should only show DaemonSet pods (they're excluded from drain)
+> **Warning: Step 4 runs ON THE WORKER VM ONLY.** On the server host, `k3s-agent-uninstall.sh` first runs `k3s-killall.sh`, which stops the k3s server and kills every container. The guard below stops the block on a server.
 
-# Step 3: Delete the node from the API
-kubectl delete node worker-01
-
+```bash
 # Step 4: On the worker node itself — uninstall k3s
-sudo /usr/local/bin/k3s-agent-uninstall.sh
+( systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on the worker VM"; exit 1; }
+  sudo /usr/local/bin/k3s-agent-uninstall.sh )
 ```
 
 > **Note:** `k3s-agent-uninstall.sh` also removes: the k3s binary, systemd service, `containerd` state, all cached images, and network interfaces created by k3s. It also runs `rm -rf /var/lib/rancher/k3s`, which **destroys any local-path PersistentVolume data** in `/var/lib/rancher/k3s/storage/` on that node. Copy that data off first if you need it.
@@ -480,38 +540,60 @@ See [`labs/join-agent.sh`](labs/join-agent.sh) for a complete scripted walkthrou
 - Joins worker nodes
 - Verifies cluster membership
 
+The script lives in this course's repository. Get a copy on **both** the server and each worker VM:
+
 ```bash
-# Run on server to generate the join command for workers
-sudo bash labs/join-agent.sh --generate
-
-# Run on each worker node. The token comes from K3S_TOKEN (or a hidden
-# prompt), never from the command line: argv leaks into shell history and `ps`.
-# (add --node-name <name> if the hostname is not unique, e.g. cloned VMs)
-read -rsp 'k3s token: ' K3S_TOKEN; echo; export K3S_TOKEN
-# sudo resets the environment: --preserve-env passes just this one variable.
-sudo --preserve-env=K3S_TOKEN bash labs/join-agent.sh --join --server 192.168.1.10
-
-# Or let the script prompt for the token (input hidden):
-sudo bash labs/join-agent.sh --join --server 192.168.1.10
-
-# IPv6 servers work too; the script adds the [brackets] for the URL:
-sudo --preserve-env=K3S_TOKEN bash labs/join-agent.sh --join --server fd00::10
+sudo dnf install -y git        # Ubuntu/Debian: sudo apt-get install -y git
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s/06_multi_node_cluster
 ```
+
+**On the SERVER**, print the join command and the token:
+
+```bash
+sudo bash labs/join-agent.sh --generate
+```
+
+**On each WORKER VM**, join the cluster. The token comes from a hidden prompt, never from the command line: argv leaks into shell history and `ps`. The script refuses to run on a host where the k3s server is active. Add `--node-name NAME` if the hostname is not unique (for example cloned VMs).
+
+```bash
+SERVER_IP="REPLACE_ME"   # the server's IP (IPv6 works too: the script adds the [brackets])
+if [ "$SERVER_IP" = REPLACE_ME ]; then
+  echo "Set SERVER_IP first"
+else
+  # The script asks for the token with a hidden prompt: paste it there.
+  sudo bash labs/join-agent.sh --join --server "$SERVER_IP"
+fi
+```
+
+> **Exporting the token instead:** you can set `K3S_TOKEN` first with `read -rsp 'k3s token: ' K3S_TOKEN; echo; export K3S_TOKEN` and then run `sudo --preserve-env=K3S_TOKEN bash labs/join-agent.sh --join --server "$SERVER_IP"`. Type the `read` line **on its own** and paste the token at its prompt: if you paste it together with other lines, `read` takes the next line as the token.
 
 ### Manual lab steps
 
+**On each WORKER VM** (not on the server). Paste the token from the server's `/var/lib/rancher/k3s/server/node-token` into `NODE_TOKEN`:
+
 ```bash
-# On each worker (replace placeholders)
-export SERVER_IP="192.168.1.10"
-export NODE_TOKEN="$(ssh server-01 sudo cat /var/lib/rancher/k3s/server/node-token)"
-
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+SERVER_IP="REPLACE_ME"
+NODE_TOKEN="REPLACE_ME"
+if [ "$SERVER_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
+  echo "Set SERVER_IP and NODE_TOKEN first"; exit 1
+fi
 curl -sfL https://get.k3s.io | \
-  K3S_URL=https://$SERVER_IP:6443 \
-  K3S_TOKEN=$NODE_TOKEN \
+  K3S_URL="https://${SERVER_IP}:6443" \
+  K3S_TOKEN="$NODE_TOKEN" \
   sh -
+)
+```
 
-# On the server — verify
-kubectl get nodes -o wide -w
+**On the SERVER**, verify:
+
+```bash
+# Wait for the new agent to register (2+ nodes), then for every node to be Ready
+timeout 180 sh -c 'until [ "$(kubectl get nodes --no-headers 2>/dev/null | wc -l)" -ge 2 ]; do sleep 2; done'
+kubectl wait --for=condition=Ready node --all --timeout=180s
+kubectl get nodes -o wide
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

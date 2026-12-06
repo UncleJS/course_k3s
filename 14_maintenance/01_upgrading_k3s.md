@@ -33,7 +33,7 @@
 9. [Upgrade Rollback](#upgrade-rollback)
    - [When to use each rollback option](#when-to-use-each-rollback-option)
    - [Option A — Reinstall Previous Binary](#option-a--reinstall-previous-binary)
-   - [Option B — Restore etcd Snapshot (for API-level changes)](#option-b--restore-etcd-snapshot-for-api-level-changes)
+   - [Option B — Restore the Datastore Backup](#option-b--restore-the-datastore-backup)
    - [Downgrade considerations](#downgrade-considerations)
 10. [Upgrading Bundled Components](#upgrading-bundled-components)
    - [Bundled components and their update behaviour](#bundled-components-and-their-update-behaviour)
@@ -114,6 +114,7 @@ k3s follows the upstream Kubernetes versioning scheme with an additional k3s pat
 ### Checking the Current Channel
 
 ```bash
+command -v jq >/dev/null || sudo dnf install -y jq   # jq is used below
 # What version is running?
 k3s --version
 
@@ -147,16 +148,18 @@ kubectl get nodes   # all nodes should be Ready
 kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 
 # 3. Back up the datastore (ALWAYS before upgrading)
-# Embedded etcd (HA, or a server started with --cluster-init): take a snapshot
-sudo k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M)"
-sudo ls -lh /var/lib/rancher/k3s/server/db/snapshots/
-# Default single-node install (SQLite): etcd-snapshot does not work there.
-# Stop k3s, copy the db directory and the token, then start k3s again
-# (see Module 13, Lesson 01 "SQLite Backup for Single-Node Clusters"):
-#   sudo systemctl stop k3s
-#   sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M)"
-#   sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
-#   sudo systemctl start k3s
+# Default single-node install (SQLite, the course cluster): stop k3s, copy the
+# db directory and the token, then start k3s again
+# (see Module 13, Lesson 01 "SQLite Backup for Single-Node Clusters")
+sudo systemctl stop k3s
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M)"
+sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
+sudo systemctl start k3s
+sudo sh -c 'ls -ld /root/k3s-db-pre-upgrade-*'   # root expands the glob: /root is root-only
+# etcd (HA) only, or a server started with --cluster-init: take a snapshot instead
+# (sudo needs the full path: secure_path leaves out /usr/local/bin)
+#   sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M)"
+#   sudo ls -lh /var/lib/rancher/k3s/server/db/snapshots/
 
 # 4. Check disk space — upgrades need room for new binaries + snapshot
 df -h /var/lib/rancher/k3s /usr/local/bin
@@ -251,7 +254,7 @@ sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
 sudo systemctl start k3s
 # If this server runs embedded etcd (--cluster-init), use a snapshot instead:
-# sudo k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d)"
+# sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d)"
 
 # Step 3: Run the k3s installer with the target version
 # The installer downloads the new binary and restarts the service.
@@ -278,7 +281,7 @@ kubectl get pods -n kube-system
 
 ```
 NAME                      STATUS   ROLES                  AGE   VERSION
-my-single-node            Ready    control-plane,master   10d   v1.37.3+k3s1
+my-single-node            Ready    control-plane          10d   v1.37.3+k3s1
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -288,6 +291,8 @@ my-single-node            Ready    control-plane,master   10d   v1.37.3+k3s1
 ## Manual Upgrade — HA Cluster
 
 Rolling upgrade of a multi-node HA cluster requires care to maintain etcd quorum and workload availability throughout the process.
+
+> **Multi-node HA clusters only.** The course cluster is a single node: use [Manual Upgrade — Single Node](#manual-upgrade--single-node) instead. Names like `server-1` and `agent-1` below are examples; set them to your own node names.
 
 **Critical rule:** Always upgrade **server nodes first**, then **agent nodes**. Never upgrade agents before servers.
 
@@ -336,62 +341,82 @@ sequenceDiagram
 
 ```bash
 TARGET_VERSION="v1.37.3+k3s1"
-NODE="server-1"
+NODE="REPLACE_ME"   # this server's node name, from `kubectl get nodes` (e.g. server-1)
 
-# 1. Drain the node (reschedule its pods to other nodes)
-kubectl drain ${NODE} \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --timeout=180s
+# Run this whole block ON the server node being upgraded
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+else
+  # 1. Drain the node (reschedule its pods to other nodes); stop if it fails
+  kubectl drain "${NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --timeout=180s &&
 
-# 2. On the server node itself, run the installer with the target version
-# (run this command ON the server node, not from your workstation)
-# Repeat the env vars and flags used at install time (the installer rewrites
-# the unit and env file); settings in /etc/rancher/k3s/config.yaml are kept.
-curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" sh -s - server
-# The installer updates the binary and restarts the service automatically
+  # 2. Run the installer with the target version on this node.
+  # Repeat the env vars and flags used at install time (the installer rewrites
+  # the unit and env file); settings in /etc/rancher/k3s/config.yaml are kept.
+  # The installer updates the binary and restarts the service automatically.
+  curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" sh -s - server &&
 
-# 3. Wait for the node to rejoin
-kubectl wait --for=condition=Ready node/${NODE} --timeout=120s
+  # 3. Wait for the node to rejoin
+  kubectl wait --for=condition=Ready node/"${NODE}" --timeout=120s
 
-# 4. Verify the upgraded version
-kubectl get node ${NODE} -o jsonpath='{.status.nodeInfo.kubeletVersion}'
-# Expected: v1.37.3+k3s1
+  # 4. Verify the upgraded version
+  kubectl get node "${NODE}" -o jsonpath='{.status.nodeInfo.kubeletVersion}'; echo
+  # Expected: v1.37.3+k3s1
 
-# 5. Uncordon the node
-kubectl uncordon ${NODE}
+  # 5. Uncordon the node
+  kubectl uncordon "${NODE}"
 
-# 6. WAIT for the node to be fully ready before upgrading the next one
-watch kubectl get nodes
+  # 6. WAIT for all nodes to be Ready before upgrading the next one
+  kubectl wait --for=condition=Ready nodes --all --timeout=300s
+fi
 ```
 
 ### Upgrading an Agent Node
 
 ```bash
 TARGET_VERSION="v1.37.3+k3s1"
-NODE="agent-1"
+NODE="REPLACE_ME"   # the agent's node name, from `kubectl get nodes`
 
 # 1. Drain the agent
-kubectl drain ${NODE} \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --timeout=180s
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+else
+  kubectl drain "${NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --timeout=180s
+fi
+```
 
-# 2. On the agent node, run the agent installer
-# (run ON the agent node)
-# Pass K3S_URL and K3S_TOKEN again: the installer rewrites
-# /etc/systemd/system/k3s-agent.service.env from the current environment,
-# and sudo does not keep your shell's variables. Without them the agent
-# will not start. Skip them only if server and token are in config.yaml.
-curl -sfL https://get.k3s.io | \
-  sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" \
-  K3S_URL="https://<server-ip>:6443" \
-  K3S_TOKEN="<node-token>" \
-  sh -s - agent
+Step 2 runs **ON the agent node**, not on the server. Pass `K3S_URL` and `K3S_TOKEN` again: the installer rewrites `/etc/systemd/system/k3s-agent.service.env` from the current environment, and sudo does not keep your shell's variables. Without them the agent will not start. Skip them only if server and token are in `config.yaml`. Read the token on a server with `sudo cat /var/lib/rancher/k3s/server/node-token`.
 
+```bash
+# 2. ON THE AGENT NODE: run the agent installer
+( TARGET_VERSION="v1.37.3+k3s1"
+  SERVER_IP="REPLACE_ME"      # IP of a server node
+  NODE_TOKEN="REPLACE_ME"     # contents of /var/lib/rancher/k3s/server/node-token
+  [ "$SERVER_IP" != REPLACE_ME ] && [ "$NODE_TOKEN" != REPLACE_ME ] || { echo "set SERVER_IP and NODE_TOKEN first"; exit 1; }
+  ! systemctl is-active --quiet k3s || { echo "wrong host: this is a server node"; exit 1; }
+  curl -sfL https://get.k3s.io | \
+    sudo INSTALL_K3S_VERSION="${TARGET_VERSION}" \
+    K3S_URL="https://${SERVER_IP}:6443" \
+    K3S_TOKEN="${NODE_TOKEN}" \
+    sh -s - agent )
+```
+
+Back on the server (or your workstation), verify and uncordon:
+
+```bash
 # 3. Verify and uncordon
-kubectl wait --for=condition=Ready node/${NODE} --timeout=120s
-kubectl uncordon ${NODE}
+NODE="REPLACE_ME"   # the agent's node name, from `kubectl get nodes`
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+else
+  kubectl wait --for=condition=Ready node/"${NODE}" --timeout=120s && kubectl uncordon "${NODE}"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -551,8 +576,11 @@ kubectl apply -f upgrade-plan-server.yaml
 
 # Monitor server upgrade progress
 kubectl get plans -n system-upgrade
-kubectl get jobs -n system-upgrade -w
-kubectl get nodes -w
+kubectl get jobs -n system-upgrade
+kubectl get nodes
+# To watch live, run these on their own and press Ctrl-C when done:
+#   kubectl get jobs -n system-upgrade -w
+#   kubectl get nodes -w
 
 # Once all servers are upgraded, apply agent plan
 kubectl apply -f upgrade-plan-agent.yaml
@@ -587,14 +615,19 @@ k3s does not support automatic rollback. If an upgrade causes problems, you have
 |---|---|
 | Binary upgrade broke, node won't start | Option A — reinstall previous binary |
 | Application broke due to API version removal | Option A — reinstall previous binary |
-| Data corruption or etcd schema change | Option B — restore etcd snapshot |
-| Wrong upgrade order broke etcd quorum | Option B — restore etcd snapshot |
+| Data corruption or datastore schema change | Option B — restore the datastore backup |
+| Wrong upgrade order broke etcd quorum (HA) | Option B2 — restore etcd snapshot |
 
 ### Option A — Reinstall Previous Binary
 
 ```bash
-# 1. Drain the affected node (if the API server is still responsive)
-kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
+# The node to roll back (default: the first node, i.e. the course's single node)
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}
+# 1. Drain the affected node (if the API server is still responsive).
+#    Multi-node only: on a single node there is nowhere to move the pods, so skip it.
+if [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ]; then
+  kubectl drain "$NODE" --ignore-daemonsets --delete-emptydir-data --timeout=180s
+fi
 
 # 2. On the node, reinstall the old version
 # Same rule as for upgrades: repeat the install-time env vars and flags
@@ -604,43 +637,84 @@ curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" sh
 
 # 3. Verify the node came back at the old version
 k3s --version
-kubectl get node <node-name>
+kubectl get node "$NODE"
 
 # 4. Uncordon
-kubectl uncordon <node-name>
+kubectl uncordon "$NODE"
 ```
 
-### Option B — Restore etcd Snapshot (for API-level changes)
+### Option B — Restore the Datastore Backup
 
-If the upgrade caused data corruption or breaking API changes that affect the entire cluster, roll back the binaries AND the datastore. Restoring the snapshot alone leaves the cluster on the new version.
+If the upgrade caused data corruption or breaking API changes that affect the entire cluster, roll back the binaries AND the datastore. Restoring the backup alone leaves the cluster on the new version.
+
+How you restore depends on the datastore. The course cluster is a single server with **SQLite** (the default). Use **B1** there. **B2** is for embedded etcd (HA, or a server started with `--cluster-init`) only. Choose ONE.
+
+#### B1 — Single node with SQLite (the course cluster)
+
+This puts back the `db` directory you copied in [Step 2 of the single-node procedure](#procedure) (or in the [Pre-Upgrade Checklist](#pre-upgrade-checklist)). It replaces the live datastore with that copy, so every change made since the backup is lost. The live directory is moved aside, not deleted.
+
+> **Warning — replaces the live datastore.** Run this on the server itself. The block stops if it finds no backup.
 
 ```bash
-# 1. Stop k3s on all nodes
-sudo systemctl stop k3s       # on all server nodes
-sudo systemctl stop k3s-agent # on all agent nodes
+( PREVIOUS_VERSION="v1.36.7+k3s1"
+  # Pick the newest pre-upgrade copy and check that it holds a database
+  # (sorted by name: it holds the timestamp; cp -a keeps the old mtime, so ls -t can mislead)
+  BACKUP=$(sudo sh -c 'ls -d /root/k3s-db-pre-upgrade-* 2>/dev/null | sort | tail -1')
+  echo "Restoring from: ${BACKUP:-NONE FOUND}"
+  [ -n "$BACKUP" ] && sudo test -f "$BACKUP/state.db" || { echo "STOP: no SQLite backup found"; exit 1; }
+  sudo systemctl stop k3s
+  # Move the current datastore aside (keep it until the cluster works again)
+  sudo mv /var/lib/rancher/k3s/server/db "/var/lib/rancher/k3s/server/db.failed-$(date +%Y%m%d-%H%M)"
+  sudo cp -a "$BACKUP" /var/lib/rancher/k3s/server/db
+  # Reinstall the previous version without starting it
+  # (repeat the install-time env vars and flags, as in Option A)
+  curl -sfL https://get.k3s.io | \
+    sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" INSTALL_K3S_SKIP_START=true sh -s - server
+  sudo systemctl start k3s )
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
+k3s --version
+```
 
-# 2. On EVERY node, reinstall the previous version without starting it
-#    (repeat the install-time env vars and flags, as in Option A)
+#### B2 — Embedded etcd (HA) only
+
+> **etcd (HA) only.** On a single SQLite node `--cluster-reset` does not apply: use [B1](#b1--single-node-with-sqlite-the-course-cluster) instead. The steps below run on different machines, so they are in separate blocks. Do not paste them all on one node.
+
+Run on **every** node: stop k3s and reinstall the previous version without starting it.
+
+```bash
+# Servers
+sudo systemctl stop k3s
 curl -sfL https://get.k3s.io | \
   sudo INSTALL_K3S_VERSION="v1.36.7+k3s1" INSTALL_K3S_SKIP_START=true sh -s - server
-#    agents: ... sudo INSTALL_K3S_VERSION=... INSTALL_K3S_SKIP_START=true \
-#      K3S_URL=... K3S_TOKEN=... sh -s - agent
+# Agents instead: sudo systemctl stop k3s-agent, then the same installer with
+#   K3S_URL=... K3S_TOKEN=... sh -s - agent (repeat the install-time env vars and flags)
+```
 
-# 3. On ONE server, find the full snapshot file name
-#    (k3s appends -<node>-<unix-timestamp> to the name you gave)
-sudo ls -l /var/lib/rancher/k3s/server/db/snapshots/
-SNAPSHOT="/var/lib/rancher/k3s/server/db/snapshots/pre-upgrade-20260301-0930-server-1-1772357400"
+Run on **ONE** server: restore the snapshot and start k3s. `sudo` needs the full path to `k3s`, because sudo's `secure_path` leaves out `/usr/local/bin` (see [Module 02](../02_installation/01_single_node_quickstart.md)).
 
-# 4. Reset the cluster from that snapshot, then start k3s normally
-sudo k3s server --cluster-reset --cluster-reset-restore-path="${SNAPSHOT}"
-sudo systemctl start k3s
+```bash
+# k3s appends -<node>-<unix-timestamp> to the name you gave; pick the newest pre-upgrade one
+SNAPSHOT=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/server/db/snapshots/pre-upgrade-* 2>/dev/null | head -1')
+echo "Snapshot: ${SNAPSHOT:-NONE FOUND}"
+[ -n "$SNAPSHOT" ] && \
+  sudo /usr/local/bin/k3s server --cluster-reset --cluster-reset-restore-path="${SNAPSHOT}" && \
+  sudo systemctl start k3s
+```
 
-# 5. On each OTHER server: remove the old etcd data, then start k3s
-#    so it rejoins from the restored member (one server at a time)
-sudo rm -rf /var/lib/rancher/k3s/server/db
-sudo systemctl start k3s
+> **Warning — destroys this server's etcd data.** Run the next block ON EACH OTHER SERVER only, never on the server you restored and never on a single-node cluster. Set `RESTORED_SERVER` to the hostname of the server you restored.
 
-# 6. Start the agents
+```bash
+( RESTORED_SERVER="REPLACE_ME"
+  [ "$RESTORED_SERVER" != REPLACE_ME ] || { echo "set RESTORED_SERVER first"; exit 1; }
+  [ "$(hostname)" != "$RESTORED_SERVER" ] || { echo "wrong host: this is the restored server"; exit 1; }
+  sudo systemctl stop k3s
+  sudo rm -rf /var/lib/rancher/k3s/server/db
+  sudo systemctl start k3s )   # one server at a time; it rejoins from the restored member
+```
+
+Finally start the agents (on each agent node):
+
+```bash
 sudo systemctl start k3s-agent
 ```
 
@@ -648,7 +722,7 @@ See `../13_backup_and_dr/03_cluster_restore.md` for the full restore procedure.
 
 ### Downgrade considerations
 
-Downgrading Kubernetes is generally unsupported — API objects written by the new version may not be readable by the old version. This is why the pre-upgrade etcd snapshot is critical: you restore the state *before* the new version wrote anything.
+Downgrading Kubernetes is generally unsupported — API objects written by the new version may not be readable by the old version. This is why the pre-upgrade backup (SQLite copy or etcd snapshot) is critical: you restore the state *before* the new version wrote anything.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -725,7 +799,7 @@ kubectl run dns-test --image=busybox:1.38 --rm -it \
 
 ## Upgrade Best Practices
 
-- **Always snapshot before upgrading.** A pre-upgrade etcd snapshot is your safety net.
+- **Always back up before upgrading.** A pre-upgrade SQLite copy (single node) or etcd snapshot (HA) is your safety net.
 - **Test in staging first.** Mirror your production cluster configuration in a staging cluster and test the upgrade path before applying to production.
 - **Upgrade one minor version at a time.** Skipping minor versions (e.g., 1.34 → 1.37) is not supported. Upgrade 1.34 → 1.35 → 1.36 → 1.37 sequentially.
 - **Server nodes before agents.** The API server must be at the new version before kubelet on agents is upgraded.

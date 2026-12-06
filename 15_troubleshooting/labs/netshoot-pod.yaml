@@ -247,11 +247,10 @@ spec:
               cpu: "200m"
               memory: "128Mi"
 
+          # No extra capabilities: nslookup and nc need none, and adding
+          # NET_ADMIN/NET_RAW would make Pod Security "baseline" reject the Job.
           securityContext:
-            capabilities:
-              add:
-                - NET_ADMIN
-                - NET_RAW
+            allowPrivilegeEscalation: false
 
       restartPolicy: Never
       automountServiceAccountToken: false

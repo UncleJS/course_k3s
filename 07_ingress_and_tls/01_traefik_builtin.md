@@ -268,15 +268,18 @@ spec:
       dashboard:
         enabled: true
 
-    # Force HTTP→HTTPS redirect on the web entrypoint
-    ports:
-      web:
-        http:
-          redirections:
-            entryPoint:
-              to: websecure
-              scheme: https
-              permanent: true
+    # Optional: force an HTTP→HTTPS redirect on the web entrypoint.
+    # Left commented out: with it on, every plain-HTTP test in the labs
+    # (and in later modules) gets a 301 with an empty body instead of the app.
+    # Turn it on only after you have working certificates.
+    # ports:
+    #   web:
+    #     http:
+    #       redirections:
+    #         entryPoint:
+    #           to: websecure
+    #           scheme: https
+    #           permanent: true
 
     # Set resource limits
     resources:
@@ -289,6 +292,8 @@ spec:
 ```
 
 > Drop any YAML file in `/var/lib/rancher/k3s/server/manifests/` and k3s auto-applies it at startup (and watches for changes).
+
+> **One HelmChartConfig for Traefik:** there is only one `traefik` HelmChartConfig, so every Traefik setting you want (dashboard, access logs, Gateway API provider, …) goes into this one file. Writing a second, smaller version of the file replaces the first and silently drops its settings.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -316,7 +321,7 @@ disable:
 
 > **ingress-nginx is retired.** The `kubernetes/ingress-nginx` project was archived in 2026 and gets no further releases or security fixes. Do not install it on a new cluster. This lesson used to show it as the replacement; it no longer does.
 
-In most cases you do not need to replace Traefik at all. If you want the newer **Gateway API** (`Gateway`, `HTTPRoute`) instead of `Ingress`, the bundled Traefik can serve it. Install the Gateway API CRDs first (see the [Gateway API docs](https://gateway-api.sigs.k8s.io/guides/)), then enable the provider with a `HelmChartConfig`:
+In most cases you do not need to replace Traefik at all. If you want the newer **Gateway API** (`Gateway`, `HTTPRoute`) instead of `Ingress`, the bundled Traefik can serve it. Install the Gateway API CRDs first (see the [Gateway API docs](https://gateway-api.sigs.k8s.io/guides/)), then enable the provider. Add the `providers:` lines below to the **same** `traefik-config.yaml` from [Traefik Configuration in k3s](#traefik-configuration-in-k3s), next to the settings already there; the snippet shows only the new key:
 
 ```yaml
 # /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
@@ -360,9 +365,10 @@ kubectl apply -f labs/ingress-basic.yaml
 kubectl get ingress
 kubectl get ingressroute   # Traefik CRD
 
-# Test (replace with your node IP)
-curl -H "Host: demo.example.com" http://<NODE_IP>/          # Ingress
-curl -H "Host: route.example.com" http://<NODE_IP>/         # IngressRoute
+# Test against the node's IP
+NODE_IP=$(hostname -I | awk '{print $1}')   # on the node; from a workstation, set it by hand
+curl -H "Host: demo.example.com" "http://${NODE_IP}/"          # Ingress
+curl -H "Host: route.example.com" "http://${NODE_IP}/"         # IngressRoute
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

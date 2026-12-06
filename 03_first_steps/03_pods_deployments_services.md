@@ -210,7 +210,7 @@ Within the `Running` phase, individual container states can be `Waiting`, `Runni
 
 ```bash
 # Watch pod phase changes in real time
-kubectl get pods -w
+# kubectl get pods -w      # streams until Ctrl-C: run it on its own
 
 # Detailed status breakdown
 kubectl describe pod my-pod
@@ -595,8 +595,9 @@ kubectl get endpointslices -l kubernetes.io/service-name=my-app
 kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
   wget -qO- http://my-app
 
-# Test NodePort from outside
-curl http://<NODE_IP>:30080
+# Test NodePort from outside (run on the node; from another machine use the node's IP)
+NODE_IP=$(hostname -I | awk '{print $1}')
+curl "http://${NODE_IP}:30080"
 ```
 
 > **Debugging endpoints:** If `kubectl get endpointslices` shows no addresses (`<unset>`), the selector isn't matching any pods. Compare `kubectl describe svc my-app` (shows the selector) against `kubectl get pods --show-labels` (shows the actual labels). One typo — `App: my-app` vs `app: my-app` — will break it.
@@ -737,15 +738,19 @@ flowchart TD
 
 ```bash
 # Deploy everything from the labs/ directory
+# (run from the course repo clone, see Module 02.4: cd ~/course_k3s/03_first_steps)
 kubectl create namespace demo
 kubectl apply -f labs/ -n demo
 
 # Watch it come up
-kubectl get all -n demo -w
+kubectl wait --for=condition=Available deploy --all -n demo --timeout=180s
+kubectl get all -n demo
 
 # Access via NodePort
 kubectl get svc -n demo
-curl http://<NODE_IP>:<NODE_PORT>
+NODE_IP=$(hostname -I | awk '{print $1}')
+NODE_PORT=$(kubectl get svc demo-app -n demo -o jsonpath='{.spec.ports[0].nodePort}')
+curl "http://${NODE_IP}:${NODE_PORT}"
 
 # Clean up
 kubectl delete namespace demo
@@ -785,8 +790,9 @@ kubectl delete namespace demo
 # 1. Create a simple pod
 kubectl run my-pod --image=nginx:1.30-alpine -n default
 
-# 2. Watch it go through Pending → Running
-kubectl get pods -w
+# 2. Wait for it to go from Pending to Running
+kubectl wait --for=condition=Ready pod/my-pod --timeout=120s
+kubectl get pods
 
 # 3. Inspect the pod
 kubectl describe pod my-pod
@@ -816,8 +822,8 @@ kubectl rollout status deployment/web
 #    The syntax is <container-name>=<image>; the container is "nginx", not "web".
 kubectl set image deployment/web nginx=nginx:1.30
 
-# 4. Watch the rolling update (opens a new terminal or background it)
-kubectl rollout status deployment/web -w
+# 4. Wait for the rolling update to finish
+kubectl rollout status deployment/web --timeout=180s
 
 # 5. Check rollout history
 kubectl rollout history deployment/web

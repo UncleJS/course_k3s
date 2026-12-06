@@ -2,10 +2,17 @@
 # Apply with: kubectl apply -f alertmanager-config.yaml
 #
 # This file contains:
-#   0. Placeholder Secrets for the Slack webhook and SMTP password
-#   1. An AlertmanagerConfig (monitoring.coreos.com/v1alpha1) with the routing tree,
-#      receivers (Slack + email) and inhibit rules
+#   0. alert-sink: a tiny in-cluster webhook receiver (echo-server) that logs
+#      every notification Alertmanager sends. Works offline, no accounts needed.
+#   1. An AlertmanagerConfig (monitoring.coreos.com/v1alpha1) with the routing
+#      tree, a "null" receiver and the "lab-webhook" receiver, plus inhibit rules.
+#      Real Slack and email receivers are at the END of this file, commented out:
+#      enable them only with real credentials, or Alertmanager keeps failing to
+#      deliver and AlertmanagerFailedToSendAlerts fires for ever.
 #   2. A PrometheusRule with custom alert rules for common k3s failure scenarios
+#
+# See the notifications arrive with:
+#   kubectl -n monitoring logs deploy/alert-sink -f
 #
 # WHY AN AlertmanagerConfig CR AND NOT A Secret?
 # The kube-prometheus-stack chart OWNS the Secret named
@@ -28,31 +35,53 @@
 # needs the operator's conversion webhook, which the chart does not deploy.
 
 # ==============================================================================
-# 0. PLACEHOLDER SECRETS (replace the values; do not commit real credentials)
+# 0. ALERT SINK (offline webhook receiver for the lab)
 # ==============================================================================
-# Better: create them imperatively and delete this block:
-#   kubectl -n monitoring create secret generic alertmanager-slack \
-#     --from-literal=webhook-url='https://hooks.slack.com/services/T.../B.../...'
-#   kubectl -n monitoring create secret generic alertmanager-smtp \
-#     --from-literal=password='<smtp-password>'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alert-sink
+  namespace: monitoring
+  labels:
+    app: alert-sink
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alert-sink
+  template:
+    metadata:
+      labels:
+        app: alert-sink
+    spec:
+      containers:
+        - name: echo
+          image: ealen/echo-server:0.9.2
+          ports:
+            - containerPort: 80
+          env:
+            - name: LOGS__IGNORE__PING
+              value: "true"
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
 ---
 apiVersion: v1
-kind: Secret
+kind: Service
 metadata:
-  name: alertmanager-slack
+  name: alert-sink
   namespace: monitoring
-type: Opaque
-stringData:
-  webhook-url: "https://hooks.slack.com/services/TXXXXXXXX/BXXXXXXXX/XXXXXXXXXXXXXXXXXXXXXXXX"
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: alertmanager-smtp
-  namespace: monitoring
-type: Opaque
-stringData:
-  password: "SMTP_PASSWORD_PLACEHOLDER"
+spec:
+  selector:
+    app: alert-sink
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
 
 # ==============================================================================
 # 1. ALERTMANAGERCONFIG
@@ -70,8 +99,8 @@ spec:
   # ROUTING TREE
   # ------------------------------------------------------------------
   route:
-    # Default receiver for this config — catches alerts not matched by child routes
-    receiver: slack-warnings
+    # Default receiver for this config: catches alerts not matched by child routes
+    receiver: lab-webhook
 
     # Group alerts with the same namespace, alertname and severity into one
     # notification to reduce spam
@@ -81,120 +110,44 @@ spec:
     repeatInterval: 4h      # re-send while still firing
 
     routes:
-      # Watchdog alert — always fires as a heartbeat; discard it
+      # Watchdog alert: always fires as a heartbeat; discard it
       - matchers:
           - name: alertname
             value: Watchdog
             matchType: "="
         receiver: "null"
 
-      # Critical alerts -> Slack #alerts-critical AND email.
-      # `continue: true` lets the alert fall through to the next route too.
+      # Critical alerts: respond faster and remind every hour.
+      # With real receivers you would send these to slack-critical and
+      # email-critical (see the commented section at the end of the file).
       - matchers:
           - name: severity
             value: critical
             matchType: "="
-        receiver: slack-critical
-        groupWait: 10s          # respond faster to critical alerts
-        repeatInterval: 1h      # remind every hour while critical
-        continue: true
+        receiver: lab-webhook
+        groupWait: 10s
+        repeatInterval: 1h
 
-      # Critical alerts -> email in addition to Slack
-      - matchers:
-          - name: severity
-            value: critical
-            matchType: "="
-        receiver: email-critical
-
-      # Warning alerts -> Slack #alerts (also the default, listed for clarity)
+      # Warning alerts (also the default, listed for clarity)
       - matchers:
           - name: severity
             value: warning
             matchType: "="
-        receiver: slack-warnings
+        receiver: lab-webhook
 
   # ------------------------------------------------------------------
   # RECEIVERS
   # ------------------------------------------------------------------
   receivers:
-    # Discard receiver — used for Watchdog and other noise
+    # Discard receiver: used for Watchdog and other noise
     - name: "null"
 
-    # Slack — #alerts channel (warnings)
-    - name: slack-warnings
-      slackConfigs:
-        - apiURL:
-            name: alertmanager-slack
-            key: webhook-url
-          channel: "#alerts"
-          username: "Alertmanager"
-          iconEmoji: ":warning:"
+    # Generic webhook: Alertmanager POSTs the alert group as JSON.
+    # Points at the in-cluster alert-sink above, so it works offline.
+    - name: lab-webhook
+      webhookConfigs:
+        - url: "http://alert-sink.monitoring.svc.cluster.local/"
           sendResolved: true
-          title: |
-            [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}]
-            {{ .CommonLabels.alertname }} — {{ .CommonLabels.namespace }}
-          text: |
-            {{ range .Alerts }}
-            *Summary:* {{ .Annotations.summary }}
-            *Severity:* {{ .Labels.severity }}
-            *Namespace:* {{ .Labels.namespace }}
-            {{ if .Annotations.description }}*Details:* {{ .Annotations.description }}{{ end }}
-            {{ if .Annotations.runbook }}*Runbook:* {{ .Annotations.runbook }}{{ end }}
-            ---
-            {{ end }}
-
-    # Slack — #alerts-critical channel (critical only)
-    - name: slack-critical
-      slackConfigs:
-        - apiURL:
-            name: alertmanager-slack
-            key: webhook-url
-          channel: "#alerts-critical"
-          username: "Alertmanager"
-          iconEmoji: ":fire:"
-          sendResolved: true
-          title: |
-            :fire: [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}]
-            {{ .CommonLabels.alertname }} — {{ .CommonLabels.namespace }}
-          text: |
-            {{ range .Alerts }}
-            *Summary:* {{ .Annotations.summary }}
-            *Severity:* :red_circle: {{ .Labels.severity | toUpper }}
-            *Namespace:* {{ .Labels.namespace }}
-            *Pod:* {{ .Labels.pod }}
-            {{ if .Annotations.description }}*Details:* {{ .Annotations.description }}{{ end }}
-            {{ if .Annotations.runbook }}*Runbook:* <{{ .Annotations.runbook }}|Click here>{{ end }}
-            ---
-            {{ end }}
-
-    # Email — critical alerts only
-    - name: email-critical
-      emailConfigs:
-        - to: "oncall@example.com"
-          from: "alertmanager@example.com"
-          smarthost: "smtp.example.com:587"
-          authUsername: "alertmanager@example.com"
-          authPassword:
-            name: alertmanager-smtp
-            key: password
-          requireTLS: true
-          sendResolved: true
-          html: |
-            <h2 style="color:{{ if eq .Status "firing" }}red{{ else }}green{{ end }}">
-              [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}
-            </h2>
-            <p><b>Namespace:</b> {{ .CommonLabels.namespace }}</p>
-            {{ range .Alerts }}
-            <hr/>
-            <p><b>Summary:</b> {{ .Annotations.summary }}</p>
-            <p><b>Description:</b> {{ .Annotations.description }}</p>
-            {{ if .Annotations.runbook }}
-            <p><a href="{{ .Annotations.runbook }}">View Runbook</a></p>
-            {{ end }}
-            {{ end }}
-          headers:
-            - key: Subject
-              value: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} in {{ .CommonLabels.namespace }}'
 
   # ------------------------------------------------------------------
   # INHIBITION RULES
@@ -408,3 +361,48 @@ spec:
               PersistentVolumeClaim {{ $labels.persistentvolumeclaim }}
               in namespace {{ $labels.namespace }} is {{ $value | humanize }}% full.
             runbook: "https://wiki.example.com/runbooks/pvc-full"
+
+# ==============================================================================
+# 3. OPTIONAL: REAL SLACK AND EMAIL RECEIVERS (commented out)
+# ==============================================================================
+# Enable only with a real Slack incoming-webhook URL and a real SMTP account.
+# 1. Create the credentials as Secrets (never commit them):
+#      kubectl -n monitoring create secret generic alertmanager-slack \
+#        --from-literal=webhook-url='https://hooks.slack.com/services/...'
+#      kubectl -n monitoring create secret generic alertmanager-smtp \
+#        --from-literal=password='your-smtp-password'
+# 2. Add these entries under spec.receivers above, and point the critical
+#    route at slack-critical (with `continue: true`) plus a second route at
+#    email-critical, and the warning route at slack-warnings.
+#
+#    - name: slack-warnings
+#      slackConfigs:
+#        - apiURL:
+#            name: alertmanager-slack
+#            key: webhook-url
+#          channel: "#alerts"
+#          sendResolved: true
+#          title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+#          text: |
+#            {{ range .Alerts }}*Summary:* {{ .Annotations.summary }}
+#            {{ end }}
+#
+#    - name: slack-critical
+#      slackConfigs:
+#        - apiURL:
+#            name: alertmanager-slack
+#            key: webhook-url
+#          channel: "#alerts-critical"
+#          sendResolved: true
+#
+#    - name: email-critical
+#      emailConfigs:
+#        - to: "oncall@your-domain.example"
+#          from: "alertmanager@your-domain.example"
+#          smarthost: "smtp.your-provider.example:587"
+#          authUsername: "alertmanager@your-domain.example"
+#          authPassword:
+#            name: alertmanager-smtp
+#            key: password
+#          requireTLS: true
+#          sendResolved: true

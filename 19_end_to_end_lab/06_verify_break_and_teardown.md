@@ -31,11 +31,13 @@ You have built the whole stack once. This lesson checks it in one pass, then bre
 
 ## Run the Full Check
 
-[`labs/verify.sh`](labs/verify.sh) tests every layer and prints PASS or FAIL with a hint. It only reads, apart from two throwaway test pods it deletes again.
+[`labs/verify.sh`](labs/verify.sh) tests every layer and prints PASS or FAIL with a hint. It only reads, apart from one throwaway test pod it deletes again (the Pod Security check is a server-side dry run). If no Prometheus port-forward is running, it starts a temporary one for the monitoring checks. Exit status 0 means every check passed; 2 means some checks were skipped, which is **not** a pass.
+
+`COURSE` is the course checkout path from [Lesson 03](03_app_ingress_and_tls.md#step-1--make-your-copy-of-the-app):
 
 ```bash
-# Prometheus port-forward from Lesson 02 running, for the monitoring checks
-bash ~/path/to/course_k3s/19_end_to_end_lab/labs/verify.sh --host "$HOST" --ca "$CA"
+[ -f "$COURSE/19_end_to_end_lab/labs/verify.sh" ] || echo "STOP: set COURSE first (export COURSE=/full/path/to/course_k3s)"
+bash "$COURSE"/19_end_to_end_lab/labs/verify.sh --host "$HOST" --ca "$CA"
 ```
 
 ```text
@@ -89,16 +91,31 @@ Get everything to PASS before you start breaking things. Run the script again af
 
 Each fault is one `sed` command in your app repository, then a commit and push. Plant **one fault at a time**, find the cause from the symptoms **before** you open the solution, fix it with `git revert`, and wait until `verify.sh` passes again.
 
+The routine has two separate blocks. Never paste them together: the fix block reverts whatever commit is at the top, so it must only run after the plant block has really committed a fault.
+
+**Plant** (after running the fault's `sed` command). The block stops if there is nothing to commit, for example because the `sed` did not match:
+
 ```bash
 cd ~/k3s-e2e-lab
-# plant (the sed command from the fault), then:
-git commit -am "fault N" && git push
-flux reconcile kustomization podinfo --with-source    # or wait about a minute
-
-# fix:
-git revert --no-edit HEAD && git push
-flux reconcile kustomization podinfo --with-source
+( git diff --quiet && { echo "STOP: nothing changed; run the fault's sed first"; exit 1; }
+  git commit -am "fault N" && git push || exit 1
+  kubectl annotate --overwrite gitrepository/e2e-lab -n flux-system reconcile.fluxcd.io/requestedAt="$(date +%s)"
+  echo "planted: $(git log -1 --format='%h %s')" )
 ```
+
+**Fix** (only after you found the cause). It refuses to revert anything that is not a `fault` commit:
+
+```bash
+cd ~/k3s-e2e-lab
+( case "$(git log -1 --format=%s)" in
+    fault*) ;;
+    *) echo "STOP: HEAD is not a fault commit: $(git log -1 --format=%s)"; exit 1 ;;
+  esac
+  git revert --no-edit HEAD && git push || exit 1
+  kubectl annotate --overwrite gitrepository/e2e-lab -n flux-system reconcile.fluxcd.io/requestedAt="$(date +%s)" )
+```
+
+With the `flux` CLI, `flux reconcile kustomization podinfo --with-source` does the same as the `kubectl annotate` line and waits for the result.
 
 A good habit for each fault: write down which `verify.sh` check failed first, and which command showed you the cause.
 
@@ -255,37 +272,58 @@ The same order is in [Module 15](../15_troubleshooting/02_common_problems.md), a
 
 ## Tear Down
 
-Remove the app through Flux first: deleting a Kustomization with `prune: true` deletes everything it created, including the dashboard ConfigMap in `monitoring`.
+Teardown has two parts. Part 1 removes only what this lab created and is always safe. Part 2 removes the shared platform and is opt-in.
+
+**Part 1: the lab app.** Remove it through Flux: deleting a Kustomization with `prune: true` deletes everything it created, including the dashboard ConfigMap in `monitoring`.
 
 ```bash
-# 1. App (Flux prunes the podinfo namespace and everything in it)
+# App (Flux prunes the podinfo namespace and everything in it)
 kubectl delete kustomization podinfo -n flux-system
-kubectl get ns podinfo -w                           # wait for NotFound
+kubectl wait --for=delete namespace/podinfo --timeout=3m
 kubectl delete gitrepository e2e-lab -n flux-system
 kubectl delete secret e2e-lab-git-auth -n flux-system --ignore-not-found
 
-# 2. Flux
-kubectl delete -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
-# or, with the CLI: flux uninstall
+# Lab CA issuers (COURSE is the course checkout path from Lesson 03)
+[ -f "$COURSE/19_end_to_end_lab/labs/platform-issuers.yaml" ] \
+  && kubectl delete -f "$COURSE"/19_end_to_end_lab/labs/platform-issuers.yaml --ignore-not-found \
+  || echo "set COURSE first, then delete platform-issuers.yaml"
 
-# 3. Monitoring (Helm does not remove CRDs or PVCs)
-helm uninstall kube-prometheus-stack -n monitoring
-kubectl delete namespace monitoring
-kubectl delete service kube-prometheus-stack-kubelet -n kube-system --ignore-not-found   # left behind by the operator
-kubectl get crd -o name | grep monitoring.coreos.com | xargs -r kubectl delete
-
-# 4. Lab CA and cert-manager
-kubectl delete -f ~/path/to/course_k3s/19_end_to_end_lab/labs/platform-issuers.yaml
-kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
-
-# 5. Leftovers outside the cluster
+# Leftovers outside the cluster
 rm -f "$CA"
-gh repo delete k3s-e2e-lab            # optional; asks for confirmation
 ```
 
 If you imported `lab-ca.crt` into a browser or your system trust store, **remove it now**. A trusted CA whose private key sat in a lab cluster is a standing risk.
 
-Skip steps 2-4 if other modules on this cluster still use cert-manager, Prometheus or Flux.
+To delete the Git repository too (optional): with `gh`, run `gh auth refresh -s delete_repo` once (the default login cannot delete repos), then `gh repo delete k3s-e2e-lab`; without `gh`, delete it in the web UI. If you want to redo the lab later, also run `git -C ~/k3s-e2e-lab remote remove origin`, or `gh repo create --source .` fails because `origin` already exists.
+
+**Part 2: the shared platform (opt-in).**
+
+> **Warning: this destroys the setups from earlier modules.** Flux, kube-prometheus-stack and cert-manager are shared. If you did Modules 07, 10 and 11 on this cluster, the block below deletes Module 11's Flux (and can prune what it deployed), Module 10's Prometheus and Grafana data, every ServiceMonitor and PrometheusRule, and every Certificate and Issuer in the cluster. Skip it unless you are done with the whole course on this cluster. If you installed cert-manager with Helm in Module 07, remove it with `helm uninstall` instead of the `kubectl delete -f` line.
+
+The block only runs after you set `CONFIRM=yes`, and it refuses to delete a Helm-installed cert-manager:
+
+```bash
+CONFIRM="no"       # change to yes to really delete the shared platform
+( [ "$CONFIRM" = yes ] || { echo "skipped: set CONFIRM=yes to delete Flux, monitoring and cert-manager"; exit 1; }
+
+  # Flux: prefer the CLI, it removes finalizers in the right order
+  if command -v flux >/dev/null; then flux uninstall --silent
+  else kubectl delete -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml --ignore-not-found
+  fi
+
+  # Monitoring (Helm does not remove CRDs or PVCs)
+  helm uninstall kube-prometheus-stack -n monitoring --ignore-not-found
+  kubectl delete namespace monitoring --ignore-not-found
+  kubectl delete service kube-prometheus-stack-kubelet -n kube-system --ignore-not-found   # left behind by the operator
+  kubectl get crd -o name | grep monitoring.coreos.com | xargs -r kubectl delete
+
+  # cert-manager
+  if helm status cert-manager -n cert-manager >/dev/null 2>&1; then
+    echo "cert-manager is a Helm release: run helm uninstall cert-manager -n cert-manager instead"
+  else
+    kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml --ignore-not-found
+  fi )
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

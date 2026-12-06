@@ -24,24 +24,28 @@ Options:
   --host <name>        App hostname, e.g. podinfo.192.168.1.10.sslip.io
   --ca <file>          The exported lab CA certificate (Lesson 02)
   --prometheus <url>   Prometheus base URL for the monitoring checks
-                       (default http://localhost:9090: run the port-forward
-                       from Lesson 02 first; the checks are skipped if it is
-                       not reachable)
+                       (default http://localhost:9090. If nothing answers
+                       there, the script starts its own temporary
+                       port-forward to kube-prometheus-stack and stops it
+                       again at exit)
   -h, --help           Show this help and exit
 
-Exit status: 0 if every check passed, 1 otherwise.
+Exit status: 0 if every check passed, 1 if any check failed, 2 if no check
+failed but some were skipped (the result is INCOMPLETE, not a pass).
 EOF
 }
 
 HOST=""
 CA=""
 PROM="http://localhost:9090"
+PROM_SET=0
+PF_PID=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --host) HOST="${2:-}"; shift 2 ;;
     --ca) CA="${2:-}"; shift 2 ;;
-    --prometheus) PROM="${2:-}"; shift 2 ;;
+    --prometheus) PROM="${2:-}"; PROM_SET=1; shift 2 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
@@ -174,6 +178,17 @@ else
 fi
 
 section "Monitoring"
+if [[ $PROM_SET -eq 0 ]] && ! curl -fs -m 5 -o /dev/null "${PROM}/-/ready"; then
+  # No port-forward running (the ones from Lesson 02 are often gone by now):
+  # start a temporary one and stop it when the script exits.
+  kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null 2>&1 &
+  PF_PID=$!
+  trap 'kill "$PF_PID" 2>/dev/null || true' EXIT
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    curl -fs -m 2 -o /dev/null "${PROM}/-/ready" && break
+    sleep 1
+  done
+fi
 if curl -fs -m 5 -o /dev/null "${PROM}/-/ready"; then
   q() { curl -s -m 10 "${PROM}/api/v1/query" --data-urlencode "query=$1"; }
   up="$(q 'sum(up{namespace="podinfo",job="podinfo"})' || true)"
@@ -205,4 +220,10 @@ check "Grafana dashboard ConfigMap exists" "app/dashboard-configmap.yaml, namesp
   kubectl get configmap podinfo-dashboard -n monitoring
 
 printf '\n== Summary ==\n  %s passed, %s failed, %s skipped\n' "$PASS" "$FAIL" "$SKIP"
-[[ $FAIL -eq 0 ]]
+if [[ $FAIL -gt 0 ]]; then
+  exit 1
+elif [[ $SKIP -gt 0 ]]; then
+  echo "  ${YELLOW}INCOMPLETE${RESET}: $SKIP check(s) skipped, so this is NOT a pass. Fix the SKIP lines above and run again."
+  exit 2
+fi
+exit 0

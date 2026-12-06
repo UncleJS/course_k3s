@@ -37,24 +37,50 @@ From this lesson on, the cluster follows Git. You do not run `kubectl apply` on 
 
 ## Step 1 — Put the App in Git
 
-Turn the copy from Lesson 03 (with your hostname in it) into a repository. The examples use GitHub and the `gh` CLI; any Git host that the cluster can reach works.
+Turn the copy from Lesson 03 (with your hostname in it) into a repository. You need an account on a Git host that the cluster can reach (GitHub, GitLab, Gitea, ...). On a fresh VM, install `git` and set your identity first, or `git commit` fails:
 
 ```bash
+command -v git >/dev/null || sudo dnf install -y git
+git config --global user.name  >/dev/null || git config --global user.name  "Your Name"
+git config --global user.email >/dev/null || git config --global user.email "you@example.com"
+
 cd ~/k3s-e2e-lab
 git init -b main
 git add app/
 git commit -m "Add podinfo app for the k3s end-to-end lab"
+```
 
-# Public is simplest for a lab: Flux needs no credentials.
-gh repo create k3s-e2e-lab --public --source . --push
+Then create the remote repository and push. Choose ONE of the two blocks. Public is simplest for a lab: Flux needs no credentials.
+
+**Choose ONE — A: GitHub with the `gh` CLI.** Install `gh` from the [GitHub CLI repo for RHEL](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) and run `gh auth login` first.
+
+```bash
+command -v gh >/dev/null || { echo "install gh and run: gh auth login"; false; } && \
+  gh repo create k3s-e2e-lab --public --source . --push && \
+  REPO_URL=$(gh repo view --json url -q .url)
+echo "REPO_URL=${REPO_URL:-NOT SET}"
+```
+
+**Choose ONE — B: any Git host, without `gh`.** Create an empty public repository named `k3s-e2e-lab` in the web UI, then set its HTTPS URL here:
+
+```bash
+REPO_URL="REPLACE_ME"     # e.g. https://github.com/you/k3s-e2e-lab
+if [ "$REPO_URL" = REPLACE_ME ]; then
+  echo "set REPO_URL first"
+else
+  git remote add origin "$REPO_URL" 2>/dev/null || git remote set-url origin "$REPO_URL"
+  git push -u origin main
+fi
 ```
 
 > **Private repository?** Create a fine-grained access token with read-only access to *Contents* of this one repository, then store it in the cluster (never in Git):
 >
 > ```bash
+> read -rsp "Git token: " GIT_TOKEN; echo
 > kubectl create secret generic e2e-lab-git-auth -n flux-system \
 >   --from-literal=username=git \
->   --from-literal=password=<token>
+>   --from-literal=password="$GIT_TOKEN"
+> unset GIT_TOKEN
 > ```
 >
 > and uncomment `secretRef` in `flux-sync.yaml`. For SSH deploy keys, see [Module 11, Lesson 02](../11_gitops/02_flux_install_and_setup.md).
@@ -67,14 +93,19 @@ gh repo create k3s-e2e-lab --public --source . --push
 
 Copy the sync file and set your repository URL. It stays outside `app/`: it tells Flux where the app is, so it cannot itself be delivered by that same sync.
 
-```bash
-cp ~/path/to/course_k3s/19_end_to_end_lab/labs/flux-sync.yaml ~/k3s-e2e-lab/
-cd ~/k3s-e2e-lab
-REPO_URL=$(gh repo view --json url -q .url)          # e.g. https://github.com/you/k3s-e2e-lab
-sed -i "s|https://github.com/PLACEHOLDER_ORG/k3s-e2e-lab|${REPO_URL}|" flux-sync.yaml
-grep -n 'url:' flux-sync.yaml
+`COURSE` is the course checkout path you saved in [Lesson 03](03_app_ingress_and_tls.md#step-1--make-your-copy-of-the-app), and `REPO_URL` comes from Step 1. The block stops if either is missing:
 
-kubectl apply -f flux-sync.yaml
+```bash
+cd ~/k3s-e2e-lab
+REPO_URL=${REPO_URL:-$(git remote get-url origin 2>/dev/null)}   # e.g. https://github.com/you/k3s-e2e-lab
+if [ -f "$COURSE/19_end_to_end_lab/labs/flux-sync.yaml" ] && [ -n "$REPO_URL" ]; then
+  cp "$COURSE"/19_end_to_end_lab/labs/flux-sync.yaml ~/k3s-e2e-lab/
+  sed -i "s|https://github.com/PLACEHOLDER_ORG/k3s-e2e-lab|${REPO_URL}|" flux-sync.yaml
+  grep -n 'url:' flux-sync.yaml
+  kubectl apply -f flux-sync.yaml
+else
+  echo "STOP: set COURSE (Lesson 03) and REPO_URL (Step 1) first"
+fi
 ```
 
 Key settings in the `Kustomization`:
@@ -96,8 +127,12 @@ The `GitRepository` polls every minute. Add a webhook receiver ([Module 11, Less
 ## Step 3 — Watch the First Reconcile
 
 ```bash
-kubectl get gitrepository,kustomization -n flux-system -w
+kubectl -n flux-system wait --for=condition=Ready gitrepository/e2e-lab --timeout=3m
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl get gitrepository,kustomization -n flux-system
 ```
+
+To follow it live instead, run `kubectl get gitrepository,kustomization -n flux-system -w` on its own and press Ctrl-C when it shows `True`.
 
 ```text
 NAME                                             URL                                      READY   STATUS
@@ -143,12 +178,13 @@ git commit -am "podinfo: new message, 3 replicas"
 git push
 ```
 
-Watch it arrive (at most about a minute, or trigger it now):
+Wait for it to arrive (at most about a minute). With the `flux` CLI you can trigger it now with `flux reconcile kustomization podinfo --with-source`.
 
 ```bash
-flux reconcile kustomization podinfo --with-source      # optional, with the CLI
-kubectl get kustomization podinfo -n flux-system -w     # new revision, then Ready
-kubectl get pods -n podinfo -w                          # a rolling update to 3 pods
+sleep 70                                                # the GitRepository polls every minute
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl -n podinfo rollout status deploy/podinfo --timeout=180s   # a rolling update to 3 pods
+kubectl get pods -n podinfo
 curl -s --cacert "$CA" "https://${HOST}/" | grep message
 # "message": "Shipped with git push",
 ```
@@ -226,10 +262,11 @@ kubectl get deploy podinfo -n podinfo          # 1 replica
 At the next reconcile Flux applies Git again. Force it instead of waiting up to 10 minutes:
 
 ```bash
-flux reconcile kustomization podinfo
-# or, without the CLI:
+# Works without the flux CLI (with it: flux reconcile kustomization podinfo)
 kubectl annotate --overwrite kustomization/podinfo -n flux-system \
   reconcile.fluxcd.io/requestedAt="$(date +%s)"
+sleep 20
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
 
 kubectl get deploy podinfo -n podinfo          # back to the replica count in Git
 kubectl get networkpolicy -n podinfo           # allow-prometheus-scrape is back
@@ -250,7 +287,8 @@ sed -i '/- pdb.yaml/d' app/kustomization.yaml
 git rm -q app/pdb.yaml
 git commit -am "podinfo: drop the PDB"         # -a: also commit the kustomization.yaml edit
 git push
-flux reconcile kustomization podinfo --with-source
+sleep 70                              # or: flux reconcile kustomization podinfo --with-source
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
 kubectl get pdb -n podinfo            # No resources found
 ```
 

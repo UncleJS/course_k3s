@@ -177,9 +177,9 @@ About 2 requests per second take 2 s, against a probe baseline of under 1 reques
 To take podinfo down, you must stop Flux from undoing it. That is the drift correction from Lesson 04 working against you:
 
 ```bash
-flux suspend kustomization podinfo
-# without the CLI:
-# kubectl patch kustomization podinfo -n flux-system --type=merge -p '{"spec":{"suspend":true}}'
+# Works without the flux CLI (with it: flux suspend kustomization podinfo)
+kubectl patch kustomization podinfo -n flux-system --type=merge -p '{"spec":{"suspend":true}}'
+kubectl get kustomization podinfo -n flux-system -o jsonpath='{.spec.suspend}{"\n"}'   # true
 
 kubectl scale deploy/podinfo -n podinfo --replicas=0
 ```
@@ -187,14 +187,16 @@ kubectl scale deploy/podinfo -n podinfo --replicas=0
 Within about 3 minutes `PodinfoDown` is Firing (severity `critical`), and the dashboard's "Healthy targets" shows no data. Then bring it back through Flux:
 
 ```bash
-flux resume kustomization podinfo
-# without the CLI:
-# kubectl patch kustomization podinfo -n flux-system --type=merge -p '{"spec":{"suspend":false}}'
-
-kubectl get pods -n podinfo -w       # replicas restored from Git, alert resolves
+# Works without the flux CLI (with it: flux resume kustomization podinfo)
+kubectl patch kustomization podinfo -n flux-system --type=merge -p '{"spec":{"suspend":false}}'
+kubectl annotate --overwrite kustomization/podinfo -n flux-system reconcile.fluxcd.io/requestedAt="$(date +%s)"
+sleep 20
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl -n podinfo rollout status deploy/podinfo --timeout=180s   # replicas restored from Git
+kubectl get pods -n podinfo                                       # the alert resolves within minutes
 ```
 
-> **Lesson learned:** a suspended Kustomization is itself a risk. If someone forgets `flux resume`, the cluster stops following Git without any error. `flux get kustomizations` shows `SUSPENDED True`; check it after every incident.
+> **Lesson learned:** a suspended Kustomization is itself a risk. If someone forgets to resume it, the cluster stops following Git without any error. `flux get kustomizations` shows `SUSPENDED True` (without the CLI: `kubectl get kustomization -n flux-system -o custom-columns=NAME:.metadata.name,SUSPENDED:.spec.suspend`); check it after every incident.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -239,7 +241,7 @@ Before the final lesson, [Lesson 06](06_verify_break_and_teardown.md):
 - [ ] Prometheus shows one `UP` target per podinfo pod.
 - [ ] The "podinfo (e2e lab)" dashboard shows data in every panel.
 - [ ] `PodinfoHighErrorRate`, `PodinfoHighLatency` and `PodinfoDown` each reached **Firing** and then resolved.
-- [ ] The Kustomization is resumed: `flux get kustomizations` shows `SUSPENDED False`.
+- [ ] The Kustomization is resumed: `flux get kustomizations` shows `SUSPENDED False` (or `kubectl get kustomization podinfo -n flux-system -o jsonpath='{.spec.suspend}'` prints `false`).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

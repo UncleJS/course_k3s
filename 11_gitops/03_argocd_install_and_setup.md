@@ -249,6 +249,8 @@ The `ignoreDifferences` field is frequently overlooked but critical for real-wor
 
 ## Installing ArgoCD via Helm
 
+> **4 GB node:** Argo CD needs about 0.6-1.0 GB with the values file below (more without it). Uninstall Flux (Lesson 02, `flux uninstall --silent`) and kube-prometheus-stack (Module 10) before you install it. See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
+
 ### Add the Helm repo
 
 ```bash
@@ -259,10 +261,14 @@ helm repo update
 ### Create the namespace
 
 ```bash
-kubectl create namespace argocd
+kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 ### Install
+
+There are two ways to install. **Choose ONE**; running both would try to install the release `argocd` twice. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
+
+**With `--set` flags (choose ONE):**
 
 ```bash
 # --version pins the chart: argo-cd chart 10.20.4 = Argo CD v3.6.4
@@ -274,10 +280,10 @@ helm install argocd argo/argo-cd \
   --set server.service.nodePortHttps=30443
 ```
 
-Or with a values file:
+**With a values file (choose ONE), recommended on a 4 GB node** because it sets resource requests and limits. Note that `server.insecure: true` makes argocd-server speak plain HTTP; use `--plaintext` instead of `--insecure` with `argocd login` then. The block writes the file, then installs:
 
-```yaml
-# argocd-values.yaml
+```bash
+cat > argocd-values.yaml <<'EOF'
 server:
   service:
     type: NodePort
@@ -330,9 +336,8 @@ redis:
     limits:
       cpu: 100m
       memory: 64Mi
-```
+EOF
 
-```bash
 helm install argocd argo/argo-cd \
   --namespace argocd \
   --version 10.20.4 \
@@ -447,22 +452,36 @@ Login with username `admin` and the decoded password.
 
 ### Change the password
 
-After first login, change the password via the CLI:
+This needs the `argocd` CLI: [install it](#install-the-cli) first. Set your new password on the first line. The initial secret is only deleted if the login and the password change both succeed, so you can't lose the only copy of the password.
 
 ```bash
-# Login first
-argocd login localhost:8080 \
-  --username admin \
-  --password $(kubectl get secret argocd-initial-admin-secret -n argocd -o jsonpath="{.data.password}" | base64 -d) \
-  --insecure
+NEW_PW="REPLACE_ME"
+ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
+  -o jsonpath="{.data.password}" | base64 -d)
 
-# Update password
-argocd account update-password \
-  --current-password $(kubectl get secret argocd-initial-admin-secret -n argocd -o jsonpath="{.data.password}" | base64 -d) \
-  --new-password "new-secure-password-here"
+# Port-forward in the background (stop it later with: kill %1)
+kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
+sleep 3
 
-# Delete the initial password secret
-kubectl delete secret argocd-initial-admin-secret -n argocd
+if [ "$NEW_PW" = REPLACE_ME ]; then
+  echo "set NEW_PW first"
+elif ! command -v argocd >/dev/null; then
+  echo "install the argocd CLI first"
+else
+  # (values-file install with server.insecure: true: use --plaintext instead of --insecure)
+  argocd login localhost:8080 --username admin --password "$ARGOCD_PW" --insecure &&
+  argocd account update-password --current-password "$ARGOCD_PW" --new-password "$NEW_PW" &&
+  kubectl delete secret argocd-initial-admin-secret -n argocd
+fi
+```
+
+**Lost the admin password?** Remove the stored hash and restart argocd-server; it then generates a new initial password in `argocd-initial-admin-secret`:
+
+```bash
+kubectl -n argocd patch secret argocd-secret \
+  -p '{"data": {"admin.password": null, "admin.passwordMtime": null}}'
+kubectl -n argocd rollout restart deployment/argocd-server
+kubectl -n argocd rollout status deployment/argocd-server --timeout=180s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -647,19 +666,21 @@ Custom health checks can be written in Lua.
 curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/download/v3.6.4/argocd-linux-amd64
 chmod +x argocd
 sudo mv argocd /usr/local/bin/
-
-# macOS
-brew install argocd
+argocd version --client
 ```
 
 ### Authentication
 
 ```bash
-# Login
-argocd login argocd.example.com --username admin --password <password>
+# The password: the initial one (if not changed yet) or the one you set
+ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
+  -o jsonpath="{.data.password}" | base64 -d)
+
+# Login through an Ingress (replace the host with yours)
+argocd login argocd.example.com --username admin --password "$ARGOCD_PW"
 
 # Login with port-forward
-argocd login localhost:8080 --insecure --username admin --password <password>
+argocd login localhost:8080 --insecure --username admin --password "$ARGOCD_PW"
 
 # Logout
 argocd logout argocd.example.com
@@ -709,8 +730,9 @@ argocd repo list
 # List clusters ArgoCD manages
 argocd cluster list
 
-# Add an external cluster
-argocd cluster add <context-name-from-kubeconfig>
+# Add an external cluster: use a context name from `kubectl config get-contexts`
+CONTEXT="REPLACE_ME"
+if [ "$CONTEXT" = REPLACE_ME ]; then echo "set CONTEXT first"; else argocd cluster add "$CONTEXT"; fi
 ```
 
 ### Viewing logs and events
@@ -730,38 +752,46 @@ argocd app logs nginx-demo --kind Pod --name nginx-xxxx
 ## Lab
 
 ```bash
-# 1. Install ArgoCD
+# 1. Install ArgoCD (skipped if you already installed it above)
 helm repo add argo https://argoproj.github.io/argo-helm
 helm repo update
-kubectl create namespace argocd
-helm install argocd argo/argo-cd \
-  --namespace argocd \
-  --version 10.20.4 \
-  --set server.service.type=NodePort \
-  --set server.service.nodePortHttps=30443
+helm status argocd -n argocd >/dev/null 2>&1 || \
+  helm install argocd argo/argo-cd \
+    --namespace argocd \
+    --create-namespace \
+    --version 10.20.4 \
+    --set server.service.type=NodePort \
+    --set server.service.nodePortHttps=30443
 
 # 2. Wait for pods to be ready
-kubectl rollout status deployment/argocd-server -n argocd
+kubectl rollout status deployment/argocd-server -n argocd --timeout=300s
 
-# 3. Get admin password
-kubectl get secret argocd-initial-admin-secret -n argocd \
-  -o jsonpath="{.data.password}" | base64 -d
-echo
+# 3. Install the argocd CLI if it is missing (see "Install the CLI" above)
+command -v argocd >/dev/null || {
+  curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/download/v3.6.4/argocd-linux-amd64
+  chmod +x argocd && sudo mv argocd /usr/local/bin/
+}
 
-# 4. Port-forward and login
-kubectl port-forward svc/argocd-server -n argocd 8080:443 &
+# 4. Get the admin password. If you already changed it, set ARGOCD_PW to
+#    your new password instead.
+ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
+  -o jsonpath="{.data.password}" | base64 -d)
+
+# 5. Port-forward and login (with the values-file install, use --plaintext instead of --insecure)
+kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
+sleep 3
 argocd login localhost:8080 \
   --username admin \
-  --password <password-from-step-3> \
+  --password "$ARGOCD_PW" \
   --insecure
 
-# 5. Apply the lab Application from labs/argocd-application.yaml
+# 6. Apply the lab Application from labs/argocd-application.yaml
 kubectl apply -f labs/argocd-application.yaml
 
-# 6. Wait for sync and health (`argocd app get` has no --watch flag)
+# 7. Wait for sync and health (`argocd app get` has no --watch flag)
 argocd app wait podinfo-helm-demo --sync --health --timeout 300
 
-# 7. Check health
+# 8. Check health
 argocd app list
 kubectl get pods -n podinfo   # podinfo listens on 9898
 ```

@@ -78,13 +78,15 @@ Throughout this lesson we migrate **"Taskr"** — a task-management web app with
 
 | Component | Technology | Docker setup |
 |---|---|---|
-| Web frontend + API | Node.js 26 | Docker Compose service with `build:` |
+| Web frontend + API | podinfo 6.17.0 (stands in for your own app; port 9898) | Docker Compose service (`build:` shown commented out) |
 | Database | PostgreSQL 18 | Docker Compose with named volume `pgdata` |
 | Cache / session store | Redis 8 | Docker Compose with named volume `redis_data` |
 | Reverse proxy | Nginx | Docker Compose with port 443 bind |
 | Data volumes | `taskr_pgdata` / `taskr_redis_data` | Docker named volumes in `/var/lib/docker/volumes/` |
 
 The Compose file used in this walkthrough is `labs/docker-compose-example.yml`. The target k3s manifests are in `labs/docker-compose-to-k3s.yaml`.
+
+> **Why podinfo?** A real migration moves *your* image. So that every block here runs as written, the web tier is the public [podinfo](https://github.com/stefanprodan/podinfo) image (`ghcr.io/stefanprodan/podinfo:6.17.0`): it listens on port 9898, serves `/healthz` and `/readyz`, and really stores data in Redis through its `/cache/KEY` API. PostgreSQL holds a small `tasks` table created by the migration Job, so the data-migration steps move real rows. Phase 2 (building and pushing images) shows how you would ship your own image; the guarded commands there need your registry details.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -131,7 +133,7 @@ Run this script to capture a complete inventory of your running Docker workload 
 # docker-inventory.sh — capture everything about the running Docker setup
 set -euo pipefail
 
-OUTDIR="./docker-inventory-$(date +%Y%m%d-%H%M%S)"
+OUTDIR="./docker-inventory-$(date -u +%Y%m%d-%H%M%S)"
 mkdir -p "$OUTDIR"
 
 echo "=== Docker version ===" | tee "$OUTDIR/info.txt"
@@ -184,9 +186,6 @@ sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kom
   -o /usr/local/bin/kompose
 sudo chmod +x /usr/local/bin/kompose
 
-# Or on macOS
-brew install kompose
-
 # Convert docker-compose.yml to k8s manifests
 kompose convert -f docker-compose.yml -o ./k8s-generated/
 
@@ -233,23 +232,36 @@ flowchart TD
 
 Docker Compose files often use `build:` to build images locally. For k3s, all images must come from a registry.
 
+This is how you ship **your own** image. The lab uses the public podinfo image, so you can skip this block unless you have an app with a Dockerfile and a registry account. Set the three values first; the block stops if any is still `REPLACE_ME`.
+
 ```bash
+GHCR_ORG="REPLACE_ME"     # your GitHub user or org
+GITHUB_USER="REPLACE_ME"  # your GitHub login
+APP_DIR="REPLACE_ME"      # folder that holds your Dockerfile, e.g. ./web
+for v in GHCR_ORG GITHUB_USER APP_DIR; do
+  [ "${!v}" = "REPLACE_ME" ] && { echo "Set $v first"; return 1 2>/dev/null || exit 1; }
+done
+# token with write:packages scope; read without echoing it
+read -rsp "GHCR token: " GHCR_TOKEN; echo
+
 # Step 1: Create a multi-arch builder (once per machine)
-docker buildx create --name taskr-builder --driver docker-container --bootstrap
+docker buildx inspect taskr-builder >/dev/null 2>&1 || \
+  docker buildx create --name taskr-builder --driver docker-container --bootstrap
 docker buildx use taskr-builder
 
 # Step 2: Login to registry
-echo $GHCR_TOKEN | docker login ghcr.io -u $GITHUB_USER --password-stdin
+echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
+unset GHCR_TOKEN
 
 # Step 3: Build and push the web image
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
-  --tag ghcr.io/myorg/taskr-web:1.0.0 \
+  --tag "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" \
   --push \
-  ./web/
+  "$APP_DIR"
 
 # Step 4: Verify the push
-docker buildx imagetools inspect ghcr.io/myorg/taskr-web:1.0.0
+docker buildx imagetools inspect "ghcr.io/$GHCR_ORG/taskr-web:1.0.0"
 ```
 
 ```bash
@@ -257,7 +269,7 @@ docker buildx imagetools inspect ghcr.io/myorg/taskr-web:1.0.0
 #!/usr/bin/env bash
 set -euo pipefail
 
-REGISTRY=${REGISTRY:-ghcr.io/myorg}
+REGISTRY=${REGISTRY:?set REGISTRY, e.g. ghcr.io/your-org}
 TAG=${TAG:-$(git describe --tags --always --dirty)}
 PLATFORMS=${PLATFORMS:-linux/amd64,linux/arm64}
 
@@ -338,6 +350,8 @@ jobs:
 
 ## Phase 3: Write Kubernetes Manifests
 
+> **Did Module 16 on this cluster?** Its `taskr` namespace holds a StatefulSet `postgres` with a different volume layout, and a StatefulSet's `volumeClaimTemplates` cannot be changed in place. Delete it first with the guarded block at the start of the [Lesson 02 lab](02_compose_to_k3s.md#lab).
+
 ### Namespace and RBAC
 
 ```yaml
@@ -355,8 +369,10 @@ kind: ServiceAccount
 metadata:
   name: taskr-web
   namespace: taskr
-imagePullSecrets:
-  - name: ghcr-pull
+# podinfo is public, so no pull secret is needed. For your own private image,
+# create the "ghcr-pull" docker-registry Secret and uncomment:
+# imagePullSecrets:
+#   - name: ghcr-pull
 ```
 
 ### Secrets with SealedSecrets
@@ -364,12 +380,19 @@ imagePullSecrets:
 Never commit plain Kubernetes Secrets to git. Use SealedSecrets (or SOPS) to encrypt them.
 
 ```bash
-# Install SealedSecrets controller in k3s
-kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
+# SealedSecrets controller: already installed with Helm in Module 09.
+# Do NOT apply the upstream controller.yaml on top: it clashes with the Helm
+# release (immutable Deployment selector, broken Helm ownership). Verify it:
+kubectl -n kube-system get deploy sealed-secrets-controller
 
-# Install kubeseal CLI
-brew install kubeseal   # macOS
-# or: https://github.com/bitnami-labs/sealed-secrets/releases
+# kubeseal CLI (skip if you installed it in Module 09)
+# pinned release; newer: https://github.com/bitnami-labs/sealed-secrets/releases
+command -v kubeseal >/dev/null || \
+  curl -fsSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz \
+  | sudo tar -xz -C /usr/local/bin kubeseal
+
+# The overlay folders the sealed files go into (layout: Phase 4)
+mkdir -p k8s/base k8s/overlays/production k8s/overlays/staging
 
 # Create a plain Secret (not committed).
 # Set -n: kubeseal binds the sealed data to this namespace (strict scope),
@@ -418,15 +441,15 @@ metadata:
   name: taskr-config
   namespace: taskr
 data:
-  NODE_ENV: "production"
-  PORT: "3000"
-  DATABASE_HOST: "postgres"
-  DATABASE_PORT: "5432"
-  DATABASE_NAME: "taskr"
-  DATABASE_USER: "taskr"
-  REDIS_HOST: "redis"
-  REDIS_PORT: "6379"
-  LOG_LEVEL: "info"
+  # podinfo settings (web tier)
+  PODINFO_PORT: "9898"
+  PODINFO_LEVEL: "info"
+  PODINFO_UI_MESSAGE: "taskr on k3s"
+  # standard libpq variables, read by psql in the migration Job
+  PGHOST: "postgres"
+  PGPORT: "5432"
+  PGDATABASE: "taskr"
+  PGUSER: "taskr"
 ```
 
 ### PostgreSQL StatefulSet
@@ -550,7 +573,8 @@ spec:
             - containerPort: 6379
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              # --requirepass is set, so authenticate; a bare `redis-cli ping` gets NOAUTH
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
             initialDelaySeconds: 10
             periodSeconds: 10
           volumeMounts:
@@ -618,63 +642,51 @@ spec:
       serviceAccountName: taskr-web
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
+        runAsUser: 100       # podinfo's "app" user
+        runAsGroup: 101
       initContainers:
-        - name: wait-for-postgres
-          image: postgres:18-alpine
-          command:
-            - sh
-            - -c
-            - until pg_isready -h postgres -p 5432 -U taskr; do sleep 2; done
+        # podinfo talks only to redis, so it waits only for redis
         - name: wait-for-redis
           image: redis:8-alpine
           command:
             - sh
             - -c
-            - until redis-cli -h redis -a $REDIS_PASSWORD ping | grep -q PONG; do sleep 2; done
+            - until redis-cli -h redis ping | grep -q PONG; do sleep 2; done
           env:
-            - name: REDIS_PASSWORD
+            - name: REDISCLI_AUTH          # redis-cli reads the password from here
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
                   key: redis-password
       containers:
         - name: web
-          image: ghcr.io/myorg/taskr-web:1.0.0
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
                 name: taskr-config
           env:
-            - name: DATABASE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: postgres-password
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
                   key: redis-password
-            - name: SECRET_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: app-secret-key
+            # $(VAR) expands an env var defined earlier in this list
+            - name: PODINFO_CACHE_SERVER
+              value: "tcp://:$(REDIS_PASSWORD)@redis:6379"
           ports:
-            - containerPort: 3000
+            - containerPort: 9898
           livenessProbe:
             httpGet:
-              path: /health
-              port: 3000
-            initialDelaySeconds: 15
+              path: /healthz
+              port: 9898
+            initialDelaySeconds: 5
             periodSeconds: 20
           readinessProbe:
             httpGet:
-              path: /ready
-              port: 3000
-            initialDelaySeconds: 5
+              path: /readyz
+              port: 9898
+            initialDelaySeconds: 3
             periodSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
@@ -684,14 +696,18 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: data           # podinfo's --data-path
+              mountPath: /data
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
-              memory: 512Mi
+              memory: 256Mi
       volumes:
         - name: tmp
+          emptyDir: {}
+        - name: data
           emptyDir: {}
 ---
 apiVersion: v1
@@ -703,7 +719,8 @@ spec:
   selector:
     app: taskr-web
   ports:
-    - port: 3000
+    - port: 9898
+      targetPort: 9898
 ```
 
 ### Ingress
@@ -718,7 +735,7 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    cert-manager.io/cluster-issuer: letsencrypt   # cert-manager issues the cert (bundled Traefik has no ACME resolver)
+    cert-manager.io/cluster-issuer: letsencrypt-staging   # Module 07 issuer; host must be a real domain you control (bundled Traefik has no ACME resolver)
 spec:
   ingressClassName: traefik
   rules:
@@ -731,7 +748,7 @@ spec:
               service:
                 name: taskr-web
                 port:
-                  number: 3000
+                  number: 9898
   tls:
     - hosts:
         - taskr.example.com
@@ -761,11 +778,12 @@ spec:
         - port: 53
           protocol: TCP
 ---
-# 2. Allow web and the migration Job → postgres (receiving side)
+# 2. Allow the migration Job → postgres (receiving side).
+#    podinfo never talks to postgres; a real app that does would be added here.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-web-to-postgres
+  name: allow-migrate-to-postgres
   namespace: taskr
 spec:
   podSelector:
@@ -774,9 +792,6 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        - podSelector:
-            matchLabels:
-              app: taskr-web
         - podSelector:
             matchLabels:
               app: taskr-migrate
@@ -804,7 +819,7 @@ spec:
         - port: 6379
           protocol: TCP
 ---
-# 4. Allow web egress → postgres and redis (sending side).
+# 4. Allow web egress → redis (sending side).
 #    default-deny-all blocks Egress too, so both ends need an allow.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -817,13 +832,6 @@ spec:
       app: taskr-web
   policyTypes: [Egress]
   egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: postgres
-      ports:
-        - port: 5432
-          protocol: TCP
     - to:
         - podSelector:
             matchLabels:
@@ -869,11 +877,11 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
       ports:
-        - port: 3000
+        - port: 9898
           protocol: TCP
 ```
 
-> **Egress needs both ends.** With `Egress` in the default-deny policy, a connection works only if the sender may send and the receiver may accept. That is why web has an egress policy (4) as well as the ingress policies on postgres and redis (2, 3). The migration Job below carries the label `app: taskr-migrate` so policies 2 and 5 match it.
+> **Egress needs both ends.** With `Egress` in the default-deny policy, a connection works only if the sender may send and the receiver may accept. That is why web has an egress policy (4) as well as the ingress policy on redis (3). The migration Job below carries the label `app: taskr-migrate` so policies 2 and 5 match it.
 
 ### Database Migration Job
 
@@ -900,14 +908,25 @@ spec:
             - -c
             - until pg_isready -h postgres -p 5432 -U taskr; do sleep 2; done
       containers:
+        # Your app would run its own migration tool here (for example
+        # "node scripts/migrate.js" in your image). With podinfo as the web
+        # tier, psql creates the tasks table; IF NOT EXISTS makes it re-runnable.
         - name: migrate
-          image: ghcr.io/myorg/taskr-web:1.0.0
-          command: ["node", "scripts/migrate.js"]
+          image: postgres:18-alpine
+          command:
+            - psql
+            - -v
+            - ON_ERROR_STOP=1
+            - -c
+            - >-
+              CREATE TABLE IF NOT EXISTS tasks (
+              id SERIAL PRIMARY KEY, title TEXT NOT NULL,
+              done BOOLEAN NOT NULL DEFAULT false);
           envFrom:
             - configMapRef:
-                name: taskr-config
+                name: taskr-config     # PGHOST, PGPORT, PGDATABASE, PGUSER
           env:
-            - name: DATABASE_PASSWORD
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
@@ -975,8 +994,9 @@ resources:
 patches:
   - path: patch-web-staging.yaml
 images:
-  - name: ghcr.io/myorg/taskr-web
-    newTag: "1.0.0-rc1"
+  # your own app would be e.g. ghcr.io/your-org/taskr-web with a release-candidate tag
+  - name: ghcr.io/stefanprodan/podinfo
+    newTag: "6.17.0"
 ```
 
 ```yaml
@@ -989,19 +1009,50 @@ spec:
   replicas: 1   # single replica in staging
 ```
 
-```bash
-# Deploy to staging
-kubectl apply -k k8s/overlays/staging/
+The production overlay mirrors staging, with the production namespace and replica count:
 
-# Run smoke tests against staging
-kubectl port-forward svc/taskr-web 8080:3000 -n taskr-staging &
+```yaml
+# k8s/overlays/production/kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: taskr
+resources:
+  - ../../base
+  - sealedsecret-taskr.yaml
+patches:
+  - path: patch-web-prod.yaml
+images:
+  - name: ghcr.io/stefanprodan/podinfo
+    newTag: "6.17.0"   # promote the tag that passed staging
+```
+
+```yaml
+# k8s/overlays/production/patch-web-prod.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: taskr-web
+spec:
+  replicas: 2
+```
+
+```bash
+# Deploy to staging (build first: fails early if a file in the layout is missing)
+kubectl kustomize k8s/overlays/staging/ >/dev/null && \
+  kubectl apply -k k8s/overlays/staging/
+kubectl rollout status deployment/taskr-web -n taskr-staging --timeout=180s
+
+# Run smoke tests against staging (local port 18080 avoids clashes)
+kubectl port-forward svc/taskr-web 18080:9898 -n taskr-staging >/dev/null &
 PF_PID=$!
 sleep 3   # give the port-forward a moment to start
-curl -f http://localhost:8080/health
+curl -f http://localhost:18080/healthz
+curl -f http://localhost:18080/readyz
 kill "$PF_PID"
 
 # If staging passes, promote to production
-kubectl apply -k k8s/overlays/production/
+kubectl kustomize k8s/overlays/production/ >/dev/null && \
+  kubectl apply -k k8s/overlays/production/
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1044,11 +1095,16 @@ docker volume inspect taskr_pgdata
 
 # Method 1: pg_dump (recommended — clean, version-independent)
 # Get the postgres container name/ID
-PG_CONTAINER=$(docker ps --filter "name=postgres" --format "{{.Names}}" | head -1)
+# (the Compose service is "db"; run this in the folder with docker-compose.yml)
+PG_CONTAINER=$(docker compose -f docker-compose.yml ps -q db)
+[ -n "$PG_CONTAINER" ] || echo "STOP: the db container is not running"
 
-# Dump the database
-docker exec -e PGPASSWORD="$PG_PASSWORD" "$PG_CONTAINER" \
-  pg_dump -U taskr -d taskr --no-owner --no-acl -F plain \
+# Dump the database. Inside the official postgres image, connections over
+# the local socket are trusted, so no password is needed.
+# --clean --if-exists: the k3s database already has the tasks table (the
+# migration Job created it), so the dump drops and recreates it.
+docker exec "$PG_CONTAINER" \
+  pg_dump -U taskr -d taskr --no-owner --no-acl --clean --if-exists -F plain \
   > /tmp/taskr-dump.sql
 
 echo "Dump size: $(du -sh /tmp/taskr-dump.sql)"
@@ -1065,15 +1121,16 @@ kubectl cp /tmp/taskr-dump.sql taskr/postgres-0:/tmp/taskr-dump.sql
 # Restore (scale web to 0 first to prevent writes during restore)
 kubectl scale deployment taskr-web --replicas=0 -n taskr
 
+# postgres:18-alpine has no bash: use sh. The socket is trusted in the pod too.
 kubectl exec -n taskr postgres-0 -- \
-  bash -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -U taskr -d taskr < /tmp/taskr-dump.sql'
+  sh -c 'psql -v ON_ERROR_STOP=1 -U taskr -d taskr --single-transaction < /tmp/taskr-dump.sql'
 
 # Verify row counts match
-docker exec -e PGPASSWORD="$PG_PASSWORD" "$PG_CONTAINER" \
-  psql -U taskr -d taskr -c "SELECT COUNT(*) FROM tasks;" 2>/dev/null
+docker exec "$PG_CONTAINER" \
+  psql -U taskr -d taskr -c "SELECT COUNT(*) FROM tasks;"
 
 kubectl exec -n taskr postgres-0 -- \
-  bash -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -U taskr -d taskr -c "SELECT COUNT(*) FROM tasks;"'
+  psql -U taskr -d taskr -c "SELECT COUNT(*) FROM tasks;"
 
 # Scale web back up
 kubectl scale deployment taskr-web --replicas=2 -n taskr
@@ -1084,7 +1141,8 @@ kubectl scale deployment taskr-web --replicas=2 -n taskr
 ```bash
 # === On the Docker host ===
 
-REDIS_CONTAINER=$(docker ps --filter "name=redis" --format "{{.Names}}" | head -1)
+# (the Compose service is "cache")
+REDIS_CONTAINER=$(docker compose -f docker-compose.yml ps -q cache)
 # Read the password from the Compose secret (it is not set in your shell)
 REDIS_PASSWORD=$(docker exec "$REDIS_CONTAINER" cat /run/secrets/redis_password)
 
@@ -1162,6 +1220,8 @@ kubectl exec -n taskr deployment/redis -- \
 
 Before cutting over DNS fully, run a canary: send a small percentage of traffic to k3s while the Docker stack is still live.
 
+> **Illustrative only: read the data warning first.** The Docker stack and k3s each have their own PostgreSQL and Redis here. Any real user write that lands on the k3s canary goes into the k3s database only, and the final dump+restore in Step 3 below then **overwrites** it. Send only test traffic (no real users) to the canary host, or put both stacks on one shared database before you split real traffic.
+
 ```mermaid
 flowchart LR
     LB[Load Balancer or DNS weighted] -->|"90%"| A["Docker stack taskr.example.com"]
@@ -1193,7 +1253,7 @@ spec:
               service:
                 name: taskr-web
                 port:
-                  number: 3000
+                  number: 9898
 ```
 
 ### DNS Cutover
@@ -1201,8 +1261,8 @@ spec:
 ```bash
 # Step 1: Verify k3s stack is fully healthy
 kubectl get pods -n taskr
-kubectl rollout status deployment/taskr-web -n taskr
-curl -f https://taskr-canary.example.com/health
+kubectl rollout status deployment/taskr-web -n taskr --timeout=180s
+curl -f http://taskr-canary.example.com/healthz   # canary Ingress is on the HTTP entrypoint
 
 # Step 2: Reduce Docker stack to read-only (prevent new writes)
 # (Stop the Docker web containers but keep DB running for comparison)
@@ -1212,12 +1272,12 @@ docker compose stop web
 # --clean --if-exists makes the dump DROP and recreate objects so it applies cleanly
 # over the already-populated target inside a single transaction (a plain dump without
 # it would hit "already exists" errors and roll the whole transaction back).
-docker exec -e PGPASSWORD="$PG_PASSWORD" "$PG_CONTAINER" \
+docker exec "$PG_CONTAINER" \
   pg_dump -U taskr -d taskr --no-owner --no-acl --clean --if-exists -F plain \
   > /tmp/taskr-final-dump.sql
 kubectl cp /tmp/taskr-final-dump.sql taskr/postgres-0:/tmp/taskr-final-dump.sql
 kubectl exec -n taskr postgres-0 -- \
-  bash -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -U taskr -d taskr \
+  sh -c 'psql -v ON_ERROR_STOP=1 -U taskr -d taskr \
     --single-transaction < /tmp/taskr-final-dump.sql'
 
 # Step 4: Update DNS to point to k3s node IP
@@ -1226,13 +1286,17 @@ kubectl exec -n taskr postgres-0 -- \
 NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 echo "Update DNS A record for taskr.example.com → $NODE_IP"
 
-# Step 5: Monitor for 15 minutes
-kubectl logs -l app=taskr-web -n taskr --follow &
-LOG_PID=$!
-sleep 900
-kill $LOG_PID
+```
 
-# Step 6 (if all good): Stop Docker stack entirely
+Step 5: monitor for about 15 minutes in a separate terminal (Ctrl-C to stop):
+
+```bash
+kubectl logs -l app=taskr-web -n taskr --follow
+```
+
+Step 6, only once monitoring looks good: stop the Docker stack. `down` without `-v` keeps the Docker volumes for the rollback window.
+
+```bash
 docker compose -f docker-compose.yml down
 ```
 
@@ -1244,9 +1308,9 @@ docker compose -f docker-compose.yml down
 
 ```bash
 # Functional checks
-curl -f https://taskr.example.com/health
-curl -f https://taskr.example.com/ready
-curl -f https://taskr.example.com/api/tasks
+curl -f https://taskr.example.com/healthz
+curl -f https://taskr.example.com/readyz
+curl -f https://taskr.example.com/api/info
 
 # Resource checks
 kubectl top pods -n taskr
@@ -1258,7 +1322,7 @@ kubectl logs postgres-0 -n taskr --since=1h | grep -i error || echo "No errors"
 
 # Database integrity
 kubectl exec -n taskr postgres-0 -- \
-  bash -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -U taskr -d taskr -c "
+  sh -c 'psql -U taskr -d taskr -c "
     SELECT schemaname, tablename, n_live_tup
     FROM pg_stat_user_tables ORDER BY n_live_tup DESC LIMIT 10;"'
 ```
@@ -1280,8 +1344,8 @@ kubectl exec -n taskr postgres-0 -- \
 - Row count (tasks table before migration): _______________
 
 ## Post-cutover checks
-- [ ] https://taskr.example.com/health returns 200
-- [ ] https://taskr.example.com/ready returns 200
+- [ ] https://taskr.example.com/healthz returns 200
+- [ ] https://taskr.example.com/readyz returns 200
 - [ ] Login works
 - [ ] Task creation works
 - [ ] Task list loads correctly
@@ -1395,7 +1459,7 @@ spec:
   template:
     spec:
       nodeSelector:
-        node-role.kubernetes.io/worker: "true"   # placement constraint (k3s agents have no role label by default: add it with kubectl label node <name> node-role.kubernetes.io/worker=true)
+        node-role.kubernetes.io/worker: "true"   # placement constraint (k3s agents have no role label by default: add it with: kubectl label node NODE_NAME node-role.kubernetes.io/worker=true)
       containers:
         - name: web
           resources:
@@ -1425,15 +1489,43 @@ kubectl delete namespace taskr-staging
 kubectl scale deployment taskr-web --replicas=0 -n taskr
 # 2. Start Docker web containers
 docker compose -f docker-compose.yml up -d web proxy
-# 3. Revert DNS to Docker host IP
-echo "Revert DNS A record for taskr.example.com → $DOCKER_HOST_IP"
+# 3. Revert the DNS A record for taskr.example.com to the Docker host's IP
+#    (in your DNS provider's CLI or web interface)
 
-# Phase 7 rollback (post-cutover issues)
-# Docker volumes are untouched — restart Docker stack
-docker compose -f docker-compose.yml up -d
-# Revert DNS
-# Scale k3s to 0 to prevent split-brain
-kubectl scale deployment taskr-web --replicas=0 -n taskr
+```
+
+**Phase 7 rollback (post-cutover issues).**
+
+> **Warning: this loses every write made on k3s since cutover unless you copy it back.** The Docker volumes still hold the data as it was at cutover, not what users wrote afterwards. The block below stops writers on k3s, dumps the k3s database, and restores it into the Docker PostgreSQL before the Docker web tier starts. `PG_CONTAINER` is the Docker Postgres container from Phase 5. Redis is **not** copied back: cache entries written on k3s after cutover are lost (repeat the Phase 5 Redis steps in reverse if they matter).
+
+```bash
+# PG_CONTAINER comes from Phase 5; the block stops if it is unset
+if [ -z "${PG_CONTAINER:-}" ]; then
+  echo "set PG_CONTAINER first (see Phase 5)"
+else
+  # 1. Stop writers on k3s (prevents split-brain)
+  kubectl scale deployment taskr-web --replicas=0 -n taskr
+  kubectl wait pod -n taskr -l app=taskr-web --for=delete --timeout=120s
+
+  # 2. Reverse dump: copy the k3s data out
+  kubectl exec -n taskr postgres-0 -- \
+    pg_dump -U taskr -d taskr --no-owner --no-acl --clean --if-exists -F plain \
+    > /tmp/taskr-from-k3s.sql
+  ls -lh /tmp/taskr-from-k3s.sql
+
+  if [ ! -s /tmp/taskr-from-k3s.sql ]; then
+    echo "STOP: the dump is empty; the Docker stack was not started"
+  else
+    # 3. Start only the Docker database, then restore the k3s writes into it
+    docker compose -f docker-compose.yml up -d db
+    timeout 120 sh -c "until docker exec '$PG_CONTAINER' pg_isready -U taskr -d taskr; do sleep 2; done" &&
+    docker exec -i "$PG_CONTAINER" \
+      psql -v ON_ERROR_STOP=1 -U taskr -d taskr --single-transaction < /tmp/taskr-from-k3s.sql &&
+
+    # 4. Start the rest of the Docker stack, then revert DNS to the Docker host
+    docker compose -f docker-compose.yml up -d
+  fi
+fi
 ```
 
 ```mermaid
@@ -1529,29 +1621,38 @@ kubectl get nodes
 kubectl get storageclass
 docker version
 docker buildx version
-kompose version 2>/dev/null || echo "kompose not installed — install from https://kompose.io"
+kompose version 2>/dev/null || echo "kompose not installed: see Lesson 02 (Lab) for the install"
+yq --version 2>/dev/null || echo "yq not installed: see Lesson 02 (Lab) for the install"
 ```
 
 ### Exercise 1: Run Kompose on the Lab Compose File
 
 ```bash
-# Copy the lab Compose file
-cp labs/docker-compose-example.yml /tmp/taskr-compose.yml
+# kompose resolves the secrets:/configs: "file:" paths relative to the
+# Compose file, so put the flattened file next to the files it references.
+WORK="$HOME/taskr-kompose"
+mkdir -p "$WORK/secrets" "$WORK/config" "$WORK/out"
+printf 'change-me-db'    > "$WORK/secrets/postgres_password.txt"
+printf 'change-me-redis' > "$WORK/secrets/redis_password.txt"
+printf 'change-me-key'   > "$WORK/secrets/app_secret_key.txt"
+printf 'server {\n  listen 80;\n  location / { proxy_pass http://web:9898; }\n}\n' > "$WORK/config/nginx.conf"
 
-# Convert to k8s manifests
-mkdir -p /tmp/kompose-out
-kompose convert -f /tmp/taskr-compose.yml -o /tmp/kompose-out/
+# Flatten YAML anchors, then convert to k8s manifests
+yq eval 'explode(.)' labs/docker-compose-example.yml > "$WORK/taskr-compose.yml"
+(cd "$WORK" && kompose convert -f taskr-compose.yml -o out/)
 
 # Review the output
-ls /tmp/kompose-out/
+ls "$WORK/out/"
 # Look for:
 # - Missing storageClassName
 # - 'build:' key warnings
 # - deploy: block handling (replicas, resources)
 
 # Compare Kompose output with the refined lab manifests
-diff <(kubectl kustomize /tmp/kompose-out/ 2>/dev/null || cat /tmp/kompose-out/*.yaml) \
-     labs/docker-compose-to-k3s.yaml | head -80 || true
+diff <(cat "$WORK"/out/*.yaml) labs/docker-compose-to-k3s.yaml | head -80 || true
+
+# Remove the scratch folder (lab-only files)
+rm -rf "$WORK"
 ```
 
 ### Exercise 2: Full Staging Deploy
@@ -1562,31 +1663,44 @@ diff <(kubectl kustomize /tmp/kompose-out/ 2>/dev/null || cat /tmp/kompose-out/*
 # Every object in the file sets `namespace: taskr`, and `kubectl apply -n`
 # refuses a namespace that differs from the file. Rewrite it with sed instead.
 # The second expression renames the Namespace object itself.
+# The file contains no Secret: create the namespace and taskr-secrets first
+# (random values, only if missing).
+kubectl create namespace taskr-staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl get secret taskr-secrets -n taskr-staging >/dev/null 2>&1 || \
+  kubectl create secret generic taskr-secrets -n taskr-staging \
+    --from-literal=postgres-password="$(openssl rand -hex 16)" \
+    --from-literal=redis-password="$(openssl rand -hex 16)" \
+    --from-literal=app-secret-key="$(openssl rand -hex 16)"
+
 sed -e 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' \
     -e '/^kind: Namespace$/,/^---$/ s/^  name: taskr$/  name: taskr-staging/' \
     labs/docker-compose-to-k3s.yaml | kubectl apply -f -
 
-# Watch Pods come up (init containers first)
-kubectl get pods -n taskr-staging -w &
-WATCH_PID=$!
-sleep 60
-kill $WATCH_PID
+# Wait for Pods to come up (init containers first)
+kubectl rollout status statefulset/postgres -n taskr-staging --timeout=180s
+kubectl wait --for=condition=Available deployment --all -n taskr-staging --timeout=180s
 
 # Check all Pods are Running
 kubectl get pods -n taskr-staging
 
-# Port-forward the web service
-kubectl port-forward svc/taskr-web 8080:3000 -n taskr-staging &
+# Port-forward the web service (local port 18080 avoids clashes)
+kubectl port-forward svc/taskr-web 18080:9898 -n taskr-staging >/dev/null &
 PF_PID=$!
 sleep 3
 
-# Smoke test
-curl -sf http://localhost:8080/health && echo "✅ Health check passed" || echo "❌ Failed"
+# Smoke test: health, then a write/read through podinfo's Redis cache
+curl -sf http://localhost:18080/healthz && echo "✅ Health check passed" || echo "❌ Failed"
+curl -s -X POST -d 'staging works' http://localhost:18080/cache/lab
+curl -s http://localhost:18080/cache/lab; echo
 
-kill $PF_PID
+kill "$PF_PID"
+```
 
-# Clean up
-kubectl delete namespace taskr-staging
+**Warning: the next block deletes the `taskr-staging` namespace and its data.** Run it when you are done with Exercise 2.
+
+```bash
+kubectl get namespace taskr-staging >/dev/null 2>&1 && \
+  kubectl delete namespace taskr-staging --timeout=180s
 ```
 
 ### Exercise 3: Data Migration Drill (PostgreSQL)
@@ -1598,11 +1712,12 @@ docker run -d \
   -e POSTGRES_DB=taskr \
   -e POSTGRES_USER=taskr \
   -e POSTGRES_PASSWORD=labpassword \
-  -p 5433:5432 \
   postgres:18-alpine
 
-# Wait for it to start
-sleep 5
+# Wait for it to start. Check over TCP (-h 127.0.0.1): during first-time init
+# the image runs a temporary server on the socket only, then restarts it.
+timeout 120 sh -c 'until docker exec taskr-pg-source pg_isready -h 127.0.0.1 -U taskr -d taskr; do sleep 2; done' \
+  || echo "STOP: postgres did not become ready in 120s"
 
 # Insert some test data
 docker exec taskr-pg-source \
@@ -1618,15 +1733,15 @@ docker exec taskr-pg-source \
       ('Decommission Docker stack');
   "
 
-# Dump
-docker exec -e PGPASSWORD=labpassword taskr-pg-source \
+# Dump (the local socket is trusted inside the container: no password needed)
+docker exec taskr-pg-source \
   pg_dump -U taskr -d taskr --no-owner --no-acl \
   > /tmp/taskr-lab-dump.sql
 
 echo "Dump created: $(wc -l < /tmp/taskr-lab-dump.sql) lines"
 
-# Deploy k3s postgres (re-use the staging namespace)
-kubectl create namespace taskr-lab 2>/dev/null || true
+# Deploy k3s postgres in its own lab namespace
+kubectl create namespace taskr-lab --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f - -n taskr-lab <<'EOF'
 apiVersion: apps/v1
 kind: StatefulSet
@@ -1652,9 +1767,18 @@ spec:
             - name: POSTGRES_USER
               value: taskr
             - name: POSTGRES_PASSWORD
-              value: labpassword
+              value: labpassword      # lab only; use a Secret for real data
+            - name: PGDATA            # postgres 18 images keep data under 18/docker
+              value: /var/lib/postgresql/18/docker
           ports:
             - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "taskr", "-d", "taskr"]
+            periodSeconds: 5
+          volumeMounts:               # without this the PVC is never used
+            - name: pgdata
+              mountPath: /var/lib/postgresql
   volumeClaimTemplates:
     - metadata:
         name: pgdata
@@ -1682,8 +1806,9 @@ kubectl wait pod/postgres-0 -n taskr-lab --for=condition=Ready --timeout=120s
 
 # Copy dump and restore
 kubectl cp /tmp/taskr-lab-dump.sql taskr-lab/postgres-0:/tmp/dump.sql
+# postgres:18-alpine has no bash: use sh
 kubectl exec -n taskr-lab postgres-0 -- \
-  bash -c 'PGPASSWORD=labpassword psql -U taskr -d taskr < /tmp/dump.sql'
+  sh -c 'psql -v ON_ERROR_STOP=1 -U taskr -d taskr --single-transaction < /tmp/dump.sql'
 
 # Verify row counts match
 echo "Docker source row count:"
@@ -1692,11 +1817,16 @@ docker exec taskr-pg-source \
 
 echo "k3s target row count:"
 kubectl exec -n taskr-lab postgres-0 -- \
-  bash -c 'PGPASSWORD=labpassword psql -U taskr -d taskr -c "SELECT COUNT(*) FROM tasks;"'
+  psql -U taskr -d taskr -c "SELECT COUNT(*) FROM tasks;"
+```
 
-# Clean up
-docker rm -f taskr-pg-source
-kubectl delete namespace taskr-lab
+**Warning: the next block deletes the lab source container and the `taskr-lab` namespace, with their data.** Run it when you are done with Exercise 3.
+
+```bash
+docker rm -f taskr-pg-source 2>/dev/null || true
+kubectl get namespace taskr-lab >/dev/null 2>&1 && \
+  kubectl delete namespace taskr-lab --timeout=180s
+rm -f /tmp/taskr-lab-dump.sql
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

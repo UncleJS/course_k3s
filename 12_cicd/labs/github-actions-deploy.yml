@@ -1,19 +1,36 @@
 # GitHub Actions — Build, Test, and Deploy to k3s
 # .github/workflows/deploy.yml
 #
-# Triggers on push to main branch and manual dispatch.
-# Pipeline: test → build+push → deploy → notify
+# Triggers on push to main and on manual dispatch.
+# Pipeline: test → build+push (GitHub-hosted) → deploy (self-hosted on the k3s VM) → notify
 #
-# Required secrets (Settings → Secrets and variables → Actions):
-#   KUBECONFIG_BASE64    Base64-encoded kubeconfig for CI service account
-#                        (store it as an Environment secret, one per environment,
-#                        each scoped to that environment's namespace)
-#   SLACK_WEBHOOK_URL    Slack Incoming Webhook URL for notifications
+# Repository layout this workflow expects (lesson 02, Lab step 7):
+#   index.html, Containerfile        the app and its image definition
+#   charts/my-app/                   Helm chart from `helm create charts/my-app`
 #
-# Required GitHub Environments:
-#   "production" and "staging" — configure production with required reviewers.
-#   Pushes to main deploy to staging (the default); choose production via the
-#   manual "Run workflow" dispatch. Deploys use the immutable sha-<short> tag.
+# Runners:
+#   test, build, notify  ubuntu-latest (GitHub cloud; has Docker for the image build)
+#   deploy               [self-hosted, k3s]: the rootless Podman runner on the k3s VM
+#                        (lesson 02, Lab step 3). Only use a self-hosted runner with a
+#                        PRIVATE repository.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   KUBECONFIG_STAGING_BASE64      base64 kubeconfig of ci-deployer in "staging"
+#   KUBECONFIG_PRODUCTION_BASE64   base64 kubeconfig of ci-deployer in "production"
+#   SLACK_WEBHOOK_URL              (optional) Slack Incoming Webhook; skipped if unset
+#
+# Cluster prerequisites (created once by an admin, lesson 02 Lab steps 2 and 6):
+#   - namespaces staging and production, each with the ci-deployer ServiceAccount,
+#     Role (no secrets, no serviceaccounts) and RoleBinding
+#   - an image pull Secret "ghcr-pull" in each namespace
+#
+# GitHub Environments: on GitHub Free, private repositories cannot use Environments,
+# so this workflow picks the secret by name instead. With GitHub Pro or Team, store
+# each kubeconfig as the Environment secret KUBECONFIG_BASE64, uncomment the
+# "environment:" block in the deploy job, and add required reviewers to production.
+#
+# Pushes to main deploy to staging; choose production via the manual
+# "Run workflow" dispatch. Deploys use the immutable sha-<short> tag.
 
 name: Build, Test, and Deploy
 
@@ -36,27 +53,30 @@ on:
         default: "staging"
         type: choice
         options:
-          - production
           - staging
+          - production
 
 # ==============================================================================
-# CONCURRENCY — prevent multiple deploys to the same environment at once
-# cancel-in-progress: false means queue the new run instead of cancelling
+# CONCURRENCY — one deploy per environment at a time
+# cancel-in-progress: false queues the new run instead of cancelling
 # ==============================================================================
 concurrency:
-  group: deploy-${{ github.ref_name }}
+  group: deploy-${{ inputs.environment || 'staging' }}
   cancel-in-progress: false
+
+# Least privilege for the built-in GITHUB_TOKEN; the build job adds packages: write
+permissions:
+  contents: read
 
 # ==============================================================================
 # GLOBAL ENVIRONMENT VARIABLES
 # ==============================================================================
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}       # e.g., my-org/my-app
   HELM_RELEASE_NAME: my-app
   HELM_CHART_PATH: ./charts/my-app
   # Namespace follows the target environment: staging by default, production
-  # only through the approval-gated manual dispatch
+  # only through the manual dispatch
   DEPLOY_NAMESPACE: ${{ inputs.environment || 'staging' }}
   DEPLOY_TIMEOUT: 5m
 
@@ -66,83 +86,66 @@ env:
 jobs:
 
   # ----------------------------------------------------------------------------
-  # JOB 1: TEST — Run unit and integration tests
+  # JOB 1: TEST — lint the chart and check the app files
   # ----------------------------------------------------------------------------
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
 
-      # setup-python gives pip its own interpreter, so installs are not blocked by
-      # the runner image's externally-managed system Python (PEP 668)
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - name: Install Helm
+        uses: azure/setup-helm@v5
         with:
-          python-version: "3.14"
+          version: v4.3.2
 
-      # Cache language-specific dependencies for faster runs
-      - name: Cache Python packages
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
+      - name: Lint the Helm chart
+        run: helm lint "${{ env.HELM_CHART_PATH }}"
 
-      # Adjust this step for your language/framework
-      - name: Install dependencies
+      - name: Render the chart the way the deploy job will
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-test.txt
+          helm template "${{ env.HELM_RELEASE_NAME }}" "${{ env.HELM_CHART_PATH }}" \
+            --set serviceAccount.create=false \
+            --set "imagePullSecrets[0].name=ghcr-pull" > /dev/null
 
-      - name: Run unit tests
+      # Replace with your real tests (pytest, go test, npm test, ...)
+      - name: Check the app
         run: |
-          pytest tests/unit/ \
-            --junit-xml=test-results/unit.xml \
-            --cov=src \
-            --cov-report=xml:coverage.xml \
-            -v
-
-      - name: Upload test results
-        uses: actions/upload-artifact@v7
-        if: always()           # upload even if tests fail
-        with:
-          name: test-results
-          path: |
-            test-results/
-            coverage.xml
+          test -f Containerfile
+          grep -q "<h1>" index.html
 
   # ----------------------------------------------------------------------------
-  # JOB 2: BUILD — Build and push the Docker image to GHCR
+  # JOB 2: BUILD — build the image and push it to GHCR
   # ----------------------------------------------------------------------------
   build:
     name: Build and Push Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: test              # only build if tests pass
+    permissions:
+      contents: read
+      packages: write        # push to ghcr.io with GITHUB_TOKEN
     outputs:
-      # Pass the image digest to subsequent jobs for immutable reference
-      image-digest: ${{ steps.build.outputs.digest }}
+      # Image repository in lower case (GHCR rejects upper-case names)
+      image-repo: ${{ steps.names.outputs.repo }}
       # Immutable short-SHA tag (the tag produced by the type=sha rule below)
-      image-tag: sha-${{ steps.short.outputs.sha }}
+      image-tag: sha-${{ steps.names.outputs.sha }}
+      image-digest: ${{ steps.build.outputs.digest }}
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
 
-      - name: Compute short SHA
-        id: short
-        run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Compute image names
+        id: names
+        run: |
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "repo=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
-      # Set up QEMU for multi-platform builds (optional — remove if single-arch)
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      # BuildKit enables cache, parallel stages, and multi-platform builds
+      # BuildKit enables the cache and the build-push action
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -155,70 +158,62 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Generate image tags and labels from Git metadata
-      - name: Extract Docker metadata
+      - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.names.outputs.repo }}
           tags: |
-            # Tag with the short Git SHA (e.g., sha-abc1234) — immutable; this is what gets deployed
+            # Short Git SHA (e.g. sha-abc1234): immutable; this is what gets deployed
             type=sha,prefix=sha-,format=short
-            # Tag with the branch name (e.g., main) — mutable
+            # Branch name (e.g. main): mutable
             type=ref,event=branch
-            # Tag with semver on Git tags (e.g., 1.2.3 on tag v1.2.3)
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
           labels: |
             org.opencontainers.image.title=my-app
-            org.opencontainers.image.description=My k3s application
-            org.opencontainers.image.vendor=My Org
 
-      # Build the image and push to GHCR
-      # Uses GitHub Actions cache for layer reuse between runs
-      - name: Build and push Docker image
+      # Build and push. The lab VM is x86_64; for an arm64 node set
+      # platforms: linux/arm64 and add the docker/setup-qemu-action step before Buildx.
+      - name: Build and push image
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
-          # Build for both architectures (remove if only amd64 needed)
-          platforms: linux/amd64,linux/arm64
+          file: ./Containerfile
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # GitHub Actions cache — persists between workflow runs
+          # GitHub Actions cache: persists layers between workflow runs
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # Pass build-time arguments
-          build-args: |
-            BUILD_DATE=${{ github.event.head_commit.timestamp }}
-            GIT_COMMIT=${{ github.sha }}
-            GIT_BRANCH=${{ github.ref_name }}
 
-      # Record the image reference for traceability
-      - name: Print image digest
-        run: echo "Image pushed with digest ${{ steps.build.outputs.digest }}"
+      - name: Print image reference
+        run: echo "Pushed ${{ steps.names.outputs.repo }}:sha-${{ steps.names.outputs.sha }} (${{ steps.build.outputs.digest }})"
 
   # ----------------------------------------------------------------------------
-  # JOB 3: DEPLOY — Deploy to k3s using Helm
-  # environment: production adds the approval gate
+  # JOB 3: DEPLOY — Helm deploy from the self-hosted runner on the k3s VM
   # ----------------------------------------------------------------------------
   deploy:
     name: Deploy to k3s
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, k3s]
     timeout-minutes: 15
     needs: build
 
-    # Reference the GitHub Environment — enables approval gates and
-    # environment-specific secrets
-    environment:
-      name: ${{ inputs.environment || 'staging' }}
-      url: https://app.example.com      # shown as a clickable link in the UI
+    # GitHub Pro/Team (or a public repo): uncomment to use Environment secrets and
+    # approval gates, and read secrets.KUBECONFIG_BASE64 in "Configure kubeconfig".
+    # environment:
+    #   name: ${{ inputs.environment || 'staging' }}
+
+    env:
+      # Helm keeps release history in ConfigMaps, so the CI Role needs no Secret access
+      HELM_DRIVER: configmap
+      # The kubeconfig is private to this job run
+      KUBECONFIG: ${{ github.workspace }}/.kubeconfig-ci
 
     steps:
-      - name: Checkout source (for Helm chart)
+      - name: Checkout source (for the Helm chart)
         uses: actions/checkout@v7
 
-      # Set up kubectl and Helm
       - name: Install Helm
         uses: azure/setup-helm@v5
         with:
@@ -229,65 +224,66 @@ jobs:
         with:
           version: "v1.37.3"
 
-      # Decode and write the kubeconfig from the repository secret
+      # Pick the kubeconfig secret for the target environment. A wrong or missing
+      # secret fails the connectivity check below: each kubeconfig only works
+      # in its own namespace.
       - name: Configure kubeconfig
+        env:
+          KUBECONFIG_B64: ${{ inputs.environment == 'production' && secrets.KUBECONFIG_PRODUCTION_BASE64 || secrets.KUBECONFIG_STAGING_BASE64 }}
         run: |
-          mkdir -p $HOME/.kube
-          echo "${{ secrets.KUBECONFIG_BASE64 }}" | base64 -d > $HOME/.kube/config
-          chmod 600 $HOME/.kube/config
+          if [ -z "$KUBECONFIG_B64" ]; then
+            echo "::error::kubeconfig secret for ${DEPLOY_NAMESPACE} is not set"
+            exit 1
+          fi
+          ( umask 077; echo "$KUBECONFIG_B64" | base64 -d > "$KUBECONFIG" )
 
-      # Verify connectivity and permissions before attempting deploy.
+      # Verify connectivity and permissions before attempting the deploy.
       # The CI account has a namespaced Role, so cluster-wide checks such as
       # `kubectl cluster-info` or `kubectl get nodes` would be forbidden.
       - name: Verify cluster connectivity
         run: |
-          kubectl auth can-i patch deployments -n "${{ env.DEPLOY_NAMESPACE }}"
-          kubectl get deployments -n "${{ env.DEPLOY_NAMESPACE }}"
+          test "$(kubectl auth can-i patch deployments -n "$DEPLOY_NAMESPACE")" = yes
+          kubectl get deployments -n "$DEPLOY_NAMESPACE"
 
-      # Deploy using Helm
-      #   --rollback-on-failure: automatically rolls back if deploy fails
-      #   --wait: blocks until all pods are ready
-      # NOTE: pin the image by tag OR by digest, not both. A standard chart references
-      # repository:tag (used below). To pin immutably by digest instead, replace the
-      # --set image.tag line with --set image.digest=${{ needs.build.outputs.image-digest }}
-      # and have the chart template build repository@digest from .Values.image.digest.
+      # --rollback-on-failure: roll back automatically if the release fails
+      # --wait: block until all pods are ready
+      # serviceAccount.create=false: the CI Role cannot create ServiceAccounts
+      # imagePullSecrets: the admin-created ghcr-pull Secret (lab step 6)
       - name: Deploy with Helm
         run: |
-          helm upgrade --install ${{ env.HELM_RELEASE_NAME }} \
-            ${{ env.HELM_CHART_PATH }} \
-            --namespace ${{ env.DEPLOY_NAMESPACE }} \
-            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
-            --set image.tag=${{ needs.build.outputs.image-tag }} \
-            --set replicaCount=2 \
-            --set resources.requests.cpu=50m \
-            --set resources.requests.memory=64Mi \
+          helm upgrade --install "$HELM_RELEASE_NAME" "$HELM_CHART_PATH" \
+            --namespace "$DEPLOY_NAMESPACE" \
+            --set image.repository="${{ needs.build.outputs.image-repo }}" \
+            --set image.tag="${{ needs.build.outputs.image-tag }}" \
+            --set serviceAccount.create=false \
+            --set "imagePullSecrets[0].name=ghcr-pull" \
+            --set replicaCount=1 \
+            --set resources.requests.cpu=10m \
+            --set resources.requests.memory=16Mi \
+            --set resources.limits.memory=64Mi \
             --rollback-on-failure \
-            --timeout ${{ env.DEPLOY_TIMEOUT }} \
+            --timeout "$DEPLOY_TIMEOUT" \
             --wait
 
-      # Verify the deployment is healthy after Helm finishes
       - name: Verify deployment health
         run: |
-          kubectl rollout status deployment/${{ env.HELM_RELEASE_NAME }} \
-            -n ${{ env.DEPLOY_NAMESPACE }} \
-            --timeout=${{ env.DEPLOY_TIMEOUT }}
+          kubectl rollout status "deployment/$HELM_RELEASE_NAME" \
+            -n "$DEPLOY_NAMESPACE" --timeout="$DEPLOY_TIMEOUT"
+          kubectl get pods -n "$DEPLOY_NAMESPACE" \
+            -l "app.kubernetes.io/instance=$HELM_RELEASE_NAME"
 
-          # Optional: run a smoke test against the deployed service
-          # POD=$(kubectl get pod -n ${{ env.DEPLOY_NAMESPACE }} \
-          #   -l app=${{ env.HELM_RELEASE_NAME }} \
-          #   -o jsonpath='{.items[0].metadata.name}')
-          # kubectl exec -n ${{ env.DEPLOY_NAMESPACE }} $POD -- \
-          #   curl -sf http://localhost:8080/healthz
-
-      # Record deployment in GitHub Deployment API
       - name: Record deployment
-        if: success()
         run: |
-          echo "Deployed ${{ env.IMAGE_NAME }}:${{ needs.build.outputs.image-tag }}" \
-            "to ${{ env.DEPLOY_NAMESPACE }} at $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+          echo "Deployed ${{ needs.build.outputs.image-repo }}:${{ needs.build.outputs.image-tag }}" \
+            "to $DEPLOY_NAMESPACE at $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+
+      # The runner keeps its work directory between jobs: remove the credential
+      - name: Remove kubeconfig
+        if: always()
+        run: rm -f "$KUBECONFIG"
 
   # ----------------------------------------------------------------------------
-  # JOB 4: NOTIFY — Send Slack notification on success or failure
+  # JOB 4: NOTIFY — Slack notification on success or failure (optional)
   # always() ensures this runs even if previous jobs failed
   # ----------------------------------------------------------------------------
   notify:
@@ -295,26 +291,31 @@ jobs:
     runs-on: ubuntu-latest
     needs: [test, build, deploy]
     if: always()             # run regardless of previous job outcomes
+    env:
+      # Secrets can't be used in a step's "if:", so expose it as an env var
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
     steps:
       - name: Determine status
         id: status
         run: |
           if [[ "${{ needs.deploy.result }}" == "success" ]]; then
-            echo "color=good" >> $GITHUB_OUTPUT
-            echo "emoji=:white_check_mark:" >> $GITHUB_OUTPUT
-            echo "text=Deploy succeeded" >> $GITHUB_OUTPUT
+            echo "color=good" >> "$GITHUB_OUTPUT"
+            echo "emoji=:white_check_mark:" >> "$GITHUB_OUTPUT"
+            echo "text=Deploy succeeded" >> "$GITHUB_OUTPUT"
           elif [[ "${{ needs.deploy.result }}" == "skipped" ]]; then
-            echo "color=warning" >> $GITHUB_OUTPUT
-            echo "emoji=:warning:" >> $GITHUB_OUTPUT
-            echo "text=Deploy skipped (test or build failed)" >> $GITHUB_OUTPUT
+            echo "color=warning" >> "$GITHUB_OUTPUT"
+            echo "emoji=:warning:" >> "$GITHUB_OUTPUT"
+            echo "text=Deploy skipped (test or build failed)" >> "$GITHUB_OUTPUT"
           else
-            echo "color=danger" >> $GITHUB_OUTPUT
-            echo "emoji=:x:" >> $GITHUB_OUTPUT
-            echo "text=Deploy FAILED" >> $GITHUB_OUTPUT
+            echo "color=danger" >> "$GITHUB_OUTPUT"
+            echo "emoji=:x:" >> "$GITHUB_OUTPUT"
+            echo "text=Deploy FAILED" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Send Slack notification
+        # Skipped when the optional SLACK_WEBHOOK_URL secret is not set
+        if: env.SLACK_WEBHOOK_URL != ''
         uses: slackapi/slack-github-action@v4.1.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}

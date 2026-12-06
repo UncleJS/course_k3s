@@ -41,6 +41,7 @@
   - [Recommended requests for small clusters](#recommended-requests-for-small-clusters)
   - [Reducing scrape load](#reducing-scrape-load)
   - [Disabling components you don't need](#disabling-components-you-dont-need)
+  - [Fitting Modules 10-13 on one 4 GB node](#fitting-modules-10-13-on-one-4-gb-node)
 - [Lab](#lab)
 - [Further Reading](#further-reading)
 
@@ -155,8 +156,10 @@ helm repo update
 
 ### Step 2 — Create a namespace
 
+The steps below are the same ones the [Lab](#lab) runs. They are written so that running both is safe: the namespace and Secret are only created if missing, and `helm upgrade --install` installs once and upgrades after that. Run them from the `10_monitoring` folder of the course repo, because the values file path is relative.
+
 ```bash
-kubectl create namespace monitoring
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 ### Step 3 — Create the Grafana admin Secret and install
@@ -164,18 +167,19 @@ kubectl create namespace monitoring
 The lab values file reads the Grafana admin credentials from an existing Secret (`grafana.admin.existingSecret`), so no password is stored in Git or in the values file. Create the Secret first:
 
 ```bash
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 ```
 
 Then install the chart:
 
 ```bash
-helm install kube-prometheus-stack \
+helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
-  --values 10_monitoring/labs/prometheus-values.yaml \
+  --values labs/prometheus-values.yaml \
   --version 94.5.0   # pin to a known good version (Prometheus Operator v0.95.2)
 ```
 
@@ -210,7 +214,7 @@ kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
 helm upgrade kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
-  --values 10_monitoring/labs/prometheus-values.yaml \
+  --values labs/prometheus-values.yaml \
   --version 94.5.0
 ```
 
@@ -537,6 +541,29 @@ kubeScheduler:
   enabled: false
 ```
 
+### Fitting Modules 10-13 on one 4 GB node
+
+The course VM has 4 GB of RAM and a 20 GB disk. k3s itself (server, Traefik, CoreDNS, metrics-server, local-path) already uses about 0.7-0.9 GB, and the OS needs a few hundred MB more. The stacks in Modules 10-13 do **not** all fit at the same time: run them one module at a time and remove the previous one before you start the next. Symptoms of running out are pods stuck in `Pending` (`Insufficient memory` in `kubectl describe pod`) or containers restarting with `OOMKilled`.
+
+Rough memory use with the course's values files (approximate; check yours with `kubectl top pods -A` and `free -m`):
+
+| Stack (module) | Memory, approx. | Disk requested | Remove it with |
+|---|---|---|---|
+| kube-prometheus-stack (10) | 1.0-1.5 GB | 3Gi + 1Gi + 1Gi | `helm uninstall kube-prometheus-stack -n monitoring` |
+| Flux (11, lesson 02) | 0.3-0.4 GB | none | `flux uninstall --silent` |
+| Argo CD (11, lesson 03, values file) | 0.6-1.0 GB | none | `helm uninstall argocd -n argocd` |
+| Gitea + act_runner (12) | 0.3-0.6 GB | a few Gi | see the cleanup in [Module 12](../12_cicd/03_gitea_act_runner_onprem.md) |
+| Kyverno (09) | 0.3-0.5 GB | none | `kubectl delete -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml` (delete your policies first) |
+| Velero + SeaweedFS (13) | 0.3-0.6 GB | 5Gi | `velero uninstall --force`, then `kubectl delete namespace seaweedfs` |
+
+Rules of thumb for the course node:
+
+- **One heavy stack at a time.** Monitoring, Argo CD and Gitea are the big three; never run two of them together on 4 GB.
+- **Flux or Argo CD, not both.** Module 11 teaches both; uninstall Flux before you install Argo CD.
+- **Check before each module:** `free -m` should show at least 1.5 GB available, and `df -h /var/lib/rancher` at least 5 GB free.
+- **Uninstalling a Helm release keeps its PVCs and CRDs.** Delete the namespace too (`kubectl delete namespace monitoring`) to free the disk, once you no longer need its data. CRDs left behind are harmless.
+- Want monitoring while you work through later modules? Keep it, but then skip the optional parts (for example Argo CD's HA settings) and watch `free -m`.
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
@@ -550,14 +577,15 @@ Use the values file at `labs/prometheus-values.yaml` to install kube-prometheus-
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 
-# 2. Create namespace and the Grafana admin Secret
-kubectl create namespace monitoring
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+# 2. Create namespace and the Grafana admin Secret (skipped if they exist)
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 
-# 3. Install
-helm install kube-prometheus-stack \
+# 3. Install (run from the 10_monitoring folder; upgrade --install is safe to repeat)
+helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --version 94.5.0 \
   --namespace monitoring \

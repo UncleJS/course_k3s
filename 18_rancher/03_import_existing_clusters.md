@@ -4,6 +4,23 @@
 [![Course Index](https://img.shields.io/badge/Course-Index-0f766e)](../README.md)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
+> **Optional module: it needs extra hardware. Do not install Rancher on the 4 GB course VM.**
+> Upstream sizes the Rancher v2.16 server on K3s at **4 vCPUs and 16 GB RAM per node** as its
+> smallest tier, with three nodes for production
+> ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)).
+> To run the labs you need:
+> - a separate **management VM** (Rocky/RHEL 10) with at least 4 vCPUs, 16 GB RAM and an SSD, for Rancher
+>   ([Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)), and
+> - for Lessons 03 and 04, a second, small **downstream VM** running its own single-node k3s
+>   (k3s server minimum: 2 cores, 2 GB RAM;
+>   [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm)). Lessons 03 and 04
+>   **cannot** be done with one cluster: Rancher must not import the cluster it runs on.
+>
+> **If you skip the labs**, you miss hands-on time with the Rancher UI, importing a cluster and
+> Fleet multi-cluster GitOps. Lesson 01 and the explanations in Lessons 02-04 still make sense
+> without any VM. **Nothing later depends on this module:** Module 19 uses Flux
+> ([Module 11](../11_gitops/02_flux_install_and_setup.md)), not Rancher or Fleet.
+
 ## Table of Contents
 - [What Import Means](#what-import-means)
 - [Import vs Provision](#import-vs-provision)
@@ -44,6 +61,7 @@
   - [Cluster Stuck in Waiting State (> 10 minutes)](#cluster-stuck-in-waiting-state--10-minutes)
   - [Re-import After Removing from Rancher](#re-import-after-removing-from-rancher)
 - [Lab: Step-by-Step Import Walkthrough](#lab-step-by-step-import-walkthrough)
+  - [Set up the downstream VM](#set-up-the-downstream-vm)
   - [Prerequisites](#prerequisites)
   - [Step 1: Create the Import Record in Rancher](#step-1-create-the-import-record-in-rancher)
   - [Step 2: Inspect the Manifest (Optional but Recommended)](#step-2-inspect-the-manifest-optional-but-recommended)
@@ -387,9 +405,15 @@ After import, Rancher generates a kubeconfig that routes all traffic through the
 
 The Rancher-generated kubeconfig uses a Rancher API token as authentication, subject to Rancher RBAC. It does **not** bypass Rancher. For break-glass scenarios where Rancher is unavailable, use the original kubeconfig on the cluster's control plane node at `/etc/rancher/k3s/k3s.yaml`.
 
+The `rancher` CLI is a separate download: get the Linux binary from
+[github.com/rancher/cli/releases](https://github.com/rancher/cli/releases) and move it to
+`/usr/local/bin`. Create an API key in the UI (avatar → Account & API Keys) and export it as
+`RANCHER_TOKEN` first (`read -rs RANCHER_TOKEN; export RANCHER_TOKEN`), and replace
+`rancher.example.com` with your Rancher hostname.
+
 ```bash
 # Download via Rancher CLI
-rancher login https://rancher.example.com --token <api-token>
+rancher login https://rancher.example.com --token "$RANCHER_TOKEN"
 rancher clusters kubeconfig my-downstream-k3s > my-cluster.yaml
 export KUBECONFIG=my-cluster.yaml
 kubectl get nodes
@@ -421,7 +445,7 @@ Projects are per-cluster constructs. A Project in Cluster A is entirely separate
 
 ```bash
 # List clusters (Rancher CLI)
-rancher login https://rancher.example.com --token <api-token>
+rancher login https://rancher.example.com --token "$RANCHER_TOKEN"
 rancher clusters ls
 
 # Select the cluster (interactive picker), then run kubectl through Rancher
@@ -458,8 +482,8 @@ A well-designed label schema lets you deploy to "all production clusters in EU" 
 
 ```bash
 kubectl -n cattle-system get pods
-kubectl -n cattle-system describe pod cattle-cluster-agent-<hash>
-kubectl -n cattle-system logs cattle-cluster-agent-<hash> --previous
+kubectl -n cattle-system describe pod -l app=cattle-cluster-agent
+kubectl -n cattle-system logs deploy/cattle-cluster-agent --previous
 ```
 
 **Common causes and fixes:**
@@ -476,11 +500,13 @@ kubectl -n cattle-system logs cattle-cluster-agent-<hash> --previous
 Symptom: logs show `x509: certificate signed by unknown authority` or `x509: certificate is valid for rancher.com, not your-host.com`.
 
 ```bash
-kubectl -n cattle-system logs cattle-cluster-agent-<hash> | grep -i "x509\|tls\|cert\|verify"
+kubectl -n cattle-system logs deploy/cattle-cluster-agent | grep -i "x509\|tls\|cert\|verify"
 ```
 
 **Fix 1 — CA hash mismatch (Rancher cert changed after import):**
-Delete `cattle-system` namespace and re-apply the new registration manifest from the Rancher UI.
+Remove the agent from the **downstream** cluster and re-apply the new registration manifest from the
+Rancher UI, as in [Re-import After Removing from Rancher](#re-import-after-removing-from-rancher).
+Never delete `cattle-system` on the cluster that runs Rancher: that namespace *is* Rancher.
 
 **Fix 2 — Private enterprise CA not trusted:**
 On the management cluster, reinstall Rancher with `--set privateCA=true` and create the `tls-ca` Secret. Then re-import downstream clusters.
@@ -530,7 +556,7 @@ Symptom: agent pod is `Running` and `Ready` but the cluster stays in `Connecting
 kubectl -n cattle-system get networkpolicy
 
 # Test connectivity from inside the agent pod
-kubectl -n cattle-system exec -it cattle-cluster-agent-<hash> -- \
+kubectl -n cattle-system exec deploy/cattle-cluster-agent -- \
   wget -qO- --timeout=5 https://rancher.example.com/healthz
 # Should return: ok
 ```
@@ -544,7 +570,7 @@ kubectl -n cattle-system exec -it cattle-cluster-agent-<hash> -- \
 kubectl -n cattle-system get pods
 
 # Step 2: Check agent logs for tunnel establishment
-kubectl -n cattle-system logs cattle-cluster-agent-<hash> | tail -30
+kubectl -n cattle-system logs deploy/cattle-cluster-agent | tail -30
 
 # Step 3: Check Rancher management cluster logs
 # (switch KUBECONFIG to management cluster)
@@ -558,16 +584,38 @@ kubectl -n cattle-fleet-system logs -l app=fleet-controller --tail=50
 
 If you remove a cluster from Rancher (Cluster → Delete) and want to re-import it:
 
+> **Warning: run this only against a DOWNSTREAM cluster.** On the course's single node, the only
+> cluster is the management cluster, and its `cattle-system` namespace holds Rancher itself.
+> Deleting it removes Rancher and can leave its fail-closed admission webhooks behind, which
+> blocks namespace and Secret changes cluster-wide (see
+> [Lesson 02 Uninstall](02_install_rancher_on_k3s.md#uninstall)). The guard below refuses to run if
+> the current context has a Rancher Deployment.
+
 ```bash
 # On the downstream cluster — clean up the old agents
-kubectl delete namespace cattle-system
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ ! -f "$DOWNSTREAM_KUBECONFIG" ]; then
+  echo "missing $DOWNSTREAM_KUBECONFIG"
+elif kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system get deploy rancher >/dev/null 2>&1; then
+  echo "STOP: $DOWNSTREAM_KUBECONFIG runs Rancher (management cluster), not a downstream cluster."
+else
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" delete namespace cattle-system --wait=false
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" wait --for=delete namespace/cattle-system --timeout=180s
+fi
+```
 
-# Wait for full termination
-kubectl get namespace cattle-system
-# Should return "Error from server (NotFound)"
-
-# In Rancher UI — create a new import record and apply the new manifest
-kubectl apply -f <new-manifest-url>
+```bash
+# In Rancher UI — create a new import record, then paste its URL here
+IMPORT_URL="REPLACE_ME"     # https://RANCHER_HOST/v3/import/....yaml from the UI
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ "$IMPORT_URL" = REPLACE_ME ]; then
+  echo "set IMPORT_URL first"
+elif kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system get deploy rancher >/dev/null 2>&1; then
+  echo "STOP: $DOWNSTREAM_KUBECONFIG runs Rancher (management cluster)"
+else
+  # self-signed Rancher cert: the UI offers the same command with curl --insecure
+  curl --insecure -sfL "$IMPORT_URL" | kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" apply -f -
+fi
 ```
 
 Do not re-apply the old manifest — the registration token it contains has been revoked.
@@ -578,19 +626,89 @@ Do not re-apply the old manifest — the registration token it contains has been
 
 ## Lab: Step-by-Step Import Walkthrough
 
-This lab imports a downstream k3s cluster into a Rancher management cluster. You need two k3s clusters: one running Rancher (management) and one to import (downstream).
+This lab imports a downstream k3s cluster into a Rancher management cluster. You need **two
+clusters**: the management VM from [Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm),
+which runs Rancher, and a second VM to import (the downstream cluster).
+
+> **This lab cannot be done with one cluster.** Rancher already shows the cluster it runs on as
+> `local`; importing that cluster into itself rewrites Rancher's own `cattle-system` agent, and the
+> clean-up steps in this lesson delete Rancher. Never run the downstream steps against the
+> management VM or the 4 GB course VM. Without a second VM, read the lab without running it.
+
+### Set up the downstream VM
+
+The cheapest path is a second small VM with its own single-node k3s:
+
+- **Size:** 2 vCPUs, 2 GB RAM (the k3s server minimum; 4 GB is more comfortable), 20 GB disk.
+- **OS:** Rocky/RHEL 10 with firewalld, on a network where it can reach the management VM on
+  port 443 and the management VM can reach it on port 6443.
+- **Kubernetes version:** 1.35-1.37 (what Rancher 2.16 supports), so pin k3s as on the management
+  VM.
+
+**1. On the DOWNSTREAM VM:** open the ports and install k3s.
+
+```bash
+# API server (the management VM runs kubectl against it), plus Pod and Service networks
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --reload
+
+# Same pinned version as the management VM
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -
+sudo /usr/local/bin/k3s kubectl get nodes     # one node, Ready
+```
+
+**2. On the DOWNSTREAM VM:** make a copy of its kubeconfig that points at the VM's own IP instead of
+`127.0.0.1` (k3s puts the node IP in the API server certificate, so TLS still verifies).
+
+```bash
+DS_IP=$(hostname -I | awk '{print $1}')
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml "$HOME/downstream.yaml"
+sed -i "s#https://127.0.0.1:6443#https://${DS_IP}:6443#" "$HOME/downstream.yaml"
+grep 'server:' "$HOME/downstream.yaml"
+echo "Downstream IP: $DS_IP   user: $(id -un)"
+```
+
+**3. On the MANAGEMENT VM:** copy that file over and test it. Set the two values the previous step
+printed.
+
+```bash
+DOWNSTREAM_IP="REPLACE_ME"     # the "Downstream IP" printed above
+DOWNSTREAM_USER="REPLACE_ME"   # the "user" printed above
+if [ "$DOWNSTREAM_IP" = REPLACE_ME ] || [ "$DOWNSTREAM_USER" = REPLACE_ME ]; then
+  echo "set DOWNSTREAM_IP and DOWNSTREAM_USER first"
+else
+  mkdir -p "$HOME/.kube"
+  scp "${DOWNSTREAM_USER}@${DOWNSTREAM_IP}:downstream.yaml" "$HOME/.kube/downstream.yaml" \
+    && chmod 600 "$HOME/.kube/downstream.yaml" \
+    && kubectl --kubeconfig "$HOME/.kube/downstream.yaml" get nodes
+fi
+```
+
+The rest of this lesson and Lesson 04 use `$HOME/.kube/downstream.yaml` as the downstream
+kubeconfig, and the management VM's own `$HOME/.kube/config` for Rancher.
 
 ### Prerequisites
 
+Run these ON THE MANAGEMENT VM. Every later block sets the variables it needs, so you can paste
+them in a new shell.
+
 ```bash
-# Verify Rancher is running on management cluster
-kubectl -n cattle-system get pods
+# Rancher is running on the management cluster
+kubectl --kubeconfig "$HOME/.kube/config" -n cattle-system get pods
 # All rancher-* pods should be Running and Ready
 
-# Verify downstream k3s cluster is accessible
-export KUBECONFIG=/path/to/downstream-kubeconfig.yaml
-kubectl get nodes
-# All nodes should be Ready
+# The downstream cluster is reachable and is NOT the management cluster
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ ! -f "$DOWNSTREAM_KUBECONFIG" ]; then
+  echo "missing $DOWNSTREAM_KUBECONFIG: do Set up the downstream VM first"
+elif kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system get deploy rancher >/dev/null 2>&1; then
+  echo "STOP: $DOWNSTREAM_KUBECONFIG points at the cluster that runs Rancher"
+else
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" get nodes
+  # All nodes should be Ready
+fi
 ```
 
 ### Step 1: Create the Import Record in Rancher
@@ -606,19 +724,40 @@ Rancher creates the `Cluster` CRD and displays the `kubectl apply` command.
 
 ### Step 2: Inspect the Manifest (Optional but Recommended)
 
+The UI shows a command like `curl --insecure -sfL https://RANCHER_HOST/v3/import/....yaml | kubectl apply -f -`
+(the `--insecure` variant is for a self-signed Rancher certificate, as in this lab). Copy only the
+URL. The same `IMPORT_URL` is used in Step 3, so set it again there if you open a new shell.
+
 ```bash
-# Review what will be created before applying
-curl -k https://rancher.example.com/v3/import/<token>.yaml | kubectl apply --dry-run=client -f -
+IMPORT_URL="REPLACE_ME"     # https://RANCHER_HOST/v3/import/....yaml from the UI
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ "$IMPORT_URL" = REPLACE_ME ]; then
+  echo "set IMPORT_URL first"
+else
+  # Review what will be created; nothing is changed (--dry-run=client)
+  curl --insecure -sfL "$IMPORT_URL" | kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" apply --dry-run=client -f -
+fi
 ```
 
-The dry-run output should list: namespace, serviceaccount, clusterrolebinding, clusterrole, secret, deployment, daemonset — all in `cattle-system`.
+The dry-run output should list: namespace, serviceaccount, clusterrole, clusterrolebinding, secret and deployment, in `cattle-system`.
 
 ### Step 3: Apply the Manifest to the Downstream Cluster
 
-```bash
-export KUBECONFIG=/path/to/downstream-kubeconfig.yaml
+`kubectl apply -f URL` fails with an x509 error against a self-signed Rancher, so the manifest is
+fetched with `curl --insecure`. The guard refuses to run against the cluster that runs Rancher.
 
-kubectl apply -f https://rancher.example.com/v3/import/<token>.yaml
+```bash
+IMPORT_URL="${IMPORT_URL:-REPLACE_ME}"     # set in Step 2; paste it here in a new shell
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ "$IMPORT_URL" = REPLACE_ME ]; then
+  echo "set IMPORT_URL first"
+elif [ ! -f "$DOWNSTREAM_KUBECONFIG" ]; then
+  echo "missing $DOWNSTREAM_KUBECONFIG: do Set up the downstream VM first"
+elif kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system get deploy rancher >/dev/null 2>&1; then
+  echo "STOP: $DOWNSTREAM_KUBECONFIG points at the cluster that runs Rancher"
+else
+  curl --insecure -sfL "$IMPORT_URL" | kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" apply -f -
+fi
 ```
 
 Expected output:
@@ -634,14 +773,16 @@ deployment.apps/cattle-cluster-agent created
 ### Step 4: Watch the Agent Start
 
 ```bash
-kubectl -n cattle-system get pods -w
-# Watch for: cattle-cluster-agent-<hash> 1/1 Running
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system rollout status deploy/cattle-cluster-agent --timeout=300s
+kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system get pods
+# Expect: cattle-cluster-agent-... 1/1 Running
 ```
 
 ### Step 5: Verify Agent Logs Show Connected
 
 ```bash
-kubectl -n cattle-system logs -l app=cattle-cluster-agent --tail=30
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system logs -l app=cattle-cluster-agent --tail=30
 ```
 
 Look for lines containing:
@@ -658,19 +799,22 @@ Navigate to **Cluster Management**. The cluster should reach `Active` state with
 ### Step 7: Test kubectl Access Through Rancher Proxy
 
 ```bash
-# Download the Rancher-proxied kubeconfig
-# UI: Cluster → ⋮ → Download KubeConfig → save to rancher-downstream.yaml
-export KUBECONFIG=rancher-downstream.yaml
-kubectl get nodes
-kubectl get pods -A
-# All output should come from the downstream cluster via the Rancher proxy
+# Download the Rancher-proxied kubeconfig first:
+# UI: Cluster → ⋮ → Download KubeConfig → save it as $HOME/.kube/rancher-downstream.yaml
+PROXY_KUBECONFIG="$HOME/.kube/rancher-downstream.yaml"
+if [ ! -f "$PROXY_KUBECONFIG" ]; then
+  echo "save the downloaded kubeconfig as $PROXY_KUBECONFIG first"
+else
+  kubectl --kubeconfig "$PROXY_KUBECONFIG" get nodes
+  kubectl --kubeconfig "$PROXY_KUBECONFIG" get pods -A
+  # All output should come from the downstream cluster via the Rancher proxy
+fi
 ```
 
 ### Step 8: Verify Fleet Agent Deployed
 
 ```bash
-export KUBECONFIG=/path/to/downstream-kubeconfig.yaml
-kubectl -n cattle-fleet-system get pods
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-fleet-system get pods
 # Should show fleet-agent pod Running
 ```
 
@@ -678,27 +822,48 @@ Fleet is automatically deployed to imported clusters by Rancher. You can now cre
 
 ### Using the Automation Script
 
-For repeatable imports across many clusters:
+For repeatable imports across many clusters. Use it **instead of** Steps 1-3, not after them: a
+cluster that is already imported must not be imported again. Run it from the course root on the
+management VM. It needs `curl`, `jq` and `kubectl`, and refuses a `--kubeconfig` whose cluster runs
+Rancher.
 
 ```bash
-# The API token is read from the environment (or a hidden prompt), never from argv
-export RANCHER_TOKEN='token-xxxx:yyyyyyyy'
+sudo dnf install -y jq
 
-# Dry-run first
-./labs/rancher-import-cluster.sh \
-  --rancher-url https://rancher.example.com \
-  --cluster-name my-downstream-k3s \
-  --kubeconfig /path/to/downstream-kubeconfig.yaml \
-  --dry-run
+RANCHER_URL="REPLACE_ME"          # e.g. https://rancher.192.168.1.10.sslip.io (your RANCHER_HOST)
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ "$RANCHER_URL" = REPLACE_ME ]; then
+  echo "set RANCHER_URL first"
+else
+  # API key from the UI (avatar → Account & API Keys); read hidden, never put on the command line
+  read -rsp "Rancher API token: " RANCHER_TOKEN; echo; export RANCHER_TOKEN
 
-# Live run
-./labs/rancher-import-cluster.sh \
-  --rancher-url https://rancher.example.com \
-  --cluster-name my-downstream-k3s \
-  --kubeconfig /path/to/downstream-kubeconfig.yaml
+  # Dry-run first. --insecure only because the lab Rancher uses a self-signed certificate.
+  18_rancher/labs/rancher-import-cluster.sh \
+    --rancher-url "$RANCHER_URL" \
+    --cluster-name my-downstream-k3s \
+    --kubeconfig "$DOWNSTREAM_KUBECONFIG" \
+    --insecure \
+    --dry-run
+fi
 ```
 
-Add `--insecure` only in labs where Rancher uses a self-signed certificate. The script performs preflight checks, calls the Rancher API, applies the manifest, and polls until the cluster reaches `Active` state (5-minute timeout).
+If the dry-run looks right, run the same command again without `--dry-run`:
+
+```bash
+RANCHER_URL="${RANCHER_URL:-REPLACE_ME}"
+if [ "$RANCHER_URL" = REPLACE_ME ] || [ -z "${RANCHER_TOKEN:-}" ]; then
+  echo "set RANCHER_URL and RANCHER_TOKEN first (previous block)"
+else
+  18_rancher/labs/rancher-import-cluster.sh \
+    --rancher-url "$RANCHER_URL" \
+    --cluster-name my-downstream-k3s \
+    --kubeconfig "$HOME/.kube/downstream.yaml" \
+    --insecure
+fi
+```
+
+Drop `--insecure` when Rancher has a certificate from a trusted CA. The script performs preflight checks, calls the Rancher API, applies the manifest, and polls until the cluster reaches `Active` state (5-minute timeout).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

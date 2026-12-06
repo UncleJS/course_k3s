@@ -265,12 +265,17 @@ podman push docker.io/myorg/taskr-web:2.1.0
 For private Docker Hub images, k3s needs a pull secret:
 
 ```bash
-kubectl create secret docker-registry dockerhub-creds \
-  --docker-server=https://index.docker.io/v1/ \
-  --docker-username=myorg \
-  --docker-password=<access-token> \
-  --docker-email=ci@example.com \
-  -n taskr
+DOCKERHUB_TOKEN="REPLACE_ME"   # a Docker Hub access token
+if [ "$DOCKERHUB_TOKEN" = REPLACE_ME ]; then
+  echo "set DOCKERHUB_TOKEN first"
+else
+  kubectl create secret docker-registry dockerhub-creds \
+    --docker-server=https://index.docker.io/v1/ \
+    --docker-username=myorg \
+    --docker-password="$DOCKERHUB_TOKEN" \
+    --docker-email=ci@example.com \
+    -n taskr
+fi
 ```
 
 Reference it in your Pod spec:
@@ -317,8 +322,8 @@ kubectl create secret docker-registry ghcr-creds \
 ```bash
 # Install cosign
 # pinned release; newer: https://github.com/sigstore/cosign/releases
-curl -L https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
-  -o /usr/local/bin/cosign && chmod +x /usr/local/bin/cosign
+sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+  -o /usr/local/bin/cosign && sudo chmod +x /usr/local/bin/cosign
 
 # ── Generate a key pair (store private key in your secrets vault) ──────────
 cosign generate-key-pair
@@ -377,9 +382,15 @@ flowchart LR
 ```bash
 # Install trivy
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-  | sh -s -- -b /usr/local/bin v0.77.0   # pinned; newer: https://github.com/aquasecurity/trivy/releases
+  | sudo sh -s -- -b /usr/local/bin v0.77.0   # pinned; newer: https://github.com/aquasecurity/trivy/releases
 
 # ── Scan a local image (before push) ──────────────────────────────────────
+# Trivy cannot see Podman's local store unless the Podman socket runs, and
+# the image isn't in a registry yet, so export it and scan the archive:
+podman save -o /tmp/taskr-web.tar ghcr.io/myorg/taskr-web:2.1.0
+trivy image --input /tmp/taskr-web.tar
+
+# ── Scan an image that is already in a registry ──────────────────────────
 trivy image ghcr.io/myorg/taskr-web:2.1.0
 
 # ── Scan and exit non-zero on CRITICAL (use in CI gates) ──────────────────
@@ -414,7 +425,8 @@ kubectl get deployment web -n taskr \
 
 > **Trivy + Podman tip:** Trivy can scan from Podman's local store directly:
 > ```bash
-> trivy image --input <(podman save myorg/taskr-web:2.1.0)
+> podman save -o /tmp/taskr-web.tar myorg/taskr-web:2.1.0
+> trivy image --input /tmp/taskr-web.tar
 > ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -552,12 +564,11 @@ k3s reads `/etc/rancher/k3s/registries.yaml` at startup to configure registry mi
 # /etc/rancher/k3s/registries.yaml
 
 mirrors:
-  # Mirror Docker Hub pulls through your local registry
-  "docker.io":
-    endpoint:
-      - "http://localhost:31234"   # NodePort: containerd on the host cannot resolve cluster DNS names
-
-  # Local NodePort registry (insecure)
+  # Local NodePort registry (insecure). Use the NodePort address:
+  # containerd on the host cannot resolve cluster DNS names.
+  # Do NOT list "docker.io" here with this endpoint: a plain registry:3 is
+  # not a Docker Hub cache, so every docker.io pull would first miss here.
+  # (A real pull-through cache is shown in "Configuring Mirror Registries" below.)
   "localhost:31234":
     endpoint:
       - "http://localhost:31234"
@@ -570,6 +581,8 @@ mirrors:
 configs:
   # Credentials for private registry
   "registry.example.com":
+    # Plaintext on disk: keep the file root-only (sudo chmod 600 ...) and
+    # use a read-only robot/pull token, never a personal password.
     auth:
       username: robot$myapp
       password: "super-secret-token"
@@ -717,43 +730,44 @@ k3s bundles two tools for inspecting the containerd image store:
 
 ```bash
 # List all images known to containerd
-sudo k3s crictl images
+sudo /usr/local/bin/k3s crictl images
 
 # Pull an image manually (useful for pre-caching)
-sudo k3s crictl pull ghcr.io/myorg/taskr-web:2.1.0
+sudo /usr/local/bin/k3s crictl pull ghcr.io/myorg/taskr-web:2.1.0
 
 # Inspect image details
-sudo k3s crictl inspecti ghcr.io/myorg/taskr-web:2.1.0
+sudo /usr/local/bin/k3s crictl inspecti ghcr.io/myorg/taskr-web:2.1.0
 
 # List running containers
-sudo k3s crictl ps
+sudo /usr/local/bin/k3s crictl ps
 
-# Get logs from a container by container ID
-sudo k3s crictl logs <container-id>
+# Get logs from a container by container ID (here: the first one listed)
+CID=$(sudo /usr/local/bin/k3s crictl ps -q | head -1)
+sudo /usr/local/bin/k3s crictl logs "$CID"
 ```
 
 ### `ctr` — containerd native CLI
 
 ```bash
 # List images in the k8s.io namespace (what k3s uses)
-sudo k3s ctr images ls
+sudo /usr/local/bin/k3s ctr images ls
 
 # Pull an image into the k8s.io namespace
-sudo k3s ctr images pull ghcr.io/myorg/taskr-web:2.1.0
+sudo /usr/local/bin/k3s ctr images pull ghcr.io/myorg/taskr-web:2.1.0
 
 # Import a tar archive (air-gapped import)
-sudo k3s ctr images import webapp-2.1.0.tar
+sudo /usr/local/bin/k3s ctr images import webapp-2.1.0.tar
 
 # Remove an image
-sudo k3s ctr images rm ghcr.io/myorg/taskr-web:2.1.0
+sudo /usr/local/bin/k3s ctr images rm ghcr.io/myorg/taskr-web:2.1.0
 
 # Tag an existing image to a new name
-sudo k3s ctr images tag \
+sudo /usr/local/bin/k3s ctr images tag \
   ghcr.io/myorg/taskr-web:2.1.0 \
   localhost:31234/myorg/taskr-web:2.1.0
 ```
 
-> **Namespace note:** containerd uses namespaces to isolate images. k3s stores its images in the `k8s.io` namespace. Always use `k3s ctr` (not raw `ctr`) to ensure you're operating in the right namespace.
+> **Namespace note:** containerd uses namespaces to isolate images. k3s stores its images in the `k8s.io` namespace. Always use `k3s ctr` (not raw `ctr`) to ensure you're operating in the right namespace. Call it by full path under sudo (`sudo /usr/local/bin/k3s ...`): sudo's `secure_path` on RHEL leaves out `/usr/local/bin`, so a bare `sudo k3s` fails with "command not found" (see [Module 02](../02_installation/01_single_node_quickstart.md)).
 
 ```mermaid
 sequenceDiagram
@@ -803,10 +817,10 @@ scp airgap-images.tar node2:/tmp/
 # ─── On each k3s node ────────────────────────────────────────────────────
 
 # Import into containerd's k8s.io namespace
-sudo k3s ctr images import /tmp/airgap-images.tar
+sudo /usr/local/bin/k3s ctr images import /tmp/airgap-images.tar
 
 # Verify
-sudo k3s ctr images ls | grep -E "taskr|postgres|redis"
+sudo /usr/local/bin/k3s ctr images ls | grep -E "taskr|postgres|redis"
 ```
 
 ### k3s Air-Gap Bundle (preferred for clusters)
@@ -918,7 +932,7 @@ An empty entry under `mirrors:` means "try the embedded mirror first, fall back 
 | Multi-arch manifest not pushed | ARM node pulls wrong architecture | Use `buildah manifest push --all` not plain `podman push` |
 | Trivy scan blocks on unfixed CVEs | CI never passes | Add `--ignore-unfixed` to skip CVEs with no available fix |
 | cosign verify fails on first deploy | Kyverno blocks unsigned images | Sign image immediately after push in the same CI job |
-| `ctr images ls` shows no images | Running bare `ctr` instead of `k3s ctr` | Always use `sudo k3s ctr images ls` |
+| `ctr images ls` shows no images | Running bare `ctr` instead of `k3s ctr` | Always use `sudo /usr/local/bin/k3s ctr images ls` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -949,12 +963,12 @@ An empty entry under `mirrors:` means "try the embedded mirror first, fall back 
 
 # Install trivy
 curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-  | sh -s -- -b /usr/local/bin v0.77.0   # pinned; newer: https://github.com/aquasecurity/trivy/releases
+  | sudo sh -s -- -b /usr/local/bin v0.77.0   # pinned; newer: https://github.com/aquasecurity/trivy/releases
 
 # Install cosign
 # pinned release; newer: https://github.com/sigstore/cosign/releases
-curl -L https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
-  -o /usr/local/bin/cosign && chmod +x /usr/local/bin/cosign
+sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+  -o /usr/local/bin/cosign && sudo chmod +x /usr/local/bin/cosign
 
 # ── Part 1: Deploy the local registry ─────────────────────────────────────
 kubectl apply -f - <<'EOF'
@@ -1017,11 +1031,14 @@ CFILE
 
 podman build -t localhost:${REGISTRY_PORT}/hello-k3s:1.0.0 /tmp/hello-k3s
 
-# Scan the image — fails if CRITICAL CVEs found
+# Scan the image before pushing it. Trivy can't read Podman's store without
+# the Podman socket, and the image isn't in a registry yet, so scan an export.
+# (--exit-code 0 only reports; use --exit-code 1 to fail on findings.)
+podman save -o /tmp/hello-k3s.tar localhost:${REGISTRY_PORT}/hello-k3s:1.0.0
 trivy image \
   --exit-code 0 \
   --severity CRITICAL,HIGH \
-  localhost:${REGISTRY_PORT}/hello-k3s:1.0.0
+  --input /tmp/hello-k3s.tar
 
 # ── Part 3: Sign the image ─────────────────────────────────────────────────
 cosign generate-key-pair   # creates cosign.key and cosign.pub
@@ -1045,16 +1062,17 @@ configs:
 YAML
 
 sudo systemctl restart k3s
-sleep 15  # wait for k3s to come back
+sleep 15  # give the API server time to come back
+kubectl wait --for=condition=Ready node --all --timeout=120s
 
 # ── Part 6: Deploy the image ──────────────────────────────────────────────
 kubectl create deployment hello-k3s \
   --image=localhost:${REGISTRY_PORT}/hello-k3s:1.0.0 \
   -n default
-kubectl rollout status deployment/hello-k3s
+kubectl rollout status deployment/hello-k3s --timeout=180s
 
 # ── Part 7: Verify the image is in containerd's store ────────────────────
-sudo k3s ctr images ls | grep hello-k3s
+sudo /usr/local/bin/k3s ctr images ls | grep hello-k3s
 kubectl logs deployment/hello-k3s
 
 # ── Part 8: Test multi-arch build (amd64 only on this lab host) ──────────

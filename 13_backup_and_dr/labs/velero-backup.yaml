@@ -80,9 +80,9 @@ spec:
 # =============================================================================
 # 2. VolumeSnapshotLocation — (optional, for CSI or cloud volume snapshots)
 # =============================================================================
-# Only needed if you are using CSI volume snapshots instead of Restic/Kopia
+# Only needed if you are using CSI volume snapshots instead of Kopia
 # file-system backup for PVC data. For most k3s on-prem setups, you can
-# skip this and rely on node-agent (Restic/Kopia) instead.
+# skip this and rely on node-agent (Kopia) instead (Velero 1.19 has no Restic uploader).
 #
 # Uncomment and adapt if needed:
 # =============================================================================
@@ -101,7 +101,7 @@ spec:
 # 3. Backup — Back up the 'default' namespace with PVC data
 # =============================================================================
 # Creates a one-shot backup of the 'default' namespace.
-# PVC data is backed up via Restic/Kopia (node-agent must be running).
+# PVC data is backed up via Kopia (node-agent must be running).
 #
 # Apply: kubectl apply -f velero-backup.yaml
 # Monitor: velero backup describe default-namespace-backup --details
@@ -275,7 +275,7 @@ spec:
 #     - persistentvolumes   # Let the StorageClass re-provision dynamically
 #
 #   # ---- Volume data -------------------------------------------------
-#   # Restore PVC data that was captured by Restic/Kopia:
+#   # Restore PVC data that was captured by Kopia:
 #   restorePVs: true
 #
 #   # ---- Conflict policy ---------------------------------------------

@@ -12,7 +12,10 @@
 - [Full Pipeline Flow](#full-pipeline-flow)
 - [Deploy-to-k3s Sequence](#deploy-to-k3s-sequence)
 - [Runner Options for k3s](#runner-options-for-k3s)
-  - [Installing a self-hosted runner on k3s](#installing-a-self-hosted-runner-on-k3s)
+  - [Self-hosted runner in a rootless Podman container (recommended)](#self-hosted-runner-in-a-rootless-podman-container-recommended)
+  - [Self-hosted runner security](#self-hosted-runner-security)
+  - [Using a GitHub-hosted runner instead](#using-a-github-hosted-runner-instead)
+  - [Actions Runner Controller (ARC) on k3s](#actions-runner-controller-arc-on-k3s)
 - [Setting Up the KUBECONFIG Secret](#setting-up-the-kubeconfig-secret)
   - [Step 1: Create a dedicated CI ServiceAccount on the k3s cluster](#step-1-create-a-dedicated-ci-serviceaccount-on-the-k3s-cluster)
   - [Step 2: Build and base64-encode the kubeconfig](#step-2-build-and-base64-encode-the-kubeconfig)
@@ -224,9 +227,46 @@ graph TD
     style SH fill:#0f766e,color:#fff
 ```
 
-### Installing a self-hosted runner on k3s
+### Self-hosted runner in a rootless Podman container (recommended)
 
-The cleanest approach for a private k3s cluster is to run the GitHub Actions runner as a Pod using the **actions-runner-controller** (ARC).
+For a k3s node on a private network (the course VM), the simplest working setup is a **self-hosted runner on the VM itself**, in a rootless Podman container managed by a Quadlet unit. The runner opens an outbound HTTPS connection to GitHub and waits for jobs, so nothing on the VM has to be reachable from the internet. Only the **deploy** job runs on it; test and build stay on GitHub-hosted runners.
+
+| Item | Value |
+|---|---|
+| Image | `ghcr.io/actions/actions-runner:2.338.2` (official, Ubuntu-based, includes `git`, `curl`, `jq`) |
+| State | Named volume `gh-runner-home` at `/home/runner` (registration and work directory survive restarts) |
+| Network | `host`, so the runner reaches the API server on the node's IP, port 6443 |
+| Labels | `self-hosted`, `linux`, `x64`, plus our own label `k3s`; the deploy job uses `runs-on: [self-hosted, k3s]` |
+| Memory | About 150 MB idle; a deploy job adds the `helm` and `kubectl` downloads |
+
+The full, pasteable steps are in the [Lab](#lab) (Step 3). Check for newer runner versions on the [actions/runner releases page](https://github.com/actions/runner/releases); a registered runner also updates itself.
+
+The runner image has no `kubectl` or `helm`, and no container engine. The deploy job installs `kubectl` and `helm` with the `azure/setup-kubectl` and `azure/setup-helm` actions, and image builds stay on GitHub-hosted runners, which do have Docker.
+
+### Self-hosted runner security
+
+A self-hosted runner executes whatever the workflow files in the repository tell it to, on your machine, with your network access. Before you register one:
+
+- **Use it only with private repositories.** In a public repository, anyone can open a pull request whose workflow runs on your runner. GitHub's own guidance is to never use self-hosted runners with public repositories.
+- **Restrict who can trigger jobs.** Only people with write access to the private repository can push workflow changes. Review changes to `.github/workflows/` like any other code that runs with production credentials.
+- **The runner can reach everything the VM can.** With host networking it can talk to the API server, the node's other ports, and your LAN. Run it as an unprivileged user (rootless Podman, as here), never as root, and never give it the Podman socket.
+- **Credentials live on the runner during a job.** The deploy job writes the CI kubeconfig into the runner's home volume. That kubeconfig is namespaced (see [Lesson 01](01_cicd_patterns_for_k3s.md#rbac-for-ci-service-accounts)), so a compromised job can damage that namespace but not the cluster.
+- **Remove runners you no longer use** (Lab, Step 8).
+
+### Using a GitHub-hosted runner instead
+
+A GitHub-hosted runner (`ubuntu-latest`) runs in GitHub's cloud. It can deploy to k3s only if the API server is reachable from the internet:
+
+- The node needs a **public IP or DNS name** that forwards to port 6443. A NAT'd home or lab VM is not reachable.
+- That name or IP must be in the API server certificate: add it with `--tls-san` (the `tls-san:` list in `/etc/rancher/k3s/config.yaml`) and restart k3s. See [Lesson 01: Getting the kubeconfig](01_cicd_patterns_for_k3s.md#getting-the-kubeconfig).
+- Restrict port 6443 in firewalld to the address ranges GitHub publishes at `https://api.github.com/meta` (the `actions` list). These ranges are large and change often, which is why a VPN (WireGuard, Tailscale) between runner and cluster, or a self-hosted runner, is the safer choice.
+- Never expose the API server through an anonymous public tunnel such as ngrok.
+
+### Actions Runner Controller (ARC) on k3s
+
+On a larger cluster, GitHub's official **Actions Runner Controller** runs runners as pods inside k3s and scales them with demand.
+
+> **Not for the 4 GB lab VM.** ARC adds a controller, a listener pod and one pod per runner, and each runner pod reserves memory. On a single 4 GB node that also runs the course workloads, use the Podman runner above.
 
 > **Which ARC?** GitHub's official Actions Runner Controller (ARC) is `gha-runner-scale-set` (chart version 0.15.1), installed from OCI charts and configured with a runner scale set. The older community ARC (`actions.summerwind.dev`, `RunnerDeployment`) is legacy; do not use it for new setups.
 
@@ -237,27 +277,36 @@ helm install arc \
   --create-namespace \
   --version 0.15.1 \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
+```
 
+```bash
 # 2. Create a Secret with a GitHub PAT (or use a GitHub App; see the ARC docs)
-kubectl create namespace arc-runners
-kubectl create secret generic arc-github-pat \
-  --namespace arc-runners \
-  --from-literal=github_token="${GITHUB_TOKEN}"
+GITHUB_PAT="REPLACE_ME"                                  # PAT with access to the repository
+GITHUB_REPO_URL="REPLACE_ME"                             # e.g. https://github.com/my-org/my-repo
+if [ "$GITHUB_PAT" = REPLACE_ME ] || [ "$GITHUB_REPO_URL" = REPLACE_ME ]; then
+  echo "set GITHUB_PAT and GITHUB_REPO_URL first"
+else
+  kubectl create namespace arc-runners
+  kubectl create secret generic arc-github-pat \
+    --namespace arc-runners \
+    --from-literal=github_token="$GITHUB_PAT"
+  unset GITHUB_PAT
 
-# 3. Install a runner scale set; the release name becomes the runner label
-helm install k3s-runner \
-  --namespace arc-runners \
-  --version 0.15.1 \
-  --set githubConfigUrl="https://github.com/my-org/my-repo" \
-  --set githubConfigSecret=arc-github-pat \
-  --set minRunners=1 \
-  --set maxRunners=4 \
-  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+  # 3. Install a runner scale set; the release name becomes the runner label
+  helm install k3s-runner \
+    --namespace arc-runners \
+    --version 0.15.1 \
+    --set githubConfigUrl="$GITHUB_REPO_URL" \
+    --set githubConfigSecret=arc-github-pat \
+    --set minRunners=0 \
+    --set maxRunners=2 \
+    oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+fi
 ```
 
 Find newer chart versions on the [ARC releases page](https://github.com/actions/actions-runner-controller/releases).
 
-Then in your workflow, target the self-hosted runner:
+Then in your workflow, target the scale set:
 
 ```yaml
 jobs:
@@ -265,7 +314,10 @@ jobs:
     runs-on: k3s-runner   # the scale set's release name is the runner label
 ```
 
-The runner pod already has in-cluster access to the k3s API server — no KUBECONFIG secret needed. Use a properly scoped ServiceAccount instead (see the RBAC section in Lesson 01).
+The runner pod can reach the k3s API server from inside the cluster, so it needs no network exposure. It does **not** get deploy rights or tools for free:
+
+- By default the runner pod runs as the namespace's `default` ServiceAccount, which has no RBAC permissions. Either give the runner a ServiceAccount bound to the `ci-deployer` Role (set `template.spec.serviceAccountName` in the scale set values), or keep using a `KUBECONFIG_BASE64` secret as below.
+- The default runner image has no `kubectl` or `helm`. Keep the `azure/setup-kubectl` and `azure/setup-helm` steps in the workflow.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -275,7 +327,7 @@ The runner pod already has in-cluster access to the k3s API server — no KUBECO
 
 ### Step 1: Create a dedicated CI ServiceAccount on the k3s cluster
 
-See Module 12 Lesson 01 for RBAC details. Apply the `production` Namespace, the `ci-deployer` Role and the RoleBinding from that lesson first; the snippet below only adds the ServiceAccount and its token. Quick summary:
+See [Lesson 01: RBAC for CI Service Accounts](01_cicd_patterns_for_k3s.md#rbac-for-ci-service-accounts) for the details. Apply the `production` Namespace, the `ci-deployer` Role (no access to Secrets or ServiceAccounts) and the RoleBinding from that lesson first; the snippet below only adds the ServiceAccount and its token. Quick summary:
 
 ```bash
 # Apply the CI RBAC resources
@@ -303,8 +355,13 @@ kubectl wait secret ci-deployer-token -n production \
 
 ### Step 2: Build and base64-encode the kubeconfig
 
+Set `K3S_SERVER` to the address the **runner** uses: `https://127.0.0.1:6443` for a runner on the server node with host networking (as in the Lab), the node's LAN IP for a runner elsewhere on your network, or a public name that is in the certificate's `--tls-san` list for a GitHub-hosted runner ([Using a GitHub-hosted runner instead](#using-a-github-hosted-runner-instead)).
+
 ```bash
-K3S_SERVER="https://your-k3s-ip-or-hostname:6443"
+K3S_SERVER="REPLACE_ME"    # e.g. https://127.0.0.1:6443 or https://192.168.1.50:6443
+if [ "$K3S_SERVER" = REPLACE_ME ]; then
+  echo "set K3S_SERVER first"
+else
 K3S_CA=$(kubectl get secret ci-deployer-token -n production \
   -o jsonpath='{.data.ca\.crt}')
 CI_TOKEN=$(kubectl get secret ci-deployer-token -n production \
@@ -330,6 +387,8 @@ users:
     user:
       token: ${CI_TOKEN}
 EOF
+echo
+fi
 ```
 
 ### Step 3: Add to GitHub repository secrets
@@ -392,16 +451,17 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
 
 ```yaml
 - name: Set up kubeconfig
+  env:
+    KUBECONFIG_BASE64: ${{ secrets.KUBECONFIG_BASE64 }}
   run: |
-    mkdir -p $HOME/.kube
-    echo "${{ secrets.KUBECONFIG_BASE64 }}" | base64 -d > $HOME/.kube/config
-    chmod 600 $HOME/.kube/config
+    mkdir -p "$HOME/.kube"
+    ( umask 077; echo "$KUBECONFIG_BASE64" | base64 -d > "$HOME/.kube/config" )
 
 - name: Deploy with kubectl
   run: |
-    # Set the new image tag
+    # Set the new image tag (GHCR image names must be lower case)
     kubectl set image deployment/my-app \
-      my-app=ghcr.io/${{ github.repository }}:${{ github.sha }} \
+      my-app="ghcr.io/${GITHUB_REPOSITORY,,}:${{ github.sha }}" \
       -n production
 
     # Wait for rollout to complete
@@ -417,11 +477,16 @@ GitHub Container Registry (GHCR) is built into GitHub and is free for public rep
     version: v4.3.2
 
 - name: Deploy with Helm
+  env:
+    HELM_DRIVER: configmap   # release history in ConfigMaps: the CI Role needs no Secret access
   run: |
+    # GHCR image names must be lower case
     helm upgrade --install my-app ./charts/my-app \
       --namespace production \
-      --set image.repository=ghcr.io/${{ github.repository }} \
+      --set image.repository="ghcr.io/${GITHUB_REPOSITORY,,}" \
       --set image.tag=${{ github.sha }} \
+      --set serviceAccount.create=false \
+      --set "imagePullSecrets[0].name=ghcr-pull" \
       --set replicaCount=2 \
       --rollback-on-failure \
       --timeout 5m \
@@ -525,6 +590,8 @@ Caching dramatically speeds up image builds (from minutes to seconds for small c
 
 GitHub Environments let you require human approval before deploying to sensitive targets.
 
+> **Plan limits.** On GitHub Free, Environments (and their secrets and protection rules) work only in **public** repositories. Private repositories need GitHub Pro, Team or Enterprise. Because a self-hosted runner must only serve private repositories, the [Lab](#lab) uses plain repository secrets and a manual dispatch for production instead.
+
 ### Create a protected environment
 
 1. Repository → Settings → Environments → New environment.
@@ -589,57 +656,349 @@ Key points:
 
 ## Lab
 
-```bash
-# Prerequisites:
-# - A GitHub repository with your application code
-# - k3s running and reachable from the GitHub runners (public API address, VPN, or a self-hosted runner;
-#   do not expose the API server through a public tunnel such as ngrok)
-# - Helm chart in ./charts/my-app
+In this lab you build a complete pipeline for a tiny static web app: GitHub-hosted runners test it and build the image into GHCR, and a **self-hosted runner on your k3s VM** deploys it with Helm. The VM never has to be reachable from the internet.
 
-# 1. Create the CI ServiceAccount and token
-kubectl apply -f - <<'EOF'
+```mermaid
+flowchart LR
+    DEV["git push<br/>(private repo)"] --> GH["GitHub Actions"]
+    GH --> T["test + build jobs<br/>ubuntu-latest (GitHub cloud)"]
+    T -->|"docker push"| GHCR[("ghcr.io")]
+    GH -->|"deploy job<br/>runs-on: self-hosted, k3s"| R["actions-runner<br/>rootless Podman on the VM"]
+    R -->|"helm upgrade<br/>namespaced kubeconfig"| K3S["k3s API<br/>127.0.0.1:6443"]
+    K3S -->|"pull with ghcr-pull Secret"| GHCR
+```
+
+**Before you start:**
+
+- The k3s VM from earlier modules, with `kubectl` and `helm` ([Module 08](../08_helm/01_helm_basics.md)) working.
+- Free memory: the deploy pods and the runner need roughly 300 MB. If you still run the monitoring stack, Argo CD or Flux from earlier modules, uninstall them first on a 4 GB VM.
+- A GitHub account. Create a new, empty, **private** repository (GitHub → New repository → Private, no README), for example `k3s-cicd-lab`. Keep it private: Step 3 attaches a self-hosted runner to it (see [Self-hosted runner security](#self-hosted-runner-security)).
+- A way to push to that repository from the VM: an SSH key added to your GitHub account, or HTTPS with a personal access token that has the `repo` and `workflow` scopes.
+
+> **GitHub plan note.** On GitHub Free, private repositories cannot use Environments, environment secrets or required reviewers. This lab therefore stores one **repository secret per environment** (`KUBECONFIG_STAGING_BASE64`, `KUBECONFIG_PRODUCTION_BASE64`). With GitHub Pro or Team you can switch to Environment secrets and add required reviewers to `production`; see the comments at the top of `labs/github-actions-deploy.yml`.
+
+**Step 1: install git.**
+
+```bash
+sudo dnf install -y git
+git --version
+```
+
+**Step 2: RBAC for both environments.** The workflow deploys to `staging` on every push and to `production` on manual dispatch, so each gets its own Namespace, ServiceAccount, token, Role and RoleBinding. The Role is the one from [Lesson 01](01_cicd_patterns_for_k3s.md#rbac-for-ci-service-accounts): no access to Secrets or ServiceAccounts, because the workflow runs Helm with `HELM_DRIVER=configmap` and the chart is installed with `serviceAccount.create=false`.
+
+```bash
+for NS in staging production; do
+kubectl apply -f - <<EOF
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: production
+  name: ${NS}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: ci-deployer
-  namespace: production
+  namespace: ${NS}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
   name: ci-deployer-token
-  namespace: production
+  namespace: ${NS}
   annotations:
     kubernetes.io/service-account.name: ci-deployer
 type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ci-deployer
+  namespace: ${NS}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ci-deployer
+  namespace: ${NS}
+subjects:
+  - kind: ServiceAccount
+    name: ci-deployer
+    namespace: ${NS}
+roleRef:
+  kind: Role
+  name: ci-deployer
+  apiGroup: rbac.authorization.k8s.io
+EOF
+kubectl wait secret ci-deployer-token -n "$NS" --for=jsonpath='{.data.token}' --timeout=30s
+done
+
+# Check the permissions: expect yes, yes, no, no
+SA=system:serviceaccount:staging:ci-deployer
+kubectl auth can-i patch deployments -n staging --as "$SA"
+kubectl auth can-i create configmaps -n staging --as "$SA"
+kubectl auth can-i get secrets -n staging --as "$SA"
+kubectl auth can-i patch deployments -n production --as "$SA"
+```
+
+**Step 3: register the self-hosted runner.** Get a registration token: in your repository go to **Settings → Actions → Runners → New self-hosted runner** and copy the token from the `./config.sh --url ... --token XXXX` line (it is valid for one hour). With the `gh` CLI you can instead run `gh api -X POST repos/OWNER/REPO/actions/runners/registration-token --jq .token`. Set both values:
+
+```bash
+GH_REPO="REPLACE_ME"        # owner/name, e.g. my-user/k3s-cicd-lab
+RUNNER_TOKEN="REPLACE_ME"   # the registration token from the Runners page
+if [ "$GH_REPO" = REPLACE_ME ] || [ "$RUNNER_TOKEN" = REPLACE_ME ]; then
+  echo "set GH_REPO and RUNNER_TOKEN first"
+else
+  echo "OK: will register a runner for https://github.com/$GH_REPO"
+fi
+```
+
+Register the runner. Its state goes into the named volume `gh-runner-home`, which Podman fills with the runner files from the image on first use:
+
+```bash
+if [ -z "${RUNNER_TOKEN:-}" ] || [ "$RUNNER_TOKEN" = REPLACE_ME ]; then
+  echo "run the previous block first"
+else
+  podman pull ghcr.io/actions/actions-runner:2.338.2
+  podman volume create --ignore gh-runner-home
+  podman run --rm --network host \
+    -v gh-runner-home:/home/runner \
+    ghcr.io/actions/actions-runner:2.338.2 \
+    ./config.sh --unattended --replace \
+      --url "https://github.com/$GH_REPO" \
+      --token "$RUNNER_TOKEN" \
+      --name "k3s-lab-runner" \
+      --labels k3s
+  unset RUNNER_TOKEN
+fi
+```
+
+Run the runner as a Quadlet-managed user service, so it restarts with the VM. `enable-linger` lets your user services run without an open login session:
+
+```bash
+sudo loginctl enable-linger "$USER"
+mkdir -p ~/.config/containers/systemd
+
+cat > ~/.config/containers/systemd/gh-runner-home.volume <<'EOF'
+[Volume]
+VolumeName=gh-runner-home
 EOF
 
-# 2. Apply the Role and RoleBinding from Lesson 01 (section "RBAC for CI Service Accounts"),
-#    set to namespace production
+cat > ~/.config/containers/systemd/gh-runner.container <<'EOF'
+[Unit]
+Description=GitHub Actions self-hosted runner (k3s lab)
 
-# 3. Build and store kubeconfig
-# (see "Setting Up the KUBECONFIG Secret" section above)
+[Container]
+Image=ghcr.io/actions/actions-runner:2.338.2
+ContainerName=gh-runner
+Volume=gh-runner-home.volume:/home/runner
+Network=host
+Exec=/home/runner/run.sh
 
-# 4. Copy labs/github-actions-deploy.yml to your repo
-mkdir -p .github/workflows
-cp labs/github-actions-deploy.yml .github/workflows/deploy.yml
+[Service]
+Restart=always
 
-# 5. Commit and push to trigger the workflow
-git add .github/workflows/deploy.yml
-git commit -m "ci: add GitHub Actions deploy workflow"
-git push origin main
+[Install]
+WantedBy=default.target
+EOF
 
-# 6. Watch the workflow run at:
-# https://github.com/YOUR_ORG/YOUR_REPO/actions
+systemctl --user daemon-reload
+systemctl --user start gh-runner.service
+sleep 10
+systemctl --user --no-pager status gh-runner.service | head -n 5
+podman logs --tail 5 gh-runner    # expect "Listening for Jobs"
 ```
+
+The runner now shows as **Idle** under **Settings → Actions → Runners**. If `systemctl --user` says it cannot connect to the bus, you switched user with `su`; log in over SSH as that user instead.
+
+**Step 4: one kubeconfig per environment.** The runner shares the VM's network, so it reaches the API server at `https://127.0.0.1:6443`, which is already in the k3s certificate. (A runner on another machine would use the node's LAN IP instead.) The files are written with mode 600 because they hold tokens; don't commit them.
+
+```bash
+K3S_SERVER="https://127.0.0.1:6443"
+for NS in staging production; do
+  K3S_CA=$(kubectl get secret ci-deployer-token -n "$NS" -o jsonpath='{.data.ca\.crt}')
+  CI_TOKEN=$(kubectl get secret ci-deployer-token -n "$NS" -o jsonpath='{.data.token}' | base64 -d)
+  ( umask 077; cat > ~/ci-kubeconfig-"$NS".yaml <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - cluster:
+      certificate-authority-data: ${K3S_CA}
+      server: ${K3S_SERVER}
+    name: k3s
+contexts:
+  - context:
+      cluster: k3s
+      user: ci-deployer
+      namespace: ${NS}
+    name: ci-context
+current-context: ci-context
+users:
+  - name: ci-deployer
+    user:
+      token: ${CI_TOKEN}
+EOF
+  )
+  # Expect "yes" then "no"
+  kubectl --kubeconfig ~/ci-kubeconfig-"$NS".yaml auth can-i patch deployments
+  kubectl --kubeconfig ~/ci-kubeconfig-"$NS".yaml auth can-i get secrets
+done
+ls -l ~/ci-kubeconfig-*.yaml
+```
+
+**Step 5: store the kubeconfigs as repository secrets.** Print each file as base64:
+
+```bash
+for NS in staging production; do
+  echo "=== KUBECONFIG_${NS^^}_BASE64 ==="
+  base64 -w 0 ~/ci-kubeconfig-"$NS".yaml; echo
+done
+```
+
+In the repository go to **Settings → Secrets and variables → Actions → New repository secret** and create `KUBECONFIG_STAGING_BASE64` and `KUBECONFIG_PRODUCTION_BASE64` with those values. (With the `gh` CLI: `base64 -w 0 ~/ci-kubeconfig-staging.yaml | gh secret set KUBECONFIG_STAGING_BASE64 -R OWNER/REPO`.) Then delete the local files:
+
+```bash
+rm -f ~/ci-kubeconfig-*.yaml
+```
+
+**Step 6: let k3s pull the private image.** Images that a private repository pushes to GHCR are private. The cluster pulls them with a token, not the workflow's `GITHUB_TOKEN`. Create a **classic** personal access token with only the `read:packages` scope (GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)); GHCR does not accept fine-grained tokens. You create this Secret as admin, once per namespace; the CI account cannot read or change it.
+
+```bash
+GHCR_USER="REPLACE_ME"      # your GitHub username
+GHCR_PAT="REPLACE_ME"       # classic PAT with read:packages only
+if [ "$GHCR_USER" = REPLACE_ME ] || [ "$GHCR_PAT" = REPLACE_ME ]; then
+  echo "set GHCR_USER and GHCR_PAT first"
+else
+  for NS in staging production; do
+    kubectl create secret docker-registry ghcr-pull -n "$NS" \
+      --docker-server=ghcr.io \
+      --docker-username="$GHCR_USER" \
+      --docker-password="$GHCR_PAT" \
+      --dry-run=client -o yaml | kubectl apply -f -
+  done
+  unset GHCR_PAT
+fi
+```
+
+**Step 7: create the app and push it.** First clone your empty repository. This block may ask for credentials, so run it on its own:
+
+```bash
+REPO_URL="REPLACE_ME"       # e.g. git@github.com:my-user/k3s-cicd-lab.git
+if [ "$REPO_URL" = REPLACE_ME ]; then
+  echo "set REPO_URL first"
+else
+  git clone "$REPO_URL" ~/k3s-cicd-lab
+fi
+```
+
+Then create the app: one HTML page served by nginx, a `Containerfile`, a Helm chart generated by `helm create`, and the workflow from this course. Set `COURSE_DIR` to where this course is checked out on the VM.
+
+```bash
+COURSE_DIR="REPLACE_ME"     # e.g. ~/course_k3s
+if [ "$COURSE_DIR" = REPLACE_ME ] || [ ! -f "$COURSE_DIR/12_cicd/labs/github-actions-deploy.yml" ]; then
+  echo "set COURSE_DIR to the course checkout first"
+elif [ -z "$(git -C ~/k3s-cicd-lab config user.email)" ]; then
+  echo "set your git identity first: git config --global user.name 'Your Name'; git config --global user.email you@example.com"
+else
+  cd ~/k3s-cicd-lab
+  git symbolic-ref HEAD refs/heads/main     # make sure the branch is called main
+
+  cat > index.html <<'EOF'
+<!doctype html>
+<html><head><title>k3s CI/CD lab</title></head>
+<body><h1>Hello from k3s CI/CD</h1></body></html>
+EOF
+
+  cat > Containerfile <<'EOF'
+FROM docker.io/library/nginx:1.30-alpine
+COPY index.html /usr/share/nginx/html/index.html
+EOF
+
+  mkdir -p charts
+  helm create charts/my-app >/dev/null
+  mkdir -p .github/workflows
+  cp "$COURSE_DIR"/12_cicd/labs/github-actions-deploy.yml .github/workflows/deploy.yml
+
+  helm lint charts/my-app
+  git add .
+  git commit -m "Add static app, Helm chart and deploy workflow"
+  git push -u origin main
+fi
+```
+
+**Step 8: watch the pipeline and check the result.** Open the repository's **Actions** tab. The `test` and `build` jobs run on GitHub's runners, then `deploy` is picked up by `k3s-lab-runner` (`podman logs -f gh-runner` shows it; press Ctrl+C to stop following). When it is green:
+
+```bash
+kubectl get deploy,pods,svc -n staging
+kubectl get configmaps -n staging -l owner=helm    # Helm release history (HELM_DRIVER=configmap)
+
+# Reach the app through a short-lived port-forward
+kubectl port-forward -n staging svc/my-app 8080:80 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
+curl -s http://127.0.0.1:8080/ | grep "Hello from k3s CI/CD"
+kill "$PF_PID"
+```
+
+To deploy the same commit to production, use **Actions → Build, Test, and Deploy → Run workflow** and choose `production`.
+
+Edit `index.html`, commit and push again, and watch a new image tag roll out to `staging`.
+
+**Step 9: clean up.**
+
+**Warning: the next block deletes the lab namespaces and everything in them** (both deployments, the CI accounts and the `ghcr-pull` Secrets).
+
+```bash
+for NS in staging production; do
+  HELM_DRIVER=configmap helm uninstall my-app -n "$NS" 2>/dev/null || true
+  kubectl delete namespace "$NS" --ignore-not-found
+done
+```
+
+To remove the runner, get a removal token from **Settings → Actions → Runners → k3s-lab-runner → Remove** (or `gh api -X POST repos/OWNER/REPO/actions/runners/remove-token --jq .token`):
+
+```bash
+REMOVE_TOKEN="REPLACE_ME"   # the removal token from the Runners page
+if [ "$REMOVE_TOKEN" = REPLACE_ME ]; then
+  echo "set REMOVE_TOKEN first"
+else
+  systemctl --user stop gh-runner.service
+  podman run --rm --network host -v gh-runner-home:/home/runner \
+    ghcr.io/actions/actions-runner:2.338.2 ./config.sh remove --token "$REMOVE_TOKEN"
+  unset REMOVE_TOKEN
+fi
+```
+
+**Warning: the next block deletes the runner's Quadlet units, its volume and its image.**
+
+```bash
+systemctl --user stop gh-runner.service 2>/dev/null || true
+rm -f ~/.config/containers/systemd/gh-runner.container ~/.config/containers/systemd/gh-runner-home.volume
+systemctl --user daemon-reload
+podman volume rm --force gh-runner-home
+podman rmi --ignore ghcr.io/actions/actions-runner:2.338.2
+```
+
+If the runner still shows as offline under **Settings → Actions → Runners**, remove it there. Delete the `read:packages` token on GitHub when you no longer need it.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 

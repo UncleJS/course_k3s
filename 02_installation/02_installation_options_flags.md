@@ -47,6 +47,8 @@
 
 ## Configuration Methods
 
+> **Read this lesson as a reference.** Your course VM keeps the default install from [Lesson 01](01_single_node_quickstart.md). Blocks here that install or reconfigure k3s are examples for a **fresh, throwaway host**: each one checks for an existing k3s and stops if it finds one. Running them on your course VM would rename the node, disable components or replace the network, and later lessons would fail.
+
 k3s can be configured in three ways, applied in this order of precedence:
 
 1. **CLI flags** — passed directly to `k3s server` or `k3s agent`
@@ -116,13 +118,18 @@ If you suspect a mismatch between your config file and what's running, `systemct
 Pass env vars to the installer script to control install behavior:
 
 ```bash
-# Install with environment variables
+# Fresh host only: install with environment variables
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+K3S_VERSION="REPLACE_ME"   # e.g. v1.37.3+k3s1
+[ "$K3S_VERSION" != REPLACE_ME ] || { echo "Set K3S_VERSION first"; exit 1; }
 curl -sfL https://get.k3s.io | \
-  INSTALL_K3S_VERSION="YOUR_K3S_VERSION" \
+  INSTALL_K3S_VERSION="$K3S_VERSION" \
   INSTALL_K3S_EXEC="server --disable traefik" \
-  K3S_TOKEN="mysecrettoken" \
+  K3S_TOKEN="$(openssl rand -hex 32)" \
   K3S_KUBECONFIG_MODE="600" \
   sh -
+)
 ```
 
 | Variable | Description | Example |
@@ -150,19 +157,23 @@ curl -sfL https://get.k3s.io | \
 
 The config file at `/etc/rancher/k3s/config.yaml` is the recommended approach for all non-trivial deployments. It supports all the same options as CLI flags, using YAML syntax: each key is the flag name without the leading `--`, in kebab-case (`write-kubeconfig-mode`, not `writeKubeconfigMode`).
 
-**Create the directory and file before running the installer:**
+**Create the directory and file before running the installer.** This is a **fresh host only** example: k3s reads `config.yaml` at every start, so writing it on your course VM would rename the node, disable Traefik and change the token at the next restart. The block stops if k3s is already installed, and it generates a random token instead of a guessable one.
 
 ```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+[ ! -e /etc/rancher/k3s/config.yaml ] || { echo "config.yaml already exists: not overwriting it"; exit 1; }
+K3S_TOKEN_VALUE=$(openssl rand -hex 32)
 sudo mkdir -p /etc/rancher/k3s
-sudo tee /etc/rancher/k3s/config.yaml <<'EOF'
+sudo tee /etc/rancher/k3s/config.yaml >/dev/null <<EOF
 # ============================================================
 # k3s Server Configuration
 # Full reference: https://docs.k3s.io/installation/configuration
 # ============================================================
 
 # ── Cluster Identity ──────────────────────────────────────
-# Shared secret for joining agents and additional servers
-token: "change-me-to-a-long-random-secret"
+# Shared secret for joining agents and additional servers (generated above)
+token: "${K3S_TOKEN_VALUE}"
 
 # Unique name for this node (default: hostname)
 node-name: "server-01"
@@ -222,6 +233,8 @@ data-dir: "/var/lib/rancher/k3s"
 # etcd-s3-bucket: "my-k3s-backups"
 # etcd-s3-region: "us-east-1"
 EOF
+sudo chmod 600 /etc/rancher/k3s/config.yaml
+)
 ```
 
 ### Config File for Agent Nodes
@@ -231,7 +244,7 @@ Agent nodes use a simpler configuration:
 ```yaml
 # /etc/rancher/k3s/config.yaml on agent nodes
 server: "https://192.168.1.10:6443"
-token: "change-me-to-a-long-random-secret"
+token: "PASTE_THE_SERVER_TOKEN"   # sudo cat /var/lib/rancher/k3s/server/node-token on the server
 node-name: "worker-01"
 node-label:
   - "environment=production"
@@ -348,28 +361,31 @@ k3s agent [OPTIONS]
 
 k3s lets you disable its built-in components so you can replace them. Disabling a component removes its manifest from `/var/lib/rancher/k3s/server/manifests/` and prevents k3s from managing it.
 
+| Flag at install | Disables | Replace with |
+|-----------------|----------|--------------|
+| `--disable traefik` | Traefik ingress | Your own ingress or Gateway API controller |
+| `--disable servicelb` | ServiceLB (Klipper) | MetalLB |
+| `--disable local-storage` | local-path provisioner | Longhorn or NFS |
+| `--disable-kube-proxy` | kube-proxy | Cilium's eBPF replacement |
+
+The same in `config.yaml`:
+
+```yaml
+disable:
+  - traefik
+  - servicelb
+```
+
+Example of combining several flags (**fresh host only**; the block stops if k3s is installed):
+
 ```bash
-# Disable Traefik — install your own ingress (nginx, etc.)
-curl -sfL https://get.k3s.io | sh -s - --disable traefik
-
-# Or in config.yaml:
-# disable:
-#   - traefik
-
-# Disable ServiceLB (Klipper) — use MetalLB instead
-curl -sfL https://get.k3s.io | sh -s - --disable servicelb
-
-# Disable local-storage — use Longhorn or NFS
-curl -sfL https://get.k3s.io | sh -s - --disable local-storage
-
-# Disable kube-proxy — use Cilium's eBPF replacement
-curl -sfL https://get.k3s.io | sh -s - --disable-kube-proxy
-
-# Multiple disables
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 curl -sfL https://get.k3s.io | sh -s - \
   --disable traefik \
   --disable servicelb \
   --disable local-storage
+)
 ```
 
 > **Tip:** You can also disable a component on a running cluster: add it to `disable:` in `config.yaml` and restart k3s. k3s then uninstalls the add-on and deletes its manifest from `/var/lib/rancher/k3s/server/manifests/`. You don't need to delete anything by hand.
@@ -429,7 +445,7 @@ The single most common networking misconfiguration is choosing CIDRs that overla
 - `cluster-dns` must be a single IP within `service-cidr`
 - If you run multiple k3s clusters, use different CIDRs for each
 
-```bash
+```yaml
 # Example: corporate network is 10.0.0.0/8
 # WRONG — pod CIDR overlaps with corporate network
 cluster-cidr: "10.42.0.0/16"   # CONFLICT if your nodes are in 10.x.x.x
@@ -449,16 +465,14 @@ cluster-dns: "172.17.0.10"
 | `wireguard-native` | Low + encryption | WireGuard kernel module | Untrusted network segments |
 | `none` | None | Manual CNI install | Installing Calico, Cilium, etc. |
 
-```bash
+```yaml
+# config.yaml examples: choose ONE value, at install time only
 # Edge/IoT: host-gw for lowest overhead (flat network)
 flannel-backend: "host-gw"
-
-# Encrypted overlay for branch-office or VPN-less setups
-flannel-backend: "wireguard-native"
-
-# Replace with Cilium (eBPF)
-flannel-backend: "none"
-# Then install Cilium separately
+# Encrypted overlay for branch-office or VPN-less setups:
+# flannel-backend: "wireguard-native"
+# Replace with Cilium (eBPF), then install Cilium separately:
+# flannel-backend: "none"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -474,13 +488,19 @@ k3s automatically generates TLS certificates for all cluster components. Underst
 The API server certificate is signed for `localhost`, `127.0.0.1`, and the node's primary IP by default. Any client that accesses the API using a different address will receive a TLS certificate validation error.
 
 ```bash
-# Add SANs at install time
+# Add SANs at install time (fresh host only)
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 curl -sfL https://get.k3s.io | sh -s - \
   --tls-san 192.168.1.10 \
   --tls-san k3s.example.com \
   --tls-san 10.0.0.1
+)
+```
 
-# Or in config.yaml:
+Or in `config.yaml`:
+
+```yaml
 tls-san:
   - "192.168.1.10"
   - "k3s.example.com"
@@ -503,14 +523,13 @@ EOF
 
 # 2. Stop k3s, then rotate (rotation requires the service stopped)
 sudo systemctl stop k3s
-sudo k3s certificate rotate
+sudo /usr/local/bin/k3s certificate rotate
 
 # 3. Start k3s
 sudo systemctl start k3s
 
 # 4. Copy the new kubeconfig
-sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-sudo chown $(id -u):$(id -g) ~/.kube/config
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
 ```
 
 ### cluster-domain
@@ -550,11 +569,11 @@ k3s client and server certificates are valid for 1 year. Each time k3s **starts*
 ```bash
 # Force certificate rotation (the service must be stopped first)
 sudo systemctl stop k3s
-sudo k3s certificate rotate
+sudo /usr/local/bin/k3s certificate rotate
 sudo systemctl start k3s
 
 # Check certificate expiry for all k3s certificates
-sudo k3s certificate check --output table
+sudo /usr/local/bin/k3s certificate check --output table
 
 # Or inspect one cert directly:
 sudo openssl x509 -enddate -noout \
@@ -567,23 +586,49 @@ sudo openssl x509 -enddate -noout \
 
 ## Custom CNI Configuration
 
-To replace Flannel with Calico or Cilium:
+To replace Flannel with Calico or Cilium.
+
+> **Warning: separate throwaway VM only.** The CNI can only be chosen at first install. Don't run these blocks on your course VM: they need a host with no k3s on it, and the guard line stops them if k3s is installed. To go back afterwards, uninstall k3s on that VM ([Uninstall & Cleanup](04_uninstall_and_cleanup.md)).
+
+**Step 1: install k3s with Flannel disabled** (throwaway VM only):
 
 ```bash
-# Step 1: Install k3s with Flannel disabled
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 curl -sfL https://get.k3s.io | sh -s - \
   --flannel-backend=none \
   --disable-network-policy
+)
+```
 
-# Step 2: Install Calico
-kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
+**Step 2: install ONE CNI.** Choose ONE of the two blocks below.
 
-# OR install Cilium
-helm repo add cilium https://helm.cilium.io/
-helm install cilium cilium/cilium \
-  --version 1.20.5 \
-  --namespace kube-system \
-  --set operator.replicas=1
+**Choice 1: Calico.** The plain manifest defaults to the pool `192.168.0.0/16`, which overlaps many home LANs and doesn't match k3s's `cluster-cidr`. Set it to `10.42.0.0/16` before you apply it:
+
+```bash
+(
+set -euo pipefail
+curl -fsSLO https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
+sed -i -e 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|' \
+       -e 's|#   value: "192.168.0.0/16"|  value: "10.42.0.0/16"|' calico.yaml
+grep -A1 'name: CALICO_IPV4POOL_CIDR' calico.yaml   # expect value: "10.42.0.0/16"
+grep -q 'value: "10.42.0.0/16"' calico.yaml || { echo "CIDR edit failed: check calico.yaml by hand"; exit 1; }
+kubectl apply -f calico.yaml
+)
+```
+
+**Choice 2: Cilium.** Needs `helm` (install it first from [helm.sh/docs/intro/install](https://helm.sh/docs/intro/install/)):
+
+```bash
+if ! command -v helm >/dev/null; then
+  echo "Install helm first: https://helm.sh/docs/intro/install/"
+else
+  helm repo add cilium https://helm.cilium.io/
+  helm install cilium cilium/cilium \
+    --version 1.20.5 \
+    --namespace kube-system \
+    --set operator.replicas=1
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -633,15 +678,25 @@ sudo systemctl restart k3s
 
 ## Node Labels and Taints at Install
 
+**Run ON A NEW WORKER VM, not on your server.** This installs a k3s **agent**; on the server host it would create a second, crash-looping service. Adding workers is covered in [Module 06](../06_multi_node_cluster/01_adding_agent_nodes.md).
+
 ```bash
-# Add labels at install (agent)
+# Add labels at install (agent) — worker VM only
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+SERVER_IP="REPLACE_ME"      # the server's IP
+JOIN_TOKEN="REPLACE_ME"     # on the server: sudo cat /var/lib/rancher/k3s/server/node-token
+if [ "$SERVER_IP" = REPLACE_ME ] || [ "$JOIN_TOKEN" = REPLACE_ME ]; then
+  echo "Set SERVER_IP and JOIN_TOKEN first"; exit 1
+fi
 curl -sfL https://get.k3s.io | \
-  K3S_URL="https://192.168.1.10:6443" \
-  K3S_TOKEN="mysecret" \
+  K3S_URL="https://${SERVER_IP}:6443" \
+  K3S_TOKEN="$JOIN_TOKEN" \
   sh -s - \
   --node-label "environment=production" \
   --node-label "zone=us-east-1a" \
   --node-taint "dedicated=gpu:NoSchedule"
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -664,7 +719,7 @@ write-kubeconfig-mode: "0644"
 ### Production single-node
 
 ```yaml
-token: "change-me-long-random-string"
+token: "REPLACE_WITH_OUTPUT_OF_openssl_rand_hex_32"
 cluster-init: true   # embedded etcd; etcd-snapshot settings do nothing on SQLite
 tls-san:
   - "your.domain.com"
@@ -690,17 +745,21 @@ kubelet-arg:
 ### CI/CD cluster (fast startup)
 
 ```bash
+# Fresh host only (a disposable CI machine)
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 curl -sfL https://get.k3s.io | sh -s - \
   --disable traefik \
   --disable metrics-server \
   --write-kubeconfig-mode 644
+)
 ```
 
 ### HA cluster (3 servers)
 
 ```yaml
 # Server 1 (--cluster-init)
-token: "shared-secret-all-nodes-must-match"
+token: "REPLACE_WITH_ONE_RANDOM_SECRET"   # openssl rand -hex 32; same on every server
 cluster-init: true
 tls-san:
   - "192.168.1.10"   # VIP or load balancer IP
@@ -709,7 +768,7 @@ tls-san:
 etcd-snapshot-schedule-cron: "0 2 * * *"
 
 # Server 2 and 3 (join existing)
-token: "shared-secret-all-nodes-must-match"
+token: "REPLACE_WITH_ONE_RANDOM_SECRET"   # openssl rand -hex 32; same on every server
 server: "https://192.168.1.10:6443"
 ```
 

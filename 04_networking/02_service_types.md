@@ -100,6 +100,7 @@ spec:
 The lab file `labs/clusterip-service.yaml` contains this Service plus the `demo` Deployment it selects (nginx on port 80).
 
 ```bash
+# Run from the course repo clone (see Module 02.4): cd ~/course_k3s/04_networking
 kubectl apply -f labs/clusterip-service.yaml
 kubectl get svc demo-clusterip
 # NAME             TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
@@ -167,8 +168,8 @@ kubectl get svc demo-nodeport
 # demo-nodeport   NodePort   10.43.0.88     <none>        80:30080/TCP   5s
 
 # Access from outside the cluster — any node's IP works
-curl http://192.168.1.10:30080   # node 1
-curl http://192.168.1.11:30080   # node 2 — same result
+NODE_IP=$(hostname -I | awk '{print $1}')   # run on the node; any node's IP works
+curl "http://${NODE_IP}:30080"
 ```
 
 ### NodePort traffic flow
@@ -272,21 +273,33 @@ flowchart LR
     SVC --> P1["Pod 1"] & P2["Pod 2"]
 ```
 
+> **Optional: read, do not run on your course cluster.** The course labs use Klipper (the built-in ServiceLB); Exercise 1 below expects it. Try MetalLB only on a **throwaway VM**, and be careful with the address pool: MetalLB answers ARP for every address in it, so an address that another device already uses (or that your DHCP server hands out) is taken over and breaks that device. Ask whoever runs the network for a free range **outside the DHCP pool**.
+
+**Step 1: disable Klipper.** On a fresh VM, at install time:
+
 ```bash
-# Step 1: Disable Klipper when installing k3s
-curl -sfL https://get.k3s.io | sh -s - --disable servicelb
+( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: add 'disable: servicelb' to /etc/rancher/k3s/config.yaml and restart k3s instead"; exit 1; }
+  curl -sfL https://get.k3s.io | sh -s - --disable servicelb )
+```
 
-# Or add to /etc/rancher/k3s/config.yaml:
-# disable: servicelb
+On a VM where k3s already runs, do not rerun the installer with only this flag (it drops the flags you installed with). Add `disable: servicelb` to `/etc/rancher/k3s/config.yaml` and run `sudo systemctl restart k3s`.
 
+```bash
 # Step 2: Install MetalLB
 kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
 
-# Wait for MetalLB to be ready
+# Wait for MetalLB to be ready (its webhook must be up before Step 3)
 kubectl wait -n metallb-system pod --all --for=condition=Ready --timeout=90s
+```
 
-# Step 3: Configure an IP pool (L2 mode)
-kubectl apply -f - <<'EOF'
+**Step 3: configure an IP pool (L2 mode).** Fill in a free range first:
+
+```bash
+POOL="REPLACE_ME"   # e.g. 192.168.1.200-192.168.1.210: unused, outside the DHCP range
+if [ "$POOL" = REPLACE_ME ]; then
+  echo "Set POOL to a free address range first"
+else
+kubectl apply -f - <<EOF
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata:
@@ -294,7 +307,7 @@ metadata:
   namespace: metallb-system
 spec:
   addresses:
-    - 192.168.1.200-192.168.1.250
+    - ${POOL}
 ---
 apiVersion: metallb.io/v1beta1
 kind: L2Advertisement
@@ -302,6 +315,7 @@ metadata:
   name: default
   namespace: metallb-system
 EOF
+fi
 ```
 
 ### BGP mode (advanced, data-centre)
@@ -606,8 +620,8 @@ curl http://$NODE_IP:$NODE_PORT
 # 4. LoadBalancer (Klipper)
 kubectl expose deployment echo --port=5678 --type=LoadBalancer --name=echo-lb
 kubectl get svc echo-lb
-# Watch for EXTERNAL-IP (may take a few seconds); press Ctrl+C once it appears
-kubectl get svc echo-lb -w
+# Wait (up to 60 s) for the EXTERNAL-IP to appear
+kubectl wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/echo-lb --timeout=60s
 EXT_IP=$(kubectl get svc echo-lb -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
 curl http://$EXT_IP:5678
 ```

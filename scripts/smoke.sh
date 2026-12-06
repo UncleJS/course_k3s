@@ -18,6 +18,7 @@
 #@   --keep   leave the cluster running (inspect it with
 #@            "podman exec -it course-k3s-smoke kubectl ..."; stop with scripts/stop.sh)
 #@   Needs scripts/install.sh first. Exits non-zero if any file fails.
+#@   Only one smoke run per JOB at a time (a second one is refused).
 set -euo pipefail
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common.sh"
 want_help "$@" && { usage "${BASH_SOURCE[0]}"; exit 0; }
@@ -28,7 +29,12 @@ for a in "$@"; do
     *) die "unknown argument: $a (see --help)" ;;
   esac
 done
+need_podman
+need_session
 [[ -f "$QUADLET_DST_DIR/${SMOKE_CONTAINER}.container" ]] || die "Quadlet units not installed: run scripts/install.sh"
+need_units
+# A second smoke run with the same JOB would restart the cluster under this one.
+take_lock
 
 # CRDs for the third-party kinds in the labs. Keep these versions in step with
 # the versions the lessons install.

@@ -192,7 +192,12 @@ graph LR
 ### Key Fields to Check
 
 ```bash
-kubectl describe pod <pod-name> -n <namespace>
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$NS" != REPLACE_ME ] || echo "set POD NS first"
+
+kubectl describe pod "${POD}" -n "${NS}"
 
 # What to look for in the output:
 #
@@ -256,8 +261,13 @@ causes.
 The pod's resource requests exceed what any node has available.
 
 ```bash
+command -v jq >/dev/null || sudo dnf install -y jq   # jq is used below
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check the event message
-kubectl describe pod <pod-name> | grep -A5 "Events:"
+kubectl describe pod "${POD}" | grep -A5 "Events:"
 # Warning  FailedScheduling  ...  0/3 nodes are available:
 #   1 Insufficient cpu, 2 Insufficient memory
 
@@ -265,7 +275,7 @@ kubectl describe pod <pod-name> | grep -A5 "Events:"
 kubectl describe nodes | grep -A5 "Allocated resources:"
 
 # Check the pod's requests
-kubectl get pod <pod-name> -o json | jq \
+kubectl get pod "${POD}" -o json | jq \
   '.spec.containers[].resources'
 
 # Fix: either reduce requests, add nodes, or free up resources
@@ -274,19 +284,30 @@ kubectl get pod <pod-name> -o json | jq \
 ### 2. Node Selector or Affinity Mismatch
 
 ```bash
-# Check if a nodeSelector is set
-kubectl get pod <pod-name> -o json | jq '.spec.nodeSelector'
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+REQUIRED_LABEL="${REQUIRED_LABEL:-REPLACE_ME}"
+KEY="${KEY:-REPLACE_ME}"
+VALUE="${VALUE:-REPLACE_ME}"
+DEPLOYMENT_NAME="${DEPLOYMENT_NAME:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ] || [ "$REQUIRED_LABEL" = REPLACE_ME ] || [ "$KEY" = REPLACE_ME ] || [ "$VALUE" = REPLACE_ME ] || [ "$DEPLOYMENT_NAME" = REPLACE_ME ]; then
+  echo "set POD REQUIRED_LABEL KEY VALUE DEPLOYMENT_NAME first"
+else
+  # Check if a nodeSelector is set
+  kubectl get pod "${POD}" -o json | jq '.spec.nodeSelector'
 
-# Check if nodes have the required label
-kubectl get nodes --show-labels | grep <required-label>
+  # Check if nodes have the required label
+  kubectl get nodes --show-labels | grep "${REQUIRED_LABEL}"
 
-# Fix: add the label to a node
-kubectl label node <node-name> <key>=<value>
+  # Fix: add the label to a node
+  kubectl label node "${NODE}" "${KEY}"="${VALUE}"
 
-# Or remove the nodeSelector if it was set incorrectly
-kubectl patch deployment <deployment-name> \
-  --type=json \
-  -p='[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]'
+  # Or remove the nodeSelector if it was set incorrectly
+  kubectl patch deployment "${DEPLOYMENT_NAME}" \
+    --type=json \
+    -p='[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]'
+fi
 ```
 
 ### 3. PVC Not Bound
@@ -294,13 +315,17 @@ kubectl patch deployment <deployment-name> \
 A pod requiring a PVC will stay Pending until the PVC is bound to a PV.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NS="${NS:-REPLACE_ME}"
+[ "$NS" != REPLACE_ME ] || echo "set NS first"
+
 # Check PVC status
-kubectl get pvc -n <namespace>
+kubectl get pvc -n "${NS}"
 # NAME      STATUS    VOLUME   CAPACITY   ACCESS MODES
 # my-data   Pending   <none>   <none>                   <- Pending means no PV found
 
 # Why is the PVC pending?
-kubectl describe pvc my-data -n <namespace>
+kubectl describe pvc my-data -n "${NS}"
 # Events:
 #   Warning  ProvisioningFailed  ...  storageclass.storage.k8s.io "my-sc" not found
 
@@ -314,16 +339,24 @@ kubectl get storageclass -o json | jq '.items[] | select(.metadata.annotations."
 ### 4. Taint / Toleration Mismatch
 
 ```bash
-# Check node taints
-kubectl describe node <node-name> | grep -A5 "Taints:"
-# Taints: node-role.kubernetes.io/control-plane:NoSchedule
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+KEY="${KEY:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ] || [ "$KEY" = REPLACE_ME ]; then
+  echo "set POD KEY first"
+else
+  # Check node taints
+  kubectl describe node "${NODE}" | grep -A5 "Taints:"
+  # Taints: node-role.kubernetes.io/control-plane:NoSchedule
 
-# Check pod tolerations
-kubectl get pod <pod-name> -o json | jq '.spec.tolerations'
+  # Check pod tolerations
+  kubectl get pod "${POD}" -o json | jq '.spec.tolerations'
 
-# Fix: add a toleration to the pod spec
-# (or remove the taint from the node if appropriate)
-kubectl taint nodes <node-name> <key>-    # remove a taint
+  # Fix: add a toleration to the pod spec
+  # (or remove the taint from the node if appropriate)
+  kubectl taint nodes "${NODE}" "${KEY}"-    # remove a taint
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -340,7 +373,11 @@ before each restart attempt. The backoff doubles from 10s up to 5 minutes.
 The exit code is the most important clue. Check it in `kubectl describe pod`:
 
 ```bash
-kubectl describe pod <pod-name> | grep "Exit Code"
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
+kubectl describe pod "${POD}" | grep "Exit Code"
 # Exit Code: 137
 ```
 
@@ -358,18 +395,24 @@ kubectl describe pod <pod-name> | grep "Exit Code"
 ### Diagnosing with Logs
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+INIT_CONTAINER="${INIT_CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] && [ "$INIT_CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER INIT_CONTAINER first"
+
 # Get logs from the current container run
-kubectl logs <pod-name>
+kubectl logs "${POD}"
 
 # Get logs from the PREVIOUS (crashed) container run
-kubectl logs <pod-name> --previous
-kubectl logs <pod-name> -p --tail=100
+kubectl logs "${POD}" --previous
+kubectl logs "${POD}" -p --tail=100
 
 # Get previous logs for a specific container
-kubectl logs <pod-name> -c <container-name> --previous
+kubectl logs "${POD}" -c "${CONTAINER}" --previous
 
 # Get previous logs for an init container
-kubectl logs <pod-name> -c <init-container-name> --previous
+kubectl logs "${POD}" -c "${INIT_CONTAINER}" --previous
 ```
 
 ### Debugging a Crash-Looping Container
@@ -377,13 +420,19 @@ kubectl logs <pod-name> -c <init-container-name> --previous
 If the container exits too fast to exec into, create a debug copy with the command overridden:
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NAME="${NAME:-REPLACE_ME}"
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$NAME" != REPLACE_ME ] && [ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set NAME POD CONTAINER first"
+
 # Create a debug copy with 'sleep infinity' as the command
-# --container=<name> replaces that container's command in the copy.
+# --container=$NAME replaces that container's command in the copy.
 # Without it, kubectl debug ADDS a new container, and the exec below
 # lands in the original (still crashing) container.
-kubectl debug <pod-name> \
+kubectl debug "${POD}" \
   --copy-to=debug-copy \
-  --container=<container-name> \
+  --container="${CONTAINER}" \
   -- sleep infinity
 
 # Exec into the debug copy
@@ -402,12 +451,17 @@ Init containers run sequentially before main containers start. If one fails, the
 `Init:CrashLoopBackOff`.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+INIT_CONTAINER="${INIT_CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$INIT_CONTAINER" != REPLACE_ME ] || echo "set POD INIT_CONTAINER first"
+
 # List all init containers
-kubectl describe pod <pod-name> | grep -A3 "Init Containers:"
+kubectl describe pod "${POD}" | grep -A3 "Init Containers:"
 
 # Get logs from the failing init container
-kubectl logs <pod-name> -c <init-container-name>
-kubectl logs <pod-name> -c <init-container-name> --previous
+kubectl logs "${POD}" -c "${INIT_CONTAINER}"
+kubectl logs "${POD}" -c "${INIT_CONTAINER}" --previous
 
 # Common init container failures:
 # - Database migration job fails
@@ -427,8 +481,12 @@ container image. Like `CrashLoopBackOff`, exponential backoff applies between re
 ### Cause 1: Registry Unreachable
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check the event message for details
-kubectl describe pod <pod-name> | grep -A10 "Events:"
+kubectl describe pod "${POD}" | grep -A10 "Events:"
 # Failed to pull image "registry.example.com/my-app:1.0": rpc error:
 # code = Unknown desc = failed to pull and unpack image:
 # dial tcp: lookup registry.example.com: no such host
@@ -445,8 +503,13 @@ kubectl run dns-test --rm -it --restart=Never --image=busybox:1.38 -- \
 ### Cause 2: Wrong Image Name or Tag
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+IMAGE="${IMAGE:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$IMAGE" != REPLACE_ME ] || echo "set POD IMAGE first"
+
 # Check the exact image specified
-kubectl get pod <pod-name> -o json | jq '.spec.containers[].image'
+kubectl get pod "${POD}" -o json | jq '.spec.containers[].image'
 
 # Common mistakes:
 # - registry.example.com/my-app:lates  (typo in tag name)
@@ -454,29 +517,36 @@ kubectl get pod <pod-name> -o json | jq '.spec.containers[].image'
 # - nginx:alpine-3.18 (non-existent variant)
 
 # Verify the image exists (test from node with crictl)
-sudo k3s crictl pull <image-name>
+sudo /usr/local/bin/k3s crictl pull "${IMAGE}"
 ```
 
 ### Cause 3: Missing imagePullSecret
 
 ```bash
-# Check if the pod specifies an imagePullSecret
-kubectl get pod <pod-name> -o json | jq '.spec.imagePullSecrets'
-# null  <- no secret specified
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ] || [ "$NS" = REPLACE_ME ]; then
+  echo "set POD NS first"
+else
+  # Check if the pod specifies an imagePullSecret
+  kubectl get pod "${POD}" -o json | jq '.spec.imagePullSecrets'
+  # null  <- no secret specified
 
-# Check if the ServiceAccount has an imagePullSecret
-kubectl get serviceaccount default -n <namespace> -o json | jq '.imagePullSecrets'
+  # Check if the ServiceAccount has an imagePullSecret
+  kubectl get serviceaccount default -n "${NS}" -o json | jq '.imagePullSecrets'
 
-# Create the pull secret
-kubectl create secret docker-registry my-registry-secret \
-  --docker-server=registry.example.com \
-  --docker-username=my-user \
-  --docker-password=my-password \
-  --namespace=<namespace>
+  # Create the pull secret
+  kubectl create secret docker-registry my-registry-secret \
+    --docker-server=registry.example.com \
+    --docker-username=my-user \
+    --docker-password=my-password \
+    --namespace="${NS}"
 
-# Add to the pod spec (or patch the ServiceAccount for all pods in the namespace)
-kubectl patch serviceaccount default -n <namespace> \
-  -p '{"imagePullSecrets": [{"name": "my-registry-secret"}]}'
+  # Add to the pod spec (or patch the ServiceAccount for all pods in the namespace)
+  kubectl patch serviceaccount default -n "${NS}" \
+    -p '{"imagePullSecrets": [{"name": "my-registry-secret"}]}'
+fi
 ```
 
 ### Cause 4: Docker Hub Rate Limits
@@ -485,21 +555,28 @@ Docker Hub imposes pull rate limits on unauthenticated and free accounts. This i
 cause of `ImagePullBackOff` in CI/CD and multi-node clusters.
 
 ```bash
-# Symptom in events:
-# toomanyrequests: You have reached your pull rate limit.
+# Set these to your own values first (or export them once in your shell):
+YOUR_DOCKERHUB_USERNAME="${YOUR_DOCKERHUB_USERNAME:-REPLACE_ME}"
+YOUR_DOCKERHUB_PASSWORD="${YOUR_DOCKERHUB_PASSWORD:-REPLACE_ME}"
+if [ "$YOUR_DOCKERHUB_USERNAME" = REPLACE_ME ] || [ "$YOUR_DOCKERHUB_PASSWORD" = REPLACE_ME ]; then
+  echo "set YOUR_DOCKERHUB_USERNAME YOUR_DOCKERHUB_PASSWORD first"
+else
+  # Symptom in events:
+  # toomanyrequests: You have reached your pull rate limit.
 
-# Fix: authenticate to Docker Hub
-kubectl create secret docker-registry dockerhub-creds \
-  --docker-server=https://index.docker.io/v1/ \
-  --docker-username=<your-dockerhub-username> \
-  --docker-password=<your-dockerhub-password>
+  # Fix: authenticate to Docker Hub
+  kubectl create secret docker-registry dockerhub-creds \
+    --docker-server=https://index.docker.io/v1/ \
+    --docker-username="${YOUR_DOCKERHUB_USERNAME}" \
+    --docker-password="${YOUR_DOCKERHUB_PASSWORD}"
 
-# Or use a registry mirror / cache (configured at containerd level):
-# /etc/rancher/k3s/registries.yaml
-# mirrors:
-#   docker.io:
-#     endpoint:
-#       - "https://my-registry-mirror.example.com"
+  # Or use a registry mirror / cache (configured at containerd level):
+  # /etc/rancher/k3s/registries.yaml
+  # mirrors:
+  #   docker.io:
+  #     endpoint:
+  #       - "https://my-registry-mirror.example.com"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -514,8 +591,12 @@ its memory limit. The exit code is always `137` (SIGKILL = signal 9, 128+9).
 ### Reading the OOM Event
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check exit code and reason
-kubectl describe pod <pod-name> | grep -B2 -A5 "Last State"
+kubectl describe pod "${POD}" | grep -B2 -A5 "Last State"
 # Last State:     Terminated
 #   Reason:       OOMKilled
 #   Exit Code:    137
@@ -523,20 +604,24 @@ kubectl describe pod <pod-name> | grep -B2 -A5 "Last State"
 #   Finished:     Mon, 25 Mar 2026 10:01:30 +0000
 
 # Check the memory limit configured
-kubectl get pod <pod-name> -o json | jq \
+kubectl get pod "${POD}" -o json | jq \
   '.spec.containers[] | {name: .name, limits: .resources.limits, requests: .resources.requests}'
 ```
 
 ### Checking dmesg for OOM Messages
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # On the node where the pod ran:
 dmesg -T | grep -i "oom\|out of memory\|killed process"
 # [Mon Mar 25 10:01:30 2026] Out of memory: Kill process 12345 (node) score 900 or sacrifice child
 # [Mon Mar 25 10:01:30 2026] Killed process 12345 (node) total-vm:2048000kB, anon-rss:1536000kB
 
 # Check which node the pod ran on
-kubectl get pod <pod-name> -o wide
+kubectl get pod "${POD}" -o wide
 # NAME       READY   STATUS      RESTARTS   AGE   IP          NODE
 # my-app-0   0/1     OOMKilled   3          10m   10.0.0.5    worker-1
 ```
@@ -544,17 +629,21 @@ kubectl get pod <pod-name> -o wide
 ### Profiling Memory Usage
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check actual memory usage (requires metrics-server)
-kubectl top pod <pod-name>
-kubectl top pod <pod-name> --containers
+kubectl top pod "${POD}"
+kubectl top pod "${POD}" --containers
 
 # Check memory usage over time (if Prometheus is installed)
 # PromQL: container_memory_working_set_bytes{pod="my-app-0"}
 
 # From inside the container (if still running):
-kubectl exec <pod-name> -- cat /proc/meminfo
-kubectl exec <pod-name> -- cat /sys/fs/cgroup/memory.max
-kubectl exec <pod-name> -- cat /sys/fs/cgroup/memory.current
+kubectl exec "${POD}" -- cat /proc/meminfo
+kubectl exec "${POD}" -- cat /sys/fs/cgroup/memory.max
+kubectl exec "${POD}" -- cat /sys/fs/cgroup/memory.current
 ```
 
 ### Setting Memory Requests and Limits
@@ -598,16 +687,20 @@ volume that failed to unmount.
 ### Why Pods Get Stuck Terminating
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check if the pod has finalizers
-kubectl get pod <pod-name> -o json | jq '.metadata.finalizers'
+kubectl get pod "${POD}" -o json | jq '.metadata.finalizers'
 # ["foregroundDeletion", "my-custom-controller/cleanup"]
 
 # Check the deletion timestamp (non-null means it's being deleted)
-kubectl get pod <pod-name> -o json | jq '.metadata.deletionTimestamp'
+kubectl get pod "${POD}" -o json | jq '.metadata.deletionTimestamp'
 # "2026-03-25T10:00:00Z"   <- pod has been requested to delete
 
 # Check Events for volume unmount failures
-kubectl describe pod <pod-name> | grep -A20 "Events:"
+kubectl describe pod "${POD}" | grep -A20 "Events:"
 # Warning  FailedUnmount  ...  error unmounting: ...
 ```
 
@@ -617,26 +710,40 @@ kubectl describe pod <pod-name> | grep -A20 "Events:"
 > resources. Only use this after confirming the pod's workload is not running.
 
 ```bash
-# Force delete (sets gracePeriod to 0 and removes finalizers via --force)
-kubectl delete pod <pod-name> --force --grace-period=0
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ]; then
+  echo "set POD first"
+else
+  # Force delete (sets gracePeriod to 0 and removes finalizers via --force)
+  kubectl delete pod "${POD}" --force --grace-period=0
 
-# If the pod still appears after force delete, remove the finalizer manually
-kubectl patch pod <pod-name> \
-  -p '{"metadata":{"finalizers":[]}}' \
-  --type=merge
+  # If the pod still appears after force delete, remove the finalizer manually
+  kubectl patch pod "${POD}" \
+    -p '{"metadata":{"finalizers":[]}}' \
+    --type=merge
+fi
 ```
 
 ### Diagnosing Volume-Related Stuck Termination
 
 ```bash
-# Common cause: NFS/CSI volume stuck in unmounting state
-kubectl describe pod <pod-name> | grep -i "unmount\|detach\|volume"
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+POD_UID="${POD_UID:-REPLACE_ME}"
+PVC="${PVC:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ] || [ "$POD_UID" = REPLACE_ME ] || [ "$PVC" = REPLACE_ME ]; then
+  echo "set POD POD_UID PVC first"
+else
+  # Common cause: NFS/CSI volume stuck in unmounting state
+  kubectl describe pod "${POD}" | grep -i "unmount\|detach\|volume"
 
-# On the node, check for stuck mount processes
-sudo lsof /var/lib/kubelet/pods/<pod-uid>/volumes/
+  # On the node, check for stuck mount processes
+  sudo lsof /var/lib/kubelet/pods/"${POD_UID}"/volumes/
 
-# If an NFS mount is stuck, unmount it manually (only after pod is safe to remove)
-sudo umount -lf /var/lib/kubelet/pods/<pod-uid>/volumes/kubernetes.io~nfs/<pvc-name>
+  # If an NFS mount is stuck, unmount it manually (only after pod is safe to remove)
+  sudo umount -lf /var/lib/kubelet/pods/"${POD_UID}"/volumes/kubernetes.io~nfs/"${PVC}"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -651,15 +758,19 @@ rather than outright crashes.
 ### CPU Throttling
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check CPU throttling (requires metrics-server for top, Prometheus for throttle ratio)
-kubectl top pod <pod-name> --containers
+kubectl top pod "${POD}" --containers
 
 # Prometheus query for CPU throttle ratio:
 # rate(container_cpu_throttled_seconds_total{pod="my-app-0"}[5m])
 # / rate(container_cpu_usage_seconds_total{pod="my-app-0"}[5m])
 
 # Check CPU limits
-kubectl get pod <pod-name> -o json | jq \
+kubectl get pod "${POD}" -o json | jq \
   '.spec.containers[] | {name: .name, cpuLimit: .resources.limits.cpu, cpuRequest: .resources.requests.cpu}'
 
 # CPU throttling fix:
@@ -674,14 +785,19 @@ When a node is under memory pressure, the kubelet starts evicting pods in priori
 first, then Burstable, then Guaranteed).
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check for node memory pressure
-kubectl describe node <node-name> | grep "MemoryPressure"
+kubectl describe node "${NODE}" | grep "MemoryPressure"
 
 # Check eviction events
 kubectl get events -A --field-selector reason=Evicted
 
 # Check if a pod was evicted
-kubectl describe pod <pod-name> | grep -i evict
+kubectl describe pod "${POD}" | grep -i evict
 
 # Prevent critical pods from being evicted
 # Set PriorityClass and ensure Guaranteed QoS (requests == limits)
@@ -698,8 +814,12 @@ Kubernetes assigns a QoS class to every pod based on resource configuration:
 | `BestEffort` | No containers have requests or limits | Evicted first |
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check a pod's QoS class
-kubectl get pod <pod-name> -o json | jq '.status.qosClass'
+kubectl get pod "${POD}" -o json | jq '.status.qosClass'
 # "Burstable"
 
 # To make a pod Guaranteed QoS:
@@ -741,26 +861,31 @@ kubectl top pods -A --sort-by=cpu
 filesystem, environment, and process state.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER first"
+
 # Open an interactive shell
-kubectl exec -it <pod-name> -- /bin/sh
-kubectl exec -it <pod-name> -- /bin/bash
+kubectl exec -it "${POD}" -- /bin/sh
+kubectl exec -it "${POD}" -- /bin/bash
 
 # Exec into a specific container in a multi-container pod
-kubectl exec -it <pod-name> -c <container-name> -- /bin/sh
+kubectl exec -it "${POD}" -c "${CONTAINER}" -- /bin/sh
 
 # Run a one-off command (non-interactive)
-kubectl exec <pod-name> -- env
-kubectl exec <pod-name> -- cat /etc/config/app.yaml
-kubectl exec <pod-name> -- ps aux
-kubectl exec <pod-name> -- ls -la /app
+kubectl exec "${POD}" -- env
+kubectl exec "${POD}" -- cat /etc/config/app.yaml
+kubectl exec "${POD}" -- ps aux
+kubectl exec "${POD}" -- ls -la /app
 
 # Check network configuration inside the container
-kubectl exec <pod-name> -- ip addr
-kubectl exec <pod-name> -- netstat -tlpn
-kubectl exec <pod-name> -- ss -tlpn
+kubectl exec "${POD}" -- ip addr
+kubectl exec "${POD}" -- netstat -tlpn
+kubectl exec "${POD}" -- ss -tlpn
 
 # Test connectivity to a service from inside the container
-kubectl exec <pod-name> -- wget -qO- http://my-service.my-namespace.svc.cluster.local/
+kubectl exec "${POD}" -- wget -qO- http://my-service.my-namespace.svc.cluster.local/
 ```
 
 ### When exec Fails
@@ -788,15 +913,20 @@ They share the pod's network namespace and can optionally share the process name
 ### Debug a Running Pod (No Shell Required)
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER first"
+
 # Add a busybox debug container sharing the target container's namespace
-kubectl debug -it <pod-name> \
+kubectl debug -it "${POD}" \
   --image=busybox:1.38 \
-  --target=<container-name>
+  --target="${CONTAINER}"
 
 # Use netshoot for rich network debugging (curl, tcpdump, nslookup, etc.)
-kubectl debug -it <pod-name> \
+kubectl debug -it "${POD}" \
   --image=nicolaka/netshoot:v0.17 \
-  --target=<container-name>
+  --target="${CONTAINER}"
 
 # The --target flag shares the target container's process namespace
 # Inside the debug container, run:
@@ -816,10 +946,15 @@ kubectl debug -it <pod-name> \
 - `nmap` — port scanning
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER first"
+
 # Debug network connectivity from inside the pod's network namespace
-kubectl debug -it <pod-name> \
+kubectl debug -it "${POD}" \
   --image=nicolaka/netshoot:v0.17 \
-  --target=<container-name>
+  --target="${CONTAINER}"
 
 # Inside netshoot:
 # Test DNS
@@ -840,12 +975,18 @@ ip route show
 When a pod is crash-looping, you can copy it with a modified command:
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NAME="${NAME:-REPLACE_ME}"
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$NAME" != REPLACE_ME ] && [ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set NAME POD CONTAINER first"
+
 # Create a copy of the pod with the command overridden to 'sleep infinity'
-# --container=<name> overrides that container's command in the copy
+# --container=$NAME overrides that container's command in the copy
 # (without it, kubectl debug adds a new container instead)
-kubectl debug <pod-name> \
+kubectl debug "${POD}" \
   --copy-to=debug-copy \
-  --container=<container-name> \
+  --container="${CONTAINER}" \
   -- sleep infinity
 
 # Exec into the debug copy
@@ -862,9 +1003,11 @@ kubectl delete pod debug-copy
 ### Debug a Node via a Privileged Pod
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # Create a privileged debug pod on a specific node
 # This mounts the host filesystem at /host
-kubectl debug node/<node-name> \
+kubectl debug node/"${NODE}" \
   -it \
   --image=ubuntu:26.04
 
@@ -883,20 +1026,25 @@ dmesg -T | tail -20
 ## kubectl cp — Copying Files
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER first"
+
 # Copy a file FROM a container TO your local machine
-kubectl cp <pod-name>:/path/to/remote/file /local/destination
+kubectl cp "${POD}":/path/to/remote/file /local/destination
 
 # Copy with a specific container name
-kubectl cp <pod-name>:/app/logs/error.log ./error.log -c <container-name>
+kubectl cp "${POD}":/app/logs/error.log ./error.log -c "${CONTAINER}"
 
 # Copy a file FROM your local machine TO a container
-kubectl cp /local/config.yaml <pod-name>:/app/config.yaml
+kubectl cp /local/config.yaml "${POD}":/app/config.yaml
 
 # Copy a directory
-kubectl cp <pod-name>:/app/data/ ./data-backup/
+kubectl cp "${POD}":/app/data/ ./data-backup/
 
 # Cross-namespace
-kubectl cp my-namespace/<pod-name>:/app/file.txt ./file.txt
+kubectl cp my-namespace/"${POD}":/app/file.txt ./file.txt
 ```
 
 > `kubectl cp` uses `tar` under the hood and requires `tar` to be present in the container.
@@ -912,20 +1060,29 @@ kubectl cp my-namespace/<pod-name>:/app/file.txt ./file.txt
 useful for accessing services that are not exposed externally.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+SERVICE_NAME="${SERVICE_NAME:-REPLACE_ME}"
+DEPLOYMENT_NAME="${DEPLOYMENT_NAME:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$SERVICE_NAME" != REPLACE_ME ] && [ "$DEPLOYMENT_NAME" != REPLACE_ME ] || echo "set POD SERVICE_NAME DEPLOYMENT_NAME first"
+
+# Reference list: run ONE of these at a time. Each port-forward runs in the
+# foreground until you press Ctrl-C, so the lines after it do not run.
+
 # Forward local port 8080 to container port 80
-kubectl port-forward pod/<pod-name> 8080:80
+kubectl port-forward pod/"${POD}" 8080:80
 
 # Forward to a Service (uses the service's target port)
-kubectl port-forward svc/<service-name> 8080:80
+kubectl port-forward svc/"${SERVICE_NAME}" 8080:80
 
 # Forward to a Deployment (picks any ready pod)
-kubectl port-forward deployment/<deployment-name> 8080:80
+kubectl port-forward deployment/"${DEPLOYMENT_NAME}" 8080:80
 
 # Forward multiple ports
-kubectl port-forward pod/<pod-name> 8080:80 5432:5432
+kubectl port-forward pod/"${POD}" 8080:80 5432:5432
 
 # Bind to a specific local address (default: 127.0.0.1)
-kubectl port-forward pod/<pod-name> 8080:80 --address 0.0.0.0
+kubectl port-forward pod/"${POD}" 8080:80 --address 0.0.0.0
 
 # In a different namespace
 kubectl port-forward -n my-app svc/my-api 8080:80
@@ -977,10 +1134,11 @@ kubectl run debug-shell -n my-app --rm -it --restart=Never \
   --image=nicolaka/netshoot:v0.17 \
   -- /bin/bash
 
-# Run on a specific node
+# Run on a specific node (set NODE to one from `kubectl get nodes`)
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}
 kubectl run debug-shell --rm -it --restart=Never \
   --image=busybox:1.38 \
-  --overrides='{"spec":{"nodeSelector":{"kubernetes.io/hostname":"worker-1"}}}' \
+  --overrides='{"spec":{"nodeSelector":{"kubernetes.io/hostname":"'"$NODE"'"}}}' \
   -- /bin/sh
 ```
 
@@ -993,33 +1151,42 @@ kubectl run debug-shell --rm -it --restart=Never \
 ### From Inside the Container
 
 ```bash
-kubectl exec <pod-name> -- ps aux
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
+kubectl exec "${POD}" -- ps aux
 
 # If ps is not available, read /proc directly
-kubectl exec <pod-name> -- ls /proc
-kubectl exec <pod-name> -- cat /proc/1/cmdline | tr '\0' ' '
+kubectl exec "${POD}" -- ls /proc
+kubectl exec "${POD}" -- cat /proc/1/cmdline | tr '\0' ' '
 
 # Check open file descriptors (if lsof is available)
-kubectl exec <pod-name> -- lsof -p 1
+kubectl exec "${POD}" -- lsof -p 1
 
 # Check listening ports (ss or netstat)
-kubectl exec <pod-name> -- ss -tlpn
-kubectl exec <pod-name> -- netstat -tlpn 2>/dev/null || \
-  kubectl exec <pod-name> -- ss -tlpn
+kubectl exec "${POD}" -- ss -tlpn
+kubectl exec "${POD}" -- netstat -tlpn 2>/dev/null || \
+  kubectl exec "${POD}" -- ss -tlpn
 ```
 
 ### From the Node (via crictl)
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER_ID="${CONTAINER_ID:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER_ID" != REPLACE_ME ] || echo "set POD CONTAINER_ID first"
+
 # On the node, find the container ID
-sudo k3s crictl ps | grep <pod-name>
+sudo /usr/local/bin/k3s crictl ps | grep "${POD}"
 
 # Inspect the container
-sudo k3s crictl inspect <container-id>
+sudo /usr/local/bin/k3s crictl inspect "${CONTAINER_ID}"
 
 # Get the container's PID on the host
-CONTAINER_ID=$(sudo k3s crictl ps | grep <pod-name> | awk '{print $1}')
-PID=$(sudo k3s crictl inspect ${CONTAINER_ID} | jq '.info.pid')
+CONTAINER_ID=$(sudo /usr/local/bin/k3s crictl ps | grep "${POD}" | awk '{print $1}')
+PID=$(sudo /usr/local/bin/k3s crictl inspect ${CONTAINER_ID} | jq '.info.pid')
 
 # Read the process's environment
 sudo cat /proc/${PID}/environ | tr '\0' '\n'
@@ -1034,18 +1201,22 @@ sudo ls -la /proc/${PID}/fd/
 
 ## Accessing the Node Filesystem from a Pod
 
-To inspect the host node's files from a privileged pod:
+To inspect the host node's files from a privileged pod. If you raised the Pod Security default in Module 09, the `default` namespace rejects privileged pods, so the block uses a separate `node-debug` namespace labelled `privileged`. Delete it when you are done.
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+kubectl create namespace node-debug --dry-run=client -o yaml | kubectl apply -f -
+kubectl label namespace node-debug pod-security.kubernetes.io/enforce=privileged --overwrite
+
 # Launch a privileged pod with the node's filesystem mounted at /host
-kubectl run node-inspector --rm -it --restart=Never \
+kubectl run node-inspector -n node-debug --rm -it --restart=Never \
   --image=ubuntu:26.04 \
   --overrides='{
     "spec": {
       "hostPID": true,
       "hostNetwork": true,
       "tolerations": [{"operator":"Exists"}],
-      "nodeSelector": {"kubernetes.io/hostname": "worker-1"},
+      "nodeSelector": {"kubernetes.io/hostname": "'"$NODE"'"},
       "containers": [{
         "name": "node-inspector",
         "image": "ubuntu:26.04",
@@ -1066,10 +1237,12 @@ kubectl run node-inspector --rm -it --restart=Never \
   }'
 
 # Inside the pod:
-chroot /host bash
-# You are now in a shell on the node
-journalctl -u k3s -n 50
-cat /var/lib/rancher/k3s/server/db/snapshots/
+#   chroot /host bash
+#   # You are now in a shell on the node
+#   journalctl -u k3s -n 50
+#   ls /var/lib/rancher/k3s/server/db/
+# After you exit the pod:
+kubectl delete namespace node-debug
 ```
 
 > **Security note:** Privileged pods with host filesystem access are extremely powerful.
@@ -1092,19 +1265,25 @@ cat /var/lib/rancher/k3s/server/db/snapshots/
 | `netadmin` | `NET_ADMIN` + `NET_RAW` caps | Network packet inspection |
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER first"
+
 # Default (general) profile — most common
-kubectl debug -it <pod-name> \
+kubectl debug -it "${POD}" \
   --image=busybox:1.38 \
   --profile=general
 
 # Network admin profile — for packet capture
-kubectl debug -it <pod-name> \
+kubectl debug -it "${POD}" \
   --image=nicolaka/netshoot:v0.17 \
   --profile=netadmin \
-  --target=<container-name>
+  --target="${CONTAINER}"
 
 # Sysadmin profile for node debugging
-kubectl debug node/<node-name> \
+kubectl debug node/"${NODE}" \
   -it \
   --image=ubuntu:26.04 \
   --profile=sysadmin

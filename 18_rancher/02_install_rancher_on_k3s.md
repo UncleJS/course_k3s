@@ -4,8 +4,26 @@
 [![Course Index](https://img.shields.io/badge/Course-Index-0f766e)](../README.md)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
+> **Optional module: it needs extra hardware. Do not install Rancher on the 4 GB course VM.**
+> Upstream sizes the Rancher v2.16 server on K3s at **4 vCPUs and 16 GB RAM per node** as its
+> smallest tier, with three nodes for production
+> ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)).
+> To run the labs you need:
+> - a separate **management VM** (Rocky/RHEL 10) with at least 4 vCPUs, 16 GB RAM and an SSD, for Rancher
+>   ([Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)), and
+> - for Lessons 03 and 04, a second, small **downstream VM** running its own single-node k3s
+>   (k3s server minimum: 2 cores, 2 GB RAM;
+>   [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm)). Lessons 03 and 04
+>   **cannot** be done with one cluster: Rancher must not import the cluster it runs on.
+>
+> **If you skip the labs**, you miss hands-on time with the Rancher UI, importing a cluster and
+> Fleet multi-cluster GitOps. Lesson 01 and the explanations in Lessons 02-04 still make sense
+> without any VM. **Nothing later depends on this module:** Module 19 uses Flux
+> ([Module 11](../11_gitops/02_flux_install_and_setup.md)), not Rancher or Fleet.
+
 ## Table of Contents
 - [Prerequisites](#prerequisites)
+  - [Set up the management VM](#set-up-the-management-vm)
   - [Resource Sizing Quick Reference](#resource-sizing-quick-reference)
 - [Choosing Rancher Version for Your k3s Cluster](#choosing-rancher-version-for-your-k3s-cluster)
   - [Determine Your k3s Version](#determine-your-k3s-version)
@@ -46,20 +64,67 @@ Before installing Rancher, confirm these components are in place:
 
 - **k3s cluster** — a working single-node or multi-node k3s cluster with `kubectl` access (Module 02)
 - **Ingress controller** — k3s includes Traefik by default; confirm it is running: `kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik`
-- **Helm** — version 3.x installed on your workstation (Module 08)
+- **Helm** — Helm 4 (the course pins 4.3.2; Helm 3.22.x also works) installed on the node (Module 08)
 - **DNS name** — either a real DNS record pointing to your node's IP, or a wildcard DNS service like `sslip.io` for local labs
 - **kubectl context** — your `~/.kube/config` must be pointing at the intended management cluster
 
-Recommended: install Rancher on a **dedicated management cluster** separate from production workloads. This keeps the Rancher blast radius isolated and simplifies version management. A single-node k3s instance with 2 vCPUs and 4 GB RAM is sufficient for a lab management cluster.
+Recommended: install Rancher on a **dedicated management cluster** separate from production workloads. This keeps the Rancher blast radius isolated and simplifies version management.
+
+> **Use a separate management VM, not the 4 GB course VM.** The upstream Rancher v2.16
+> [installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements) list **4 vCPUs and 16 GB RAM per node** as the
+> smallest K3s tier ("Small"), and three nodes for production. Upstream gives no smaller lab
+> minimum. On the course VM, which already runs kube-prometheus-stack, Flux, Velero and
+> cert-manager, Rancher, `rancher-webhook` and Fleet cause OOMKilled or evicted pods, or a node that
+> stops responding. If you installed Rancher there anyway, remove it with
+> [`uninstall-rancher.sh`](labs/uninstall-rancher.sh) (see [Uninstall](#uninstall)) before
+> Module 19.
+
+### Set up the management VM
+
+Every command in Lessons 02-04 runs on this VM unless a step says otherwise.
+
+- **Size:** at least 4 vCPUs and 16 GB RAM (upstream minimum), SSD disk. Upstream gives no disk
+  figure; 40 GB is a practical lab size, not an upstream number.
+- **OS:** Rocky/RHEL 10 with firewalld, like the course VM.
+- **Kubernetes version:** Rancher 2.16 supports Kubernetes 1.35-1.37, and its Helm chart refuses
+  1.38 or newer (`kubeVersion: < 1.38.0-0`). Pin k3s instead of taking the latest release.
+
+Open the ports and install k3s (run ON THE MANAGEMENT VM):
+
+```bash
+# API server, plus HTTP/HTTPS for the Rancher ingress (browser and downstream agents use 443)
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --add-service=http --add-service=https
+# Pod and Service networks, as in Module 02
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --reload
+
+# k3s pinned to a version Rancher 2.16 supports (the course version)
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -
+```
+
+Then set up `kubectl` as in Module 02,
+[Configure kubectl Access, Option C](../02_installation/01_single_node_quickstart.md#configure-kubectl-access),
+and install Helm as in [Module 08](../08_helm/01_helm_basics.md#installing-helm). Check:
+
+```bash
+kubectl get nodes          # one node, Ready, VERSION v1.37.3+k3s1
+helm version --short
+free -h                    # expect about 15 GB total
+```
 
 ### Resource Sizing Quick Reference
 
-| Environment | CPU (vCPU) | RAM | Storage | Replicas |
-|-------------|-----------|-----|---------|---------|
-| Lab / PoC | 2 | 4 GB | 20 GB SSD | 1 |
-| Small production (< 10 clusters) | 4 | 8 GB | 50 GB SSD | 3 |
-| Medium production (10–50 clusters) | 8 | 16 GB | 100 GB SSD | 3 |
-| Large production (50+ clusters) | 16 | 32 GB | 200 GB SSD | 3 |
+Upstream K3s figures for Rancher v2.16 (per node of the management cluster; SSD disks recommended):
+
+| Deployment size | Max clusters | Max nodes | vCPUs per node | RAM per node |
+|-----------------|-------------|-----------|----------------|--------------|
+| Small | 150 | 1,500 | 4 | 16 GB |
+| Medium | 300 | 3,000 | 8 | 32 GB |
+| Large | 500 | 5,000 | 16 | 64 GB |
+
+Source: [Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements). For the single-node management VM, use `replicas=1`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -155,7 +220,8 @@ flowchart TD
 If you are using `ingress.tls.source=secret`, create the Secret before running Helm:
 
 ```bash
-kubectl create namespace cattle-system
+# Idempotent: does not fail if the namespace already exists
+kubectl create namespace cattle-system --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl create secret tls tls-rancher-ingress \
   --cert=/path/to/tls.crt \
@@ -181,18 +247,28 @@ And add `--set privateCA=true` to your Helm command.
 
 cert-manager is required for both `rancher` (self-signed) and `letsEncrypt` TLS modes. It manages the Certificate CRDs that Rancher's ingress relies on. Skip this section only if you are using `ingress.tls.source=secret`.
 
+> **Already installed in Module 07?** Then skip the install block and go straight to the
+> `rollout status` checks below. Installing the Helm chart over a cert-manager that was applied
+> with `kubectl apply -f cert-manager.yaml` fails on resource ownership (and the reverse breaks the
+> Helm release). Check first: `kubectl get deploy -n cert-manager` and `helm list -n cert-manager`.
+
 ```bash
+# Only if cert-manager is NOT installed yet
 # Add the Jetstack Helm repo
 helm repo add jetstack https://charts.jetstack.io
 helm repo update
 
-# Install cert-manager with CRDs
+# Install cert-manager with CRDs (skipped automatically if a cert-manager Deployment exists)
+kubectl get deploy cert-manager -n cert-manager >/dev/null 2>&1 && echo "cert-manager already installed: skipping" || \
 helm upgrade --install cert-manager jetstack/cert-manager \
   --namespace cert-manager \
   --create-namespace \
   --version v1.21.3 \
   --set crds.enabled=true
 
+```
+
+```bash
 # Verify cert-manager is running
 kubectl get pods -n cert-manager
 # Expected: cert-manager, cert-manager-cainjector, cert-manager-webhook all Running
@@ -201,9 +277,9 @@ kubectl get pods -n cert-manager
 Wait for all three cert-manager pods to reach `Running` before proceeding. The webhook pod must be healthy before Rancher install; if the webhook is unavailable, cert-manager CRD admission will fail.
 
 ```bash
-kubectl rollout status deployment/cert-manager -n cert-manager
-kubectl rollout status deployment/cert-manager-cainjector -n cert-manager
-kubectl rollout status deployment/cert-manager-webhook -n cert-manager
+kubectl rollout status deployment/cert-manager -n cert-manager --timeout=180s
+kubectl rollout status deployment/cert-manager-cainjector -n cert-manager --timeout=180s
+kubectl rollout status deployment/cert-manager-webhook -n cert-manager --timeout=180s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -224,7 +300,8 @@ The `rancher-stable` channel receives thoroughly tested releases. The `rancher-l
 ### 2. Create the Rancher Namespace
 
 ```bash
-kubectl create namespace cattle-system
+# Idempotent: does not fail if the namespace already exists (for example from the BYO step)
+kubectl create namespace cattle-system --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 ### 3. Install Using Helm
@@ -238,19 +315,25 @@ echo "Bootstrap password: $RANCHER_BOOTSTRAP_PASSWORD"   # save it; Rancher forc
 
 > **Helm 4:** these commands work unchanged with Helm 4.3.2. Helm 3.22.x is still patched if you have not migrated.
 
+Choose ONE of the options below.
+
 **Option A — Rancher self-signed TLS (lab/internal):**
 
 ```bash
+# Hostname from this node's first IP (sslip.io resolves rancher.<ip>.sslip.io to <ip>)
+NODE_IP=$(hostname -I | awk '{print $1}')
+RANCHER_HOST="rancher.${NODE_IP}.sslip.io"
+echo "Rancher hostname: $RANCHER_HOST"
 helm upgrade --install rancher rancher-stable/rancher \
   --namespace cattle-system \
   --version 2.16.0 \
-  --set hostname=rancher.192.168.1.10.sslip.io \
+  --set hostname="$RANCHER_HOST" \
   --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
   --set replicas=1 \
   --set ingress.tls.source=rancher
 ```
 
-**Option B — Let's Encrypt (public DNS):**
+**Option B — Let's Encrypt (public DNS; replace `rancher.example.com` and the email with a real domain and address you control):**
 
 ```bash
 helm upgrade --install rancher rancher-stable/rancher \
@@ -265,7 +348,7 @@ helm upgrade --install rancher rancher-stable/rancher \
   --set letsEncrypt.ingress.class=traefik
 ```
 
-**Option C — BYO Certificate:**
+**Option C — BYO Certificate (replace `rancher.example.com` with the name on your certificate):**
 
 ```bash
 helm upgrade --install rancher rancher-stable/rancher \
@@ -283,14 +366,13 @@ helm upgrade --install rancher rancher-stable/rancher \
 | Value | Default | Description |
 |-------|---------|-------------|
 | `hostname` | *(required)* | FQDN for Rancher ingress; must resolve to your ingress IP |
-| `bootstrapPassword` | *(required)* | First-login password; Rancher forces a change after use |
+| `bootstrapPassword` | *(empty)* | First-login password; if unset, Rancher generates a random one in the `bootstrap-secret` Secret. Rancher forces a change after use |
 | `replicas` | `3` | Number of Rancher server pods; use `1` for labs |
 | `ingress.tls.source` | `rancher` | TLS certificate source |
 | `privateCA` | `false` | Set `true` if using a private/enterprise CA |
 | `auditLog.enabled` | `false` | Turn on the API audit log |
 | `auditLog.level` | `0` | Audit log detail when enabled (0=metadata only, 1-3=more detail) |
-| `resources.requests.cpu` | `250m` | CPU request per Rancher pod |
-| `resources.requests.memory` | `512Mi` | Memory request per Rancher pod |
+| `resources` | `{}` | Requests and limits for the Rancher pods (none set by default) |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -370,7 +452,7 @@ helm upgrade rancher rancher-stable/rancher \
   --reuse-values
 
 # 4. Watch rollout
-kubectl -n cattle-system rollout status deploy/rancher
+kubectl -n cattle-system rollout status deploy/rancher --timeout=600s
 ```
 
 The `--reuse-values` flag preserves your existing hostname, TLS source, and other values from the previous install. Always verify the result in the Rancher UI after upgrade before touching downstream clusters.
@@ -511,7 +593,7 @@ A single script that drives the entire install flow from preflight through to a 
 
 #### Preflight Checks
 
-The script runs seven checks plus a Kubernetes version check (Rancher 2.16 supports k8s 1.35–1.37; an unsupported version is flagged before anything is installed) before touching anything on the cluster:
+The script runs seven checks plus a Kubernetes version check (Rancher 2.16 supports k8s 1.35–1.37; an unsupported version is flagged before anything is installed) and a resource check (a warning when the node has fewer than 4 vCPUs or about 16 GB RAM, the upstream minimum) before touching anything on the cluster:
 
 | # | Check | Pass | Fail |
 |---|-------|------|------|
@@ -580,12 +662,12 @@ Removes Rancher and all cluster resources created during the install. Every step
 
 1. **Preflight** — verifies root, `kubectl` reachability, and `helm`
 2. **Confirmation** — prints what will be deleted; requires `YES`
-3. **Helm release** — `helm -n cattle-system uninstall rancher`
+3. **Helm releases** — `helm -n cattle-system uninstall rancher`, then `rancher-webhook`, then the Rancher admission webhook configurations (they fail closed once their Service is gone)
 4. **cattle-system namespace** — deletes and polls for termination (60 s timeout)
 5. **Lingering namespaces** — scans for `cattle-*`, `fleet-*`, `rancher-*`, `local`
 6. **Rancher CRDs** — removes Rancher's `.cattle.io` CRDs but **excludes** k3s's own `helm.cattle.io` and `k3s.cattle.io` CRDs (deleting those breaks k3s's bundled Helm controller and addons). For a complete cleanup of a cluster that hosted Rancher, use the official `rancher-cleanup` tool
 7. **cert-manager** — only when `--remove-cert-manager` is passed
-8. **Post-uninstall audit** — confirms no Rancher artifacts remain
+8. **Post-uninstall audit** — lists leftover namespaces (including Rancher project/cluster/user namespaces such as `p-xxxxx`), CRDs and webhooks, and exits non-zero if anything remains
 
 #### Flag Reference
 
@@ -612,9 +694,31 @@ sudo ./uninstall-rancher.sh --dry-run
 
 ## Uninstall
 
+> **Warning: order matters.** Rancher installs a second Helm release, `rancher-webhook`, and
+> registers `rancher.cattle.io` validating and mutating webhooks with `failurePolicy: Fail`. If you
+> delete `cattle-system` while those webhook configurations still exist, the API server can no
+> longer reach the webhook and rejects every matching request cluster-wide: creating namespaces,
+> Secrets and RBAC objects fails, which breaks Helm, cert-manager and Flux. The lab script
+> [`uninstall-rancher.sh`](labs/uninstall-rancher.sh) does this in the right order and is the
+> recommended path. The manual equivalent removes the webhooks **before** the namespace:
+
 ```bash
-helm -n cattle-system uninstall rancher
-kubectl delete namespace cattle-system
+# 1. Remove both Helm releases (rancher-webhook first, then rancher)
+helm -n cattle-system uninstall rancher-webhook --wait 2>/dev/null || true
+helm -n cattle-system uninstall rancher --wait
+
+# 2. Delete Rancher's admission webhook configurations (names contain rancher or cattle)
+for kind in validatingwebhookconfiguration mutatingwebhookconfiguration; do
+  kubectl get "$kind" -o name | grep -E 'rancher|cattle' | xargs -r kubectl delete
+done
+
+# 3. Only when no Rancher webhook is left: delete the namespace (bounded wait)
+if kubectl get validatingwebhookconfiguration,mutatingwebhookconfiguration -o name | grep -E 'rancher|cattle'; then
+  echo "STOP: the Rancher webhooks above still exist; do not delete cattle-system yet"
+else
+  kubectl delete namespace cattle-system --wait=false
+  kubectl wait --for=delete namespace/cattle-system --timeout=180s
+fi
 ```
 
 If you installed cert-manager only for Rancher and no longer need it, remove it separately:
@@ -632,13 +736,20 @@ kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download
 Stuck namespaces with finalizers are the most common uninstall problem. If a namespace hangs in `Terminating`:
 
 ```bash
-# Inspect finalizers
-kubectl get namespace cattle-system -o yaml | grep finalizer
+# Inspect why: the namespace status lists the resources and finalizers still blocking it
+kubectl get namespace cattle-system -o jsonpath='{.status.conditions}'; echo
+kubectl api-resources --verbs=list --namespaced -o name \
+  | xargs -n 1 kubectl get --show-kind --ignore-not-found -n cattle-system
+```
 
-# Force-patch to remove finalizers (last resort — only if Rancher is fully gone)
-kubectl patch namespace cattle-system \
-  -p '{"metadata":{"finalizers":[]}}' \
-  --type=merge
+**Last resort, only if Rancher is fully gone:** the blocker is the `kubernetes` entry in
+`spec.finalizers`, which a normal `kubectl patch` cannot clear. This skips the clean-up of whatever
+is still in the namespace. Needs `jq` (`sudo dnf install -y jq`).
+
+```bash
+kubectl get namespace cattle-system -o json \
+  | jq '.spec.finalizers = []' \
+  | kubectl replace --raw /api/v1/namespaces/cattle-system/finalize -f -
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -651,10 +762,10 @@ kubectl patch namespace cattle-system \
 |---------|-----------|-----|
 | **Ingress not reachable — connection refused** | Traefik is not running or has no external IP | `kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik`; check service type and node port binding |
 | **Certificate stuck in Pending state** | cert-manager webhook not ready; or ACME HTTP-01 challenge failing because port 80 is blocked | `kubectl describe certificate -n cattle-system`; check cert-manager pod logs; for Let's Encrypt verify port 80 is open and DNS resolves |
-| **Rancher pods CrashLoopBackOff on startup** | Image pull failure, insufficient memory, or a missing secret/ConfigMap | `kubectl describe pod -n cattle-system <pod>` → check Events; increase memory limit or fix the missing resource |
+| **Rancher pods CrashLoopBackOff on startup** | Image pull failure, insufficient memory, or a missing secret/ConfigMap | `kubectl describe pod -n cattle-system -l app=rancher` → check Events; increase memory limit or fix the missing resource |
 | **PodSecurity admission blocking Rancher pods** | Management cluster has a restrictive PodSecurity admission policy | Label `cattle-system` namespace with `pod-security.kubernetes.io/enforce: privileged` |
 | **Downstream agents reject Rancher TLS cert — x509 error** | Rancher uses a self-signed or private CA cert not trusted by the agent's OS trust store | Set `privateCA: true` in Helm values; create `tls-ca` Secret with the CA bundle in `cattle-system` |
-| **First login fails — incorrect password** | Bootstrap password was not set correctly or a previous install left state | `kubectl -n cattle-system exec -it <rancher-pod> -- reset-password` |
+| **First login fails — incorrect password** | Bootstrap password was not set correctly or a previous install left state | `kubectl -n cattle-system exec deploy/rancher -c rancher -- reset-password` |
 | **`helm upgrade --install` fails with "rendered manifests contain a resource already exists"** | Previous partial install left orphaned resources | `helm -n cattle-system uninstall rancher` then retry; or use `kubectl delete` to remove the conflicting resources |
 | **Fleet controllers not starting** | Usually a symptom of Rancher pod not fully ready | Wait for Rancher pod readiness; check `kubectl -n cattle-fleet-system logs -l app=fleet-controller` |
 | **Ingress reports TLS cert from wrong hostname** | Multiple Ingress objects exist for `cattle-system` from previous attempts | `kubectl -n cattle-system get ingress`; delete stale Ingress resources |

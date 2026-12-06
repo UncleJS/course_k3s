@@ -115,10 +115,30 @@ green "Total nodes: $NODES"
 
 echo ""
 echo "--- Core Component Checks ---"
-check "CoreDNS is Running" "kctl get pods -n kube-system -l k8s-app=kube-dns | grep -q Running"
-warn_check "Traefik is Running" "kctl get pods -n kube-system -l app.kubernetes.io/name=traefik | grep -q Running"
-check "local-path-provisioner is Running" "kctl get pods -n kube-system -l app=local-path-provisioner | grep -q Running"
-warn_check "metrics-server is Running" "kctl get pods -n kube-system -l k8s-app=metrics-server | grep -q Running"
+# Check the pods' Ready condition, not the STATUS column: "Running" also
+# matches a pod at 0/1 READY (for example CoreDNS when a host firewall blocks
+# pod traffic to the API server). kubectl wait fails if no pod matches.
+pods_ready() {
+  kctl wait --for=condition=Ready pod -n kube-system -l "$1" --timeout="${2:-90s}"
+}
+check "CoreDNS pods are Ready" "pods_ready k8s-app=kube-dns"
+warn_check "Traefik pods are Ready" "pods_ready app.kubernetes.io/name=traefik"
+check "local-path-provisioner pods are Ready" "pods_ready app=local-path-provisioner"
+warn_check "metrics-server pods are Ready" "pods_ready k8s-app=metrics-server"
+
+# In-cluster DNS lookup: a throwaway pod resolves the kubernetes service.
+# Needs the busybox image (pulled from Docker Hub, or preloaded when air-gapped).
+DNS_POD="verify-dns-$$"
+dns_lookup() {
+  local rc=0
+  kctl run "$DNS_POD" -n default --image=busybox:1.38 --restart=Never \
+    --command -- nslookup kubernetes.default.svc.cluster.local || return 1
+  kctl wait -n default --for=jsonpath='{.status.phase}'=Succeeded \
+    "pod/$DNS_POD" --timeout=90s || rc=1
+  kctl delete pod -n default "$DNS_POD" --ignore-not-found --wait=false || true
+  return "$rc"
+}
+check "In-cluster DNS resolves kubernetes.default" "dns_lookup"
 
 echo ""
 echo "--- Storage Checks ---"
@@ -147,6 +167,8 @@ if [[ $FAIL -gt 0 ]]; then
   echo ""
   red "Some checks FAILED. Review the output above."
   echo "Check logs with: sudo journalctl -u k3s -n 50"
+  echo "CoreDNS not Ready or DNS failing? Check the host firewall rules:"
+  echo "  02_installation/01_single_node_quickstart.md#firewall-and-kernel-modules-before-the-first-install"
   exit 1
 else
   echo ""

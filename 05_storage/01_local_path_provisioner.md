@@ -207,22 +207,29 @@ spec:
 ```
 
 ```bash
+# Find the pod by its label
+kubectl wait --for=condition=Ready pod -l app=app-with-storage --timeout=120s
+POD=$(kubectl get pod -l app=app-with-storage -o jsonpath='{.items[0].metadata.name}')
+
 # Verify volume is mounted
-kubectl exec -it <pod-name> -- df -h /data
+kubectl exec "$POD" -- df -h /data
 # Filesystem      Size  Used Avail Use% Mounted on
 # /dev/sda1        50G  2.1G   48G   5% /data
 
 # Write data
-kubectl exec -it <pod-name> -- sh -c "echo hello > /data/test.txt"
-kubectl exec -it <pod-name> -- cat /data/test.txt
+kubectl exec "$POD" -- sh -c "echo hello > /data/test.txt"
+kubectl exec "$POD" -- cat /data/test.txt
 # hello
 
 # Delete pod — data persists on the node's filesystem
-kubectl delete pod <pod-name>
-kubectl get pods -w    # wait for the new pod to start
+kubectl delete pod "$POD"
+# Wait for the Deployment's replacement pod to start
+kubectl wait --for=delete "pod/$POD" --timeout=60s
+kubectl wait --for=condition=Ready pod -l app=app-with-storage --timeout=120s
+NEW_POD=$(kubectl get pod -l app=app-with-storage -o jsonpath='{.items[0].metadata.name}')
 
 # Verify data survived pod restart
-kubectl exec -it <new-pod-name> -- cat /data/test.txt
+kubectl exec "$NEW_POD" -- cat /data/test.txt
 # hello ← data survived!
 ```
 
@@ -248,12 +255,15 @@ flowchart TD
 When `local-path` creates a PV, it embeds a `nodeAffinity` rule that binds the PV permanently to the node where it was first provisioned. The Kubernetes scheduler respects this affinity — it will only ever schedule pods that mount this PVC on that specific node.
 
 ```bash
+# Pick the PV bound to the my-data claim
+PV_NAME=$(kubectl get pvc my-data -o jsonpath='{.spec.volumeName}')
+
 # Find where the PV data is stored
-kubectl get pv <pv-name> -o jsonpath='{.spec.hostPath.path}'
+kubectl get pv "$PV_NAME" -o jsonpath='{.spec.hostPath.path}'
 # /var/lib/rancher/k3s/storage/pvc-abc123-def456.../
 
 # See the node affinity binding
-kubectl get pv <pv-name> -o jsonpath='{.spec.nodeAffinity}'
+kubectl get pv "$PV_NAME" -o jsonpath='{.spec.nodeAffinity}'
 # {"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["node-1"]}]}]}}
 
 # On the node itself
@@ -527,7 +537,7 @@ spec:
 EOF
 
 # 4. Watch PVC become Bound
-kubectl get pvc lab-data -w
+kubectl wait --for=jsonpath='{.status.phase}'=Bound pvc/lab-data --timeout=120s
 
 # 5. Find where the data lives on the node
 PV_NAME=$(kubectl get pvc lab-data -o jsonpath='{.spec.volumeName}')

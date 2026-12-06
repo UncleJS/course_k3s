@@ -142,8 +142,9 @@ controller manager, scheduler, etcd, containerd, Flannel, and CoreDNS — is cap
 ### Basic Usage
 
 ```bash
-# Follow k3s server logs in real time
-sudo journalctl -u k3s -f
+command -v jq >/dev/null || sudo dnf install -y jq   # jq is used below
+# Follow k3s server logs in real time (runs until Ctrl-C, so run it on its own):
+#   sudo journalctl -u k3s -f
 
 # Last 200 lines (no pager)
 sudo journalctl -u k3s -n 200 --no-pager
@@ -167,8 +168,9 @@ sudo journalctl -u k3s -o json | jq .
 
 ```bash
 # On an agent node, the service is k3s-agent (not k3s)
-sudo journalctl -u k3s-agent -f
 sudo journalctl -u k3s-agent -n 200 --no-pager
+# Follow live (runs until Ctrl-C):
+#   sudo journalctl -u k3s-agent -f
 ```
 
 ### Log Levels
@@ -244,41 +246,50 @@ sudo journalctl -u k3s -f | grep -i "etcd\|raft\|election\|heartbeat"
 ### Basic Usage
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] || echo "set POD CONTAINER first"
+
 # Logs from a pod (last container's stdout)
-kubectl logs <pod-name>
+kubectl logs "${POD}"
 
 # Logs from a specific container in a multi-container pod
-kubectl logs <pod-name> -c <container-name>
+kubectl logs "${POD}" -c "${CONTAINER}"
 
 # Logs from all containers in a pod
-kubectl logs <pod-name> --all-containers=true
+kubectl logs "${POD}" --all-containers=true
 
 # Stream logs in real time (follow)
-kubectl logs <pod-name> -f
+kubectl logs "${POD}" -f
 ```
 
 ### Essential Flags
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Show only the last 100 lines
-kubectl logs <pod-name> --tail=100
+kubectl logs "${POD}" --tail=100
 
 # Show logs from the last 30 minutes
-kubectl logs <pod-name> --since=30m
+kubectl logs "${POD}" --since=30m
 
 # Show logs since a specific RFC3339 timestamp
-kubectl logs <pod-name> --since-time="2026-03-01T06:00:00Z"
+kubectl logs "${POD}" --since-time="2026-03-01T06:00:00Z"
 
 # Show logs from the PREVIOUS (crashed) container instance
-kubectl logs <pod-name> --previous
+kubectl logs "${POD}" --previous
 # Alias: -p
-kubectl logs <pod-name> -p
+kubectl logs "${POD}" -p
 
 # Include timestamps from the container runtime
-kubectl logs <pod-name> --timestamps=true
+kubectl logs "${POD}" --timestamps=true
 
 # Limit log stream to 5 MiB
-kubectl logs <pod-name> --limit-bytes=5242880
+kubectl logs "${POD}" --limit-bytes=5242880
 ```
 
 ### Init Container Logs
@@ -287,14 +298,19 @@ Init containers run before the main containers and can fail silently. Always che
 is stuck in `Init:CrashLoopBackOff` or `Init:0/1`.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+INIT_CONTAINER="${INIT_CONTAINER:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$INIT_CONTAINER" != REPLACE_ME ] || echo "set POD INIT_CONTAINER first"
+
 # List init containers in a pod
-kubectl get pod <pod-name> -o jsonpath='{.spec.initContainers[*].name}'
+kubectl get pod "${POD}" -o jsonpath='{.spec.initContainers[*].name}'
 
 # Get logs from a specific init container
-kubectl logs <pod-name> -c <init-container-name>
+kubectl logs "${POD}" -c "${INIT_CONTAINER}"
 
 # Get previous init container logs after a crash
-kubectl logs <pod-name> -c <init-container-name> --previous
+kubectl logs "${POD}" -c "${INIT_CONTAINER}" --previous
 ```
 
 ### Multi-Pod Log Streaming
@@ -314,11 +330,16 @@ stern --namespace my-app "my-api.*" --since 1h
 ### Getting Logs for Completed / Evicted Pods
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+JOB_NAME="${JOB_NAME:-REPLACE_ME}"
+POD="${POD:-REPLACE_ME}"
+[ "$JOB_NAME" != REPLACE_ME ] && [ "$POD" != REPLACE_ME ] || echo "set JOB_NAME POD first"
+
 # Get logs from a completed Job pod
-kubectl logs job/<job-name>
+kubectl logs job/"${JOB_NAME}"
 
 # Get previous container logs after a CrashLoop
-kubectl logs <pod-name> -p --tail=200
+kubectl logs "${POD}" -p --tail=200
 
 # List all pods including Completed
 kubectl get pods -A --field-selector=status.phase!=Running
@@ -351,14 +372,22 @@ sequenceDiagram
 ### Log File Location on Node
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NS="${NS:-REPLACE_ME}"
+POD="${POD:-REPLACE_ME}"
+UID="${UID:-REPLACE_ME}"
+CONTAINER="${CONTAINER:-REPLACE_ME}"
+CONTAINER_ID="${CONTAINER_ID:-REPLACE_ME}"
+[ "$NS" != REPLACE_ME ] && [ "$POD" != REPLACE_ME ] && [ "$UID" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] && [ "$CONTAINER_ID" != REPLACE_ME ] || echo "set NS POD UID CONTAINER CONTAINER_ID first"
+
 # Pod logs are stored at (on the node):
-ls /var/log/pods/<namespace>_<pod-name>_<uid>/<container-name>/
+ls /var/log/pods/"${NS}"_"${POD}"_"${UID}"/"${CONTAINER}"/
 # 0.log      <- current log file
 # 0.log.gz   <- rotated / compressed
 
 # Symlinked from:
 ls /var/log/containers/
-# <pod-name>_<namespace>_<container-name>-<container-id>.log -> /var/log/pods/...
+# $POD_$NS_$CONTAINER-$CONTAINER_ID.log -> /var/log/pods/...
 ```
 
 ### When Logs Are Lost
@@ -384,6 +413,10 @@ stuck in `Pending`, `ContainerCreating`, or has unexpected restarts.
 ### Basic Commands
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # All events in current namespace
 kubectl get events
 
@@ -391,7 +424,7 @@ kubectl get events
 kubectl get events -A
 
 # Events for a specific resource (shown at bottom of describe output)
-kubectl describe pod <pod-name>
+kubectl describe pod "${POD}"
 
 # Events sorted by time (most recent last)
 kubectl get events --sort-by='.metadata.creationTimestamp'
@@ -401,7 +434,7 @@ kubectl get events --field-selector type=Warning
 
 # Filter events for a specific object
 kubectl get events \
-  --field-selector involvedObject.name=<pod-name>
+  --field-selector involvedObject.name="${POD}"
 
 # Wide output — shows the object, reason, message, count
 kubectl get events -A -o wide
@@ -477,8 +510,8 @@ dmesg -Tw
 ### journalctl for Node-Level Issues
 
 ```bash
-# All kernel messages via journald
-sudo journalctl -k -f
+# All kernel messages via journald, live (runs until Ctrl-C, so run it on its own):
+#   sudo journalctl -k -f
 
 # Kernel messages from this boot
 sudo journalctl -k -b
@@ -510,12 +543,14 @@ Check node-level logs when you see:
 ### Checking Node Conditions
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # Node conditions include MemoryPressure, DiskPressure, PIDPressure, NetworkUnavailable
-kubectl describe node <node-name> | grep -A20 "Conditions:"
+kubectl describe node "${NODE}" | grep -A20 "Conditions:"
 
 # Check allocatable vs actual resource usage
-kubectl describe node <node-name> | grep -A5 "Allocatable:"
-kubectl top node <node-name>   # requires metrics-server
+kubectl describe node "${NODE}" | grep -A5 "Allocatable:"
+kubectl top node "${NODE}"   # requires metrics-server
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -532,10 +567,11 @@ security forensics, compliance, and debugging mysterious state changes.
 
 k3s passes audit flags directly to the embedded kube-apiserver via the `--kube-apiserver-arg` flag.
 
-**Step 1: Create an audit policy file.**
+**Step 1: Create an audit policy file.** The block writes `/etc/k3s/audit-policy.yaml`. kube-apiserver will not start if the file named in `audit-policy-file` is missing, so write it before Step 2.
 
-```yaml
-# /etc/k3s/audit-policy.yaml
+```bash
+sudo mkdir -p /etc/k3s
+sudo tee /etc/k3s/audit-policy.yaml > /dev/null <<'EOF'
 apiVersion: audit.k8s.io/v1
 kind: Policy
 rules:
@@ -576,17 +612,20 @@ rules:
   - level: Metadata
     omitStages:
       - RequestReceived
+EOF
+sudo test -s /etc/k3s/audit-policy.yaml && echo "policy written"
 ```
 
 **Step 2: Configure k3s to use the audit policy.**
 
 ```bash
 # Use a drop-in file: appending to config.yaml can create a duplicate
-# kube-apiserver-arg key. (If config.yaml already has kube-apiserver-arg,
-# use "kube-apiserver-arg+:" here so the lists are merged.)
+# kube-apiserver-arg key. "kube-apiserver-arg+:" APPENDS to the list from
+# config.yaml and earlier drop-ins. Without the "+" this file would REPLACE
+# it and silently drop Module 09's admission-control and hardening flags.
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 sudo tee /etc/rancher/k3s/config.yaml.d/50-audit.yaml > /dev/null <<'EOF'
-kube-apiserver-arg:
+kube-apiserver-arg+:
   - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
   - "audit-policy-file=/etc/k3s/audit-policy.yaml"
   - "audit-log-maxage=30"       # Keep audit logs for 30 days
@@ -594,12 +633,15 @@ kube-apiserver-arg:
   - "audit-log-maxsize=100"     # Rotate when file reaches 100 MiB
 EOF
 
-sudo systemctl restart k3s
+# Restart only if the policy file exists (otherwise the API server will not start)
+sudo test -s /etc/k3s/audit-policy.yaml && sudo systemctl restart k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
 ```
 
 **Step 3: Verify audit logging is active.**
 
 ```bash
+command -v jq >/dev/null || sudo dnf install -y jq
 sudo ls -la /var/lib/rancher/k3s/server/logs/audit.log
 sudo tail -5 /var/lib/rancher/k3s/server/logs/audit.log | jq .
 ```
@@ -655,24 +697,29 @@ k3s uses containerd as its container runtime. When a pod fails to start or image
 containerd logs may reveal the root cause.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+CONTAINER_ID="${CONTAINER_ID:-REPLACE_ME}"
+IMAGE="${IMAGE:-REPLACE_ME}"
+[ "$CONTAINER_ID" != REPLACE_ME ] && [ "$IMAGE" != REPLACE_ME ] || echo "set CONTAINER_ID IMAGE first"
+
 # containerd logs (k3s bundles containerd into the k3s process)
 # These appear within the k3s systemd journal:
 sudo journalctl -u k3s | grep -i containerd
 
 # Inspect container state via crictl (CRI CLI, bundled with k3s)
-sudo k3s crictl ps                          # List running containers
-sudo k3s crictl ps -a                       # All containers including stopped
-sudo k3s crictl logs <container-id>         # Logs for a specific container
-sudo k3s crictl inspect <container-id>      # Full JSON container spec + state
-sudo k3s crictl images                      # List cached images
-sudo k3s crictl pull <image>                # Pull an image manually
-sudo k3s crictl rmi <image>                 # Remove a cached image
+sudo /usr/local/bin/k3s crictl ps                          # List running containers
+sudo /usr/local/bin/k3s crictl ps -a                       # All containers including stopped
+sudo /usr/local/bin/k3s crictl logs "${CONTAINER_ID}"         # Logs for a specific container
+sudo /usr/local/bin/k3s crictl inspect "${CONTAINER_ID}"      # Full JSON container spec + state
+sudo /usr/local/bin/k3s crictl images                      # List cached images
+sudo /usr/local/bin/k3s crictl pull "${IMAGE}"                # Pull an image manually
+sudo /usr/local/bin/k3s crictl rmi "${IMAGE}"                 # Remove a cached image
 
 # List pods known to containerd (at the CRI level)
-sudo k3s crictl pods
+sudo /usr/local/bin/k3s crictl pods
 
 # Get image pull events (useful for ImagePullBackOff debugging)
-sudo k3s crictl pull nginx:badtag 2>&1
+sudo /usr/local/bin/k3s crictl pull nginx:badtag 2>&1
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -756,39 +803,94 @@ dramatically cheaper to run while still enabling powerful log queries via LogQL.
 
 ### Installing Loki + Alloy on k3s
 
+> **RAM:** on the 4 GB course node, Loki and Alloy on top of the Module 10 monitoring stack are tight. The values below run Loki as one small pod: they turn off the chart's memcached caches (the chunks cache alone requests several GB by default), the gateway, the canary, the Helm test pod and the rules sidecar, and cap Loki at 1 GiB of RAM with a 5 GiB volume.
+
+Loki chart 7.x defaults to the scalable (read/write/backend) mode and refuses to render without a `schemaConfig`, so plain `--set` flags are not enough. Write a values file first (checked with `helm template` against chart 7.7.0):
+
+```bash
+cat > loki-values.yaml <<'EOF'
+deploymentMode: SingleBinary   # one pod runs every Loki target (chart default: SimpleScalable)
+loki:
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  schemaConfig:
+    configs:
+      - from: "2024-04-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+  storage:
+    type: filesystem
+singleBinary:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  persistence:
+    size: 5Gi              # the course VM has a 20 GB disk
+# No scalable-mode components
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+# The memcached caches request far more RAM than a 4 GB node has
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+# Extras a one-node lab does not need. Alloy writes straight to the loki
+# Service on port 3100, so no gateway is needed. The Helm test needs the canary.
+gateway:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+sidecar:
+  rules:
+    enabled: false
+EOF
+```
+
 ```bash
 helm repo add grafana https://grafana.github.io/helm-charts
 helm repo update
 
-# Install Loki (single-node, filesystem storage — suitable for small clusters)
+# Install Loki (single binary, filesystem storage — suitable for small clusters)
 helm install loki grafana/loki \
   --version 7.7.0 \
   --namespace monitoring \
   --create-namespace \
-  --set loki.commonConfig.replication_factor=1 \
-  --set loki.storage.type=filesystem \
-  --set singleBinary.replicas=1
-
-# Install Grafana Alloy (log agent DaemonSet, app v1.22.0).
-# The pipeline lives in alloy-values.yaml, shown in the next section.
-helm install alloy grafana/alloy \
-  --version 1.16.0 \
-  --namespace monitoring \
-  -f alloy-values.yaml
+  -f loki-values.yaml
+kubectl -n monitoring rollout status statefulset/loki --timeout=300s
 ```
 
-> **Note:** Promtail reached end-of-life; Grafana Alloy is the supported collector. Alloy is configured with its own River-style syntax instead of Promtail's YAML. The Loki chart settings above vary between chart majors, so check `helm show values grafana/loki --version 7.7.0` if an option is rejected.
+Install Grafana Alloy after you have written `alloy-values.yaml` in [Alloy Configuration for k3s](#alloy-configuration-for-k3s) below.
+
+> **Note:** Promtail reached end-of-life; Grafana Alloy is the supported collector. Alloy is configured with its own River-style syntax instead of Promtail's YAML. The Loki chart settings above vary between chart majors. They match chart 7.7.0; with another chart version, run `helm show values grafana/loki --version VERSION` if an option is rejected (see the [monolithic install guide](https://grafana.com/docs/loki/latest/setup/install/helm/install-monolithic/)).
 
 ### Querying Logs with LogQL
 
 ```bash
-# Port-forward to Loki or use logcli
-kubectl port-forward svc/loki -n monitoring 3100:3100 &
+# Port-forward to Loki in the background (stopped at the end of this block)
+kubectl port-forward svc/loki -n monitoring 3100:3100 >/dev/null &
+PF_PID=$!
+sleep 3
 
 # Install logcli
 LOKI_VERSION=v3.7.11   # newer: https://github.com/grafana/loki/releases
 curl -fsSL -o /tmp/logcli.zip \
   "https://github.com/grafana/loki/releases/download/${LOKI_VERSION}/logcli-linux-amd64.zip"
+command -v unzip >/dev/null || sudo dnf install -y unzip
 unzip -o /tmp/logcli.zip -d /tmp && sudo install /tmp/logcli-linux-amd64 /usr/local/bin/logcli
 
 export LOKI_ADDR=http://localhost:3100
@@ -803,15 +905,19 @@ logcli query '{namespace="my-app", app="my-api"} |= "ERROR"' --since=2h
 logcli query '{namespace="my-app"} | json | level="error"' --since=1h
 
 # Query: metric — log rate per second by namespace
-logcli query 'sum by(namespace) (rate({job="containerd"}[5m]))'
+logcli query 'sum by(namespace) (rate({namespace=~".+"}[5m]))'
+
+# Stop the port-forward
+kill "$PF_PID"
 ```
 
 ### Alloy Configuration for k3s
 
 Alloy discovers pods through the Kubernetes API and reads their logs, so it needs no host
-file mounts. Put this in `alloy-values.yaml`:
+file mounts. This block writes `alloy-values.yaml`:
 
-```yaml
+```bash
+cat > alloy-values.yaml <<'EOF'
 # alloy-values.yaml (values for the grafana/alloy chart)
 controller:
   type: daemonset          # one collector per node
@@ -858,6 +964,18 @@ alloy:
           url = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
         }
       }
+EOF
+```
+
+Then install Alloy with it:
+
+```bash
+# Grafana Alloy (log agent DaemonSet, app v1.22.0)
+helm install alloy grafana/alloy \
+  --version 1.16.0 \
+  --namespace monitoring \
+  -f alloy-values.yaml
+kubectl -n monitoring rollout status daemonset/alloy --timeout=180s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -920,9 +1038,9 @@ helm install fluent-bit fluent/fluent-bit \
 | k3s error lines only | `sudo journalctl -u k3s --no-pager \| grep -E 'level=(error\|fatal)'` |
 | Kernel OOM messages | `dmesg -T | grep -i oom` |
 | Node conditions | `kubectl describe node <node> | grep -A20 Conditions` |
-| List CRI containers | `sudo k3s crictl ps -a` |
-| CRI container logs | `sudo k3s crictl logs <container-id>` |
-| CRI image list | `sudo k3s crictl images` |
+| List CRI containers | `sudo /usr/local/bin/k3s crictl ps -a` |
+| CRI container logs | `sudo /usr/local/bin/k3s crictl logs <container-id>` |
+| CRI image list | `sudo /usr/local/bin/k3s crictl images` |
 | Pod restart counts | `kubectl get pods -A -o json | jq '...'` |
 | Audit log (recent) | `sudo tail -f /var/lib/rancher/k3s/server/logs/audit.log | jq .` |
 

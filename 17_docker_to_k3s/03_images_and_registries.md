@@ -438,9 +438,9 @@ docker push \
 `cosign` from Sigstore signs OCI images with a keyless (OIDC-based) or key-based signature stored in the registry alongside the image.
 
 ```bash
-# Install cosign
-brew install cosign   # macOS
-# or: go install github.com/sigstore/cosign/v3/cmd/cosign@v3.1.6
+# Install cosign (Linux amd64, pinned; newer: https://github.com/sigstore/cosign/releases)
+sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+  -o /usr/local/bin/cosign && sudo chmod +x /usr/local/bin/cosign
 
 # Keyless signing (in CI with OIDC — GitHub Actions, etc.)
 cosign sign ghcr.io/myorg/taskr-web:1.2.3
@@ -532,17 +532,19 @@ When you need to transfer a Docker-built image directly into the k3s containerd 
 docker save taskr-web:1.2.3 -o taskr-web.tar
 
 # Import directly into k3s's containerd store
-sudo ctr -n k8s.io images import taskr-web.tar
+sudo /usr/local/bin/k3s ctr -n k8s.io images import taskr-web.tar
 
 # Verify it's available to k3s
-sudo ctr -n k8s.io images list | grep taskr-web
+sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep taskr-web
 
-# Alternative: use crictl (higher-level)
-sudo crictl pull --creds user:token docker.io/myuser/taskr-web:1.2.3
-sudo crictl images | grep taskr-web
+# crictl (higher-level) can pull from a registry instead of importing a tar:
+# sudo /usr/local/bin/k3s crictl pull --creds "$REG_USER:$REG_TOKEN" docker.io/myuser/taskr-web:1.2.3
+sudo /usr/local/bin/k3s crictl images | grep taskr-web
 ```
 
 > **Important namespace:** Always use `ctr -n k8s.io` — k3s keeps its images in the `k8s.io` containerd namespace, not the default namespace.
+>
+> **Use `sudo /usr/local/bin/k3s ctr`, never a bare `sudo ctr`.** sudo's `secure_path` on RHEL leaves out `/usr/local/bin` (see [Module 02](../02_installation/01_single_node_quickstart.md)). With Docker installed, a bare `sudo ctr` then runs Docker's `/usr/bin/ctr`, which talks to **Docker's** containerd, so the import "succeeds" into the wrong image store and k3s never sees it.
 
 ```mermaid
 flowchart LR
@@ -597,6 +599,8 @@ k3s reads `/etc/rancher/k3s/registries.yaml` at startup. This is the equivalent 
 
 ```yaml
 # /etc/rancher/k3s/registries.yaml
+# Holds credentials in plain text: keep it root-only (sudo chmod 600) and
+# prefer read-only tokens (GHCR PAT with read:packages, Harbor robot accounts).
 
 mirrors:
   # Mirror Docker Hub through a local proxy to avoid rate limits
@@ -634,7 +638,7 @@ configs:
 sudo systemctl restart k3s
 
 # Verify k3s can reach the registry
-sudo crictl pull harbor.internal/myorg/taskr-web:1.2.3
+sudo /usr/local/bin/k3s crictl pull harbor.internal/myorg/taskr-web:1.2.3
 ```
 
 > **vs Docker daemon.json:** Docker's `"insecure-registries"` daemon setting is a global list. k3s's `registries.yaml` is more granular — you can set credentials, TLS config, and mirrors per registry hostname.
@@ -669,11 +673,11 @@ kubectl set image deployment/taskr-web \
   web=ghcr.io/myorg/taskr-web:1.2.4 \
   -n taskr
 
-# Or update the manifest and apply
-kubectl apply -f k3s/deployment-web.yaml
+# (Alternative, not in addition: update the image tag in your manifest and
+#  run `kubectl apply -f k3s/deployment-web.yaml`.)
 
-# Watch the rolling update
-kubectl rollout status deployment/taskr-web -n taskr
+# Wait for the rolling update
+kubectl rollout status deployment/taskr-web -n taskr --timeout=180s
 
 # Roll back if needed
 kubectl rollout undo deployment/taskr-web -n taskr
@@ -702,7 +706,7 @@ sudo sed -i 's/password: OLD_TOKEN/password: NEW_TOKEN/' \
 sudo systemctl restart k3s
 
 # Verify new credentials work
-sudo crictl pull ghcr.io/myorg/taskr-web:1.2.3
+sudo /usr/local/bin/k3s crictl pull ghcr.io/myorg/taskr-web:1.2.3
 ```
 
 > **Zero-downtime rotation:** Running Pods are not affected by credential rotation — they've already pulled their images. New Pod starts (during a rollout or node restart) will use the updated credentials.
@@ -734,10 +738,10 @@ scp taskr-images.tar node1:/tmp/
 
 # On the air-gapped node:
 # 4. Import into k3s containerd
-sudo ctr -n k8s.io images import /tmp/taskr-images.tar
+sudo /usr/local/bin/k3s ctr -n k8s.io images import /tmp/taskr-images.tar
 
 # 5. Verify
-sudo ctr -n k8s.io images list | grep -E 'taskr|postgres|redis'
+sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep -E 'taskr|postgres|redis'
 
 # 6. Deploy with imagePullPolicy: Never
 kubectl apply -f k3s/
@@ -801,13 +805,13 @@ kubectl apply -f k3s/
 # Docker with BuildKit (Docker 23.x+ has it by default)
 docker version   # verify BuildKit: BuildVersion in output
 
-# cosign
-brew install cosign   # macOS
-# Linux: https://github.com/sigstore/cosign/releases
+# cosign (Linux amd64, pinned; newer: https://github.com/sigstore/cosign/releases)
+sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+  -o /usr/local/bin/cosign && sudo chmod +x /usr/local/bin/cosign
 
-# Trivy
-brew install trivy    # macOS
-# Linux: https://aquasecurity.github.io/trivy/latest/getting-started/installation/
+# Trivy (pinned; newer: https://github.com/aquasecurity/trivy/releases)
+curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+  | sudo sh -s -- -b /usr/local/bin v0.77.0
 ```
 
 ### Exercise 1: Multi-Stage Build and Scan
@@ -866,26 +870,36 @@ trivy image --severity HIGH,CRITICAL taskr-web:lab
 ### Exercise 2: Multi-Arch Build and Push to GHCR
 
 ```bash
-# Requires: GitHub account + PAT with write:packages scope
-export GITHUB_USER=yourusername
-export GITHUB_TOKEN=ghp_your_token_here
+# Requires: GitHub account + PAT with write:packages scope.
+# Run in ~/lab-taskr-web from Exercise 1. Set your GitHub login first.
+GITHUB_USER="REPLACE_ME"
+if [ "$GITHUB_USER" = "REPLACE_ME" ]; then
+  echo "Set GITHUB_USER first"
+else
+  # GHCR image names must be lower case
+  GHCR_OWNER=$(printf '%s' "$GITHUB_USER" | tr '[:upper:]' '[:lower:]')
+  # Read the token without echoing it or saving it in shell history
+  read -rsp "GHCR token (write:packages): " GITHUB_TOKEN; echo
 
-# Login to GHCR
-echo $GITHUB_TOKEN | docker login ghcr.io -u $GITHUB_USER --password-stdin
+  # Login to GHCR
+  echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
+  unset GITHUB_TOKEN
 
-# Create a multi-arch builder
-docker buildx create --name lab-builder --driver docker-container --bootstrap
-docker buildx use lab-builder
+  # Create a multi-arch builder (once)
+  docker buildx inspect lab-builder >/dev/null 2>&1 || \
+    docker buildx create --name lab-builder --driver docker-container --bootstrap
+  docker buildx use lab-builder
 
-# Build and push multi-arch
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --tag ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0 \
-  --push \
-  .
+  # Build and push multi-arch (arm64 builds use QEMU emulation and are slow)
+  docker buildx build \
+    --platform linux/amd64,linux/arm64 \
+    --tag "ghcr.io/$GHCR_OWNER/taskr-web:lab-1.0.0" \
+    --push \
+    .
 
-# Verify the manifest list
-docker buildx imagetools inspect ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
+  # Verify the manifest list
+  docker buildx imagetools inspect "ghcr.io/$GHCR_OWNER/taskr-web:lab-1.0.0"
+fi
 ```
 
 ### Exercise 3: Import Image into k3s Without a Registry
@@ -895,13 +909,13 @@ docker buildx imagetools inspect ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
 docker save taskr-web:lab -o /tmp/taskr-web-lab.tar
 
 # Import into k3s containerd
-sudo ctr -n k8s.io images import /tmp/taskr-web-lab.tar
+sudo /usr/local/bin/k3s ctr -n k8s.io images import /tmp/taskr-web-lab.tar
 
 # Verify
-sudo ctr -n k8s.io images list | grep taskr-web
+sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep taskr-web
 
 # Deploy using the local image
-kubectl create namespace taskr-lab 2>/dev/null || true
+kubectl create namespace taskr-lab --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl run taskr-web-test \
   --image=docker.io/library/taskr-web:lab \
@@ -909,35 +923,67 @@ kubectl run taskr-web-test \
   -n taskr-lab \
   --port=3000
 
-# Check it started
+# Check it started (Never = no pull: it must come from the import above)
+kubectl wait pod/taskr-web-test -n taskr-lab --for=condition=Ready --timeout=60s
 kubectl get pod taskr-web-test -n taskr-lab
+```
 
-# Clean up
-kubectl delete pod taskr-web-test -n taskr-lab
-kubectl delete namespace taskr-lab
+**Warning: the next block deletes the `taskr-lab` namespace.** Run it when you are done with Exercise 3.
+
+```bash
+kubectl get namespace taskr-lab >/dev/null 2>&1 && \
+  kubectl delete namespace taskr-lab --timeout=120s
+rm -f /tmp/taskr-web-lab.tar
 ```
 
 ### Exercise 4: Configure a Private Registry in k3s
 
+**Warning: the next block overwrites `/etc/rancher/k3s/registries.yaml` and restarts k3s.** It backs up an existing file first, and the block after it puts the backup back. `registries.yaml` stores the token in plain text, so use a **read-only** token here (a PAT with only `read:packages`).
+
 ```bash
-# Add GHCR credentials to k3s registries.yaml (back up any existing file first)
-[ -f /etc/rancher/k3s/registries.yaml ] && sudo cp /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
-sudo tee /etc/rancher/k3s/registries.yaml <<EOF
+GITHUB_USER="REPLACE_ME"
+if [ "$GITHUB_USER" = "REPLACE_ME" ]; then
+  echo "Set GITHUB_USER first"
+else
+  GHCR_OWNER=$(printf '%s' "$GITHUB_USER" | tr '[:upper:]' '[:lower:]')
+  read -rsp "GHCR read-only token (read:packages): " GHCR_READ_TOKEN; echo
+
+  # Back up an existing file (once: never overwrite an earlier backup)
+  if [ -f /etc/rancher/k3s/registries.yaml ] && [ ! -f /etc/rancher/k3s/registries.yaml.bak ]; then
+    sudo cp -p /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
+  fi
+  # Write the file root-only (umask 077 → mode 600), then drop the token
+  sudo sh -c 'umask 077; cat > /etc/rancher/k3s/registries.yaml' <<EOF
 configs:
   "ghcr.io":
     auth:
       username: $GITHUB_USER
-      password: $GITHUB_TOKEN
+      password: $GHCR_READ_TOKEN
 EOF
+  unset GHCR_READ_TOKEN
+  sudo ls -l /etc/rancher/k3s/registries.yaml   # expect -rw-------
 
-# Restart k3s to pick up new config
+  # Restart k3s to pick up the new config, then wait for the API and node
+  sudo systemctl restart k3s
+  timeout 120 sh -c 'until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done'
+  kubectl wait --for=condition=Ready nodes --all --timeout=120s
+
+  # Pull using the registry config (no imagePullSecret needed)
+  sudo /usr/local/bin/k3s crictl pull "ghcr.io/$GHCR_OWNER/taskr-web:lab-1.0.0"
+fi
+```
+
+When you are done, take the token off the node again: put back the backup (or remove the file if there was none) and restart k3s.
+
+```bash
+if [ -f /etc/rancher/k3s/registries.yaml.bak ]; then
+  sudo mv /etc/rancher/k3s/registries.yaml.bak /etc/rancher/k3s/registries.yaml
+else
+  sudo rm -f /etc/rancher/k3s/registries.yaml
+fi
 sudo systemctl restart k3s
-
-# Wait for k3s to be ready
-kubectl wait --for=condition=Ready nodes --all --timeout=60s
-
-# Pull using the registry config (no imagePullSecret needed)
-sudo crictl pull ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
+timeout 120 sh -c 'until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done'
+kubectl wait --for=condition=Ready nodes --all --timeout=120s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

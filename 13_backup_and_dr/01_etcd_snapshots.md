@@ -72,12 +72,14 @@ started with `--cluster-init`).
 
 ### On-Demand Snapshot
 
+> **etcd (HA) only.** On a single server with the default SQLite datastore, `k3s etcd-snapshot` fails and the snapshot settings are ignored. Use [SQLite Backup for Single-Node Clusters](#sqlite-backup-for-single-node-clusters) instead (stop k3s, copy `state.db*`, start k3s). Check your datastore with `sudo ls /var/lib/rancher/k3s/server/db/`: an `etcd/` directory means etcd, a `state.db` file means SQLite.
+
 ```bash
 # Save a snapshot to the default location (/var/lib/rancher/k3s/server/db/snapshots/)
-sudo k3s etcd-snapshot save
+sudo /usr/local/bin/k3s etcd-snapshot save
 
 # Save with a custom name prefix
-sudo k3s etcd-snapshot save --name pre-upgrade-$(date +%Y%m%d)
+sudo /usr/local/bin/k3s etcd-snapshot save --name pre-upgrade-$(date +%Y%m%d)
 ```
 
 The resulting file is named `<name>-<node-name>-<unix-timestamp>` (for example `pre-upgrade-20261204-server1-1796378400`) and is stored locally; it is also uploaded to S3 when S3 is configured.
@@ -119,6 +121,8 @@ Restoring is not an etcd-snapshot subcommand: stop k3s and run
 
 ## Scheduled Snapshots
 
+> **etcd (HA) only.** On a SQLite node these settings are silently ignored and no snapshots are taken; use [Automating SQLite Backups with Cron](#automating-sqlite-backups-with-cron) instead.
+
 k3s can take snapshots automatically on a cron schedule. Configure the schedule via the k3s server
 configuration file or command-line flags.
 
@@ -152,11 +156,12 @@ sudo systemctl restart k3s
 ### Verifying Scheduled Snapshots Are Active
 
 ```bash
-# Check k3s logs for the snapshot scheduler
-sudo journalctl -u k3s -f | grep -i snapshot
+# Check recent k3s logs for the snapshot scheduler
+# (to follow live, run `sudo journalctl -u k3s -f | grep -i snapshot` on its own; Ctrl+C to stop)
+sudo journalctl -u k3s --since "-6h" --no-pager | grep -i snapshot
 
 # List local snapshots to confirm they are being created
-sudo k3s etcd-snapshot list
+sudo /usr/local/bin/k3s etcd-snapshot list
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -184,10 +189,12 @@ Snapshot metadata is kept in the hidden `.metadata/` directory next to the snaps
 
 k3s can upload snapshots directly to any S3-compatible object store (AWS S3, SeaweedFS, Ceph RADOS GW). MinIO's community repository is archived, so this course uses SeaweedFS as the self-hosted example.
 
+> **etcd (HA) only**, like every `k3s etcd-snapshot` command. SQLite nodes: copy the backups from [SQLite Backup](#sqlite-backup-for-single-node-clusters) to S3 yourself.
+
 **Inline flags (on-demand):**
 
 ```bash
-sudo k3s etcd-snapshot save \
+sudo /usr/local/bin/k3s etcd-snapshot save \
   --etcd-s3 \
   --etcd-s3-bucket my-k3s-backups \
   --etcd-s3-region us-east-1 \
@@ -230,9 +237,11 @@ podman run --rm --network host \
 
 ## Listing Snapshots
 
+> **etcd (HA) only.** On a SQLite node, list your backups with `sudo ls -lt /var/lib/rancher/k3s/backups/`.
+
 ```bash
 # List local snapshots (tabular output)
-sudo k3s etcd-snapshot list
+sudo /usr/local/bin/k3s etcd-snapshot list
 
 # Example output:
 # Name                                Location                                                         Size     Created
@@ -240,11 +249,11 @@ sudo k3s etcd-snapshot list
 # etcd-snapshot-server1-1772366400    file:///var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772366400   2.3 MB   2026-03-01T12:00:00Z
 
 # List snapshots stored on S3 (requires S3 flags or config.yaml)
-sudo k3s etcd-snapshot ls --etcd-s3
+sudo /usr/local/bin/k3s etcd-snapshot ls --etcd-s3
 
 # Delete a snapshot by name (positional argument), or keep only the newest 5
-sudo k3s etcd-snapshot delete etcd-snapshot-server1-1772344800
-sudo k3s etcd-snapshot prune --snapshot-retention 5
+sudo /usr/local/bin/k3s etcd-snapshot delete etcd-snapshot-server1-1772344800
+sudo /usr/local/bin/k3s etcd-snapshot prune --snapshot-retention 5
 
 # Show the metadata kept for a snapshot (hidden .metadata directory)
 sudo ls /var/lib/rancher/k3s/server/db/snapshots/.metadata/
@@ -260,6 +269,8 @@ sudo ls /var/lib/rancher/k3s/server/db/snapshots/.metadata/
 > cluster state with the state at the time of the snapshot. All changes made after the snapshot
 > was taken will be lost. Always confirm with all team members before proceeding.
 
+> **etcd (HA) only.** `--cluster-reset` does not work on a SQLite node; use [SQLite Restore](#sqlite-restore) instead.
+
 ### Snapshot → Restore Flow
 
 ```mermaid
@@ -270,7 +281,7 @@ sequenceDiagram
     participant Server3 as k3s Server 3
     participant Snapshot as Snapshot File
 
-    Operator->>Server1: sudo k3s etcd-snapshot save
+    Operator->>Server1: sudo /usr/local/bin/k3s etcd-snapshot save
     Server1->>Snapshot: Write snapshot + metadata
 
     Note over Operator: --- Disaster occurs ---
@@ -279,7 +290,7 @@ sequenceDiagram
     Operator->>Server2: sudo systemctl stop k3s
     Operator->>Server3: sudo systemctl stop k3s
 
-    Operator->>Server1: sudo k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>
+    Operator->>Server1: sudo /usr/local/bin/k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>
     Server1->>Server1: Restore state from snapshot
     Server1->>Server1: Reset etcd cluster membership
 
@@ -310,14 +321,18 @@ sudo systemctl stop k3s
 
 **Step 2 — Restore on the first server node only**
 
+Choose ONE: a local snapshot or an S3 snapshot. Replace the example snapshot name with yours (from `etcd-snapshot list`).
+
 ```bash
 # Local snapshot:
-sudo k3s server \
+sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
+```
 
+```bash
 # S3 snapshot (k3s downloads it automatically):
-sudo k3s server \
+sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
   --etcd-s3 \
@@ -339,19 +354,26 @@ Managed etcd cluster membership has been reset, restart without --cluster-reset 
 sudo systemctl start k3s
 
 # Wait for it to become Ready:
-sudo k3s kubectl get nodes
+sudo /usr/local/bin/k3s kubectl get nodes
 ```
 
 **Step 4 — Re-join other server nodes**
 
-On each additional server node (perform one at a time):
+On each additional server node (perform one at a time).
+
+> **Run this on the OTHER server nodes only, never on the restored one.** It deletes the node's local etcd data. The guard refuses to run on the host named in `RESTORE_NODE`.
 
 ```bash
-# Remove the stale etcd data:
-sudo rm -rf /var/lib/rancher/k3s/server/db/
-
-# Restart k3s — it will re-join the restored cluster:
-sudo systemctl start k3s
+RESTORE_NODE="REPLACE_ME"   # hostname of the server where you ran --cluster-reset
+if [ "$RESTORE_NODE" = REPLACE_ME ]; then
+  echo "set RESTORE_NODE first"
+elif [ "$(hostname)" = "$RESTORE_NODE" ]; then
+  echo "this is the restored server: do NOT delete its db here"
+else
+  # Remove the stale etcd data, then restart k3s; it re-joins the restored cluster
+  sudo rm -rf /var/lib/rancher/k3s/server/db/
+  sudo systemctl start k3s
+fi
 ```
 
 **Step 5 — Re-join agent nodes**
@@ -365,9 +387,9 @@ sudo systemctl restart k3s-agent
 **Step 6 — Verify cluster health**
 
 ```bash
-sudo k3s kubectl get nodes
-sudo k3s kubectl get pods -A
-sudo k3s kubectl cluster-info
+sudo /usr/local/bin/k3s kubectl get nodes
+sudo /usr/local/bin/k3s kubectl get pods -A
+sudo /usr/local/bin/k3s kubectl cluster-info
 ```
 
 > **Note on tokens:** The snapshot's bootstrap data is encrypted with the server token that was in use
@@ -384,70 +406,96 @@ sudo k3s kubectl cluster-info
 Single-node k3s installations use SQLite by default (`/var/lib/rancher/k3s/server/db/state.db`).
 The `k3s etcd-snapshot` command is **not available** for SQLite clusters.
 
-Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first
-(`sudo dnf install sqlite` or `sudo apt install sqlite3`), or use Option 3, which needs no extra
-tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore.
+Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first, or use Option 3, which needs no extra tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore.
+
+```bash
+sudo dnf install -y sqlite
+```
+
+The examples write to `/var/lib/rancher/k3s/backups/`, the same folder the cron job and [Lesson 03](03_cluster_restore.md) use. Don't keep backups in `/tmp`: it is cleaned automatically. For real protection, also copy them off the node.
 
 ### Manual SQLite Backup
 
+Choose ONE of the three options.
+
+**Option 1:** SQLite's `.backup` command (online backup API; safe while k3s is running):
+
 ```bash
-# Option 1: Use SQLite's .backup command (online backup API; safe while k3s is running)
-sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db ".backup /tmp/k3s-backup-$(date +%Y%m%d%H%M%S).db"
-
-# Option 2: Use VACUUM INTO (writes a compacted copy; also safe while k3s is running)
+sudo mkdir -p /var/lib/rancher/k3s/backups
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
-  "VACUUM INTO '/tmp/k3s-vacuum-$(date +%Y%m%d%H%M%S).db'"
+  ".backup /var/lib/rancher/k3s/backups/state-$(date +%Y%m%d-%H%M%S).db"
+```
 
-# Option 3: Copy the entire data directory (stop k3s first for consistency)
+**Option 2:** `VACUUM INTO` (writes a compacted copy; also safe while k3s is running):
+
+```bash
+sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
+  "VACUUM INTO '/var/lib/rancher/k3s/backups/state-$(date +%Y%m%d-%H%M%S).db'"
+```
+
+**Option 3:** copy the entire data directory (no sqlite3 needed; stops k3s briefly for consistency):
+
+```bash
+sudo mkdir -p /var/lib/rancher/k3s/backups
 sudo systemctl stop k3s
-sudo tar czf /tmp/k3s-db-backup-$(date +%Y%m%d%H%M%S).tar.gz \
-  /var/lib/rancher/k3s/server/db/
+sudo tar czf /var/lib/rancher/k3s/backups/k3s-db-$(date +%Y%m%d-%H%M%S).tar.gz \
+  -C /var/lib/rancher/k3s/server db
 sudo systemctl start k3s
 ```
 
 ### SQLite Restore
 
+> **This replaces the cluster state** with the backup's. Everything changed since the backup is lost. Run it on the server node.
+
+The block picks the newest `state-*.db` backup and stops before touching the database if none is found. To restore an Option 3 archive instead, stop k3s, move `server/db` aside and extract the archive with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server`.
+
 ```bash
-# Stop k3s
-sudo systemctl stop k3s
-
-# Replace the database
-sudo cp /tmp/k3s-backup-20260301120000.db \
-       /var/lib/rancher/k3s/server/db/state.db
-
-# Remove the old write-ahead log files, or SQLite may replay them over the restored database
-sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal \
-           /var/lib/rancher/k3s/server/db/state.db-shm
-
-# Fix permissions
-sudo chown root:root /var/lib/rancher/k3s/server/db/state.db
-sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db
-
-# Restart
-sudo systemctl start k3s
+BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)
+if [ -z "$BACKUP" ]; then
+  echo "no state-*.db backup found in /var/lib/rancher/k3s/backups: nothing changed"
+else
+  echo "restoring $BACKUP"
+  sudo systemctl stop k3s
+  # Keep the current database files, then replace them with the backup
+  sudo mkdir -p /var/lib/rancher/k3s/db-before-restore
+  sudo sh -c 'cp -a /var/lib/rancher/k3s/server/db/state.db* /var/lib/rancher/k3s/db-before-restore/' 
+  sudo cp "$BACKUP" /var/lib/rancher/k3s/server/db/state.db
+  # Remove the old write-ahead log files, or SQLite may replay them over the restored database
+  sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal \
+             /var/lib/rancher/k3s/server/db/state.db-shm
+  sudo chown root:root /var/lib/rancher/k3s/server/db/state.db
+  sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db
+  sudo systemctl start k3s
+fi
 ```
 
 ### Automating SQLite Backups with Cron
 
 Cron does not support `\` line continuation, so put the work in a script and call it from a
-one-line cron entry:
+one-line cron entry. This block writes the script and the cron entry (it needs `sqlite3`, installed above):
 
 ```bash
+sudo tee /usr/local/sbin/k3s-sqlite-backup.sh >/dev/null <<'EOF'
 #!/usr/bin/env bash
-# /usr/local/sbin/k3s-sqlite-backup.sh  (sudo chmod 700 it)
 set -euo pipefail
 BACKUP_DIR=/var/lib/rancher/k3s/backups
 mkdir -p "${BACKUP_DIR}"
 sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "VACUUM INTO '${BACKUP_DIR}/state-$(date +%Y%m%d-%H%M%S).db'"
 find "${BACKUP_DIR}" -name 'state-*.db' -mtime +7 -delete
+EOF
+sudo chmod 700 /usr/local/sbin/k3s-sqlite-backup.sh
+
+# Run every 6 hours, keep 7 days of backups
+echo '0 */6 * * * root /usr/local/sbin/k3s-sqlite-backup.sh' \
+  | sudo tee /etc/cron.d/k3s-sqlite-backup >/dev/null
+
+# Test it once now
+sudo /usr/local/sbin/k3s-sqlite-backup.sh && sudo ls -lt /var/lib/rancher/k3s/backups/ | head -3
 ```
 
-```cron
-# /etc/cron.d/k3s-sqlite-backup
-# Run every 6 hours, keep 7 days of backups
-0 */6 * * * root /usr/local/sbin/k3s-sqlite-backup.sh
-```
+Rocky/RHEL runs `/etc/cron.d` jobs through `cronie` (`sudo systemctl enable --now crond` if it is not running).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

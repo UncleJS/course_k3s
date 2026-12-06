@@ -169,7 +169,7 @@ spec:
   prune: true
   sourceRef:
     kind: GitRepository
-    name: fleet-infra
+    name: flux-system   # the GitRepository bootstrap created (not the GitHub repo name)
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment
@@ -191,7 +191,7 @@ spec:
   prune: true
   sourceRef:
     kind: GitRepository
-    name: fleet-infra
+    name: flux-system   # the GitRepository bootstrap created (not the GitHub repo name)
   dependsOn:
     - name: infrastructure   # wait for infrastructure to be healthy
   timeout: 5m
@@ -532,7 +532,7 @@ spec:
   interval: 1m
   sourceRef:
     kind: GitRepository
-    name: fleet-infra
+    name: flux-system   # the GitRepository bootstrap created (not the GitHub repo name)
   git:
     checkout:
       ref:
@@ -583,12 +583,15 @@ flowchart LR
 
 ### Install Sealed Secrets controller
 
+If you installed it in [Module 09](../09_security/04_secrets_management.md), it is already there and the install below is skipped.
+
 ```bash
 helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
-helm install sealed-secrets sealed-secrets/sealed-secrets \
-  --namespace kube-system \
-  --version 2.22.0 \
-  --set fullnameOverride=sealed-secrets-controller
+helm status sealed-secrets -n kube-system >/dev/null 2>&1 || \
+  helm install sealed-secrets sealed-secrets/sealed-secrets \
+    --namespace kube-system \
+    --version 2.22.0 \
+    --set fullnameOverride=sealed-secrets-controller
 ```
 
 ### Install kubeseal CLI
@@ -615,14 +618,24 @@ kubectl create secret generic my-db-credentials \
     --format=yaml \
   > my-db-credentials-sealed.yaml
 
-# Step 2: Commit the sealed secret to Git (safe — encrypted)
-git add my-db-credentials-sealed.yaml
-git commit -m "Add DB credentials for production"
-git push
-
-# Step 3: Apply via GitOps (the controller decrypts automatically)
-# OR apply directly:
+# Step 2 (no Git repo needed): apply it directly; the controller decrypts it
 kubectl apply -f my-db-credentials-sealed.yaml
+kubectl get secret my-db-credentials
+```
+
+Optional, the GitOps way: commit the sealed file to your GitOps repo instead of applying it by hand. Run this from inside a clone of that repo (for example the `fleet-infra` repo Flux bootstrap created in [Lesson 02](02_flux_install_and_setup.md)); the guard stops if the current folder is not a git checkout, or if the sealed file isn't there.
+
+```bash
+sudo dnf install -y git
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "not inside a git clone: cd into your GitOps repo clone first"
+elif [ ! -f my-db-credentials-sealed.yaml ]; then
+  echo "my-db-credentials-sealed.yaml not found here: copy it into this clone first"
+else
+  git add my-db-credentials-sealed.yaml
+  git commit -m "Add sealed DB credentials"
+  git push
+fi
 ```
 
 ### Using Sealed Secrets in a HelmRelease

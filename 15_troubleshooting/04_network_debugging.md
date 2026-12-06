@@ -99,6 +99,10 @@ kubectl run dns-test --rm -it --restart=Never \
 ### DNS with dig (more detail)
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 kubectl run dns-test --rm -it --restart=Never \
   --image=nicolaka/netshoot:v0.17 \
   -- dig kubernetes.default.svc.cluster.local
@@ -114,8 +118,8 @@ kubectl run dns-test --rm -it --restart=Never \
   -- dig +trace kubernetes.default.svc.cluster.local
 
 # Test from inside an existing pod
-kubectl exec <pod-name> -- nslookup my-service.my-namespace.svc.cluster.local
-kubectl exec <pod-name> -- nslookup my-service   # short name (same namespace)
+kubectl exec "${POD}" -- nslookup my-service.my-namespace.svc.cluster.local
+kubectl exec "${POD}" -- nslookup my-service   # short name (same namespace)
 ```
 
 ### DNS Service Name Formats
@@ -174,7 +178,8 @@ iperf3 -c my-iperf-server.my-namespace.svc.cluster.local
 mtr --report my-service.my-namespace.svc.cluster.local
 
 # Capture packets (tcpdump — requires hostNetwork or netadmin cap)
-tcpdump -i eth0 -n host 10.43.1.5
+# (each runs until Ctrl-C; run them one at a time)
+tcpdump -i any -n host 10.43.1.5
 tcpdump -i any -n port 80 -w /tmp/capture.pcap
 
 # Show current connections
@@ -206,6 +211,12 @@ k3s uses Flannel as its default CNI (Container Network Interface). Flannel provi
 networking across nodes using a VXLAN overlay.
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+# Set these to your own values first (or export them once in your shell):
+POD_ON_NODE_1="${POD_ON_NODE_1:-REPLACE_ME}"
+POD_IP_ON_NODE_2="${POD_IP_ON_NODE_2:-REPLACE_ME}"
+[ "$POD_ON_NODE_1" != REPLACE_ME ] && [ "$POD_IP_ON_NODE_2" != REPLACE_ME ] || echo "set POD_ON_NODE_1 POD_IP_ON_NODE_2 first"
+
 # Flannel is embedded in the k3s process: there is no flannel pod or DaemonSet.
 # Its logs are in the k3s journal (k3s-agent on agent nodes)
 sudo journalctl -u k3s --since "-1h" | grep -i flannel
@@ -226,12 +237,12 @@ ip route show | grep 10.42
 cat /var/lib/rancher/k3s/agent/etc/flannel/net-conf.json
 
 # View the node's pod CIDR assignment
-kubectl get node <node-name> \
+kubectl get node "${NODE}" \
   -o jsonpath='{.spec.podCIDR}'
 
 # Cross-node flannel connectivity test
 # From pod on node-1, ping a pod IP on node-2:
-kubectl exec <pod-on-node-1> -- ping -c3 <pod-ip-on-node-2>
+kubectl exec "${POD_ON_NODE_1}" -- ping -c3 "${POD_IP_ON_NODE_2}"
 ```
 
 ### MTU Issues
@@ -239,6 +250,10 @@ kubectl exec <pod-on-node-1> -- ping -c3 <pod-ip-on-node-2>
 MTU mismatches are a common cause of intermittent connectivity failures (large packets drop):
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD_IP="${POD_IP:-REPLACE_ME}"
+[ "$POD_IP" != REPLACE_ME ] || echo "set POD_IP first"
+
 # Check effective MTU on flannel interface
 ip link show flannel.1 | grep mtu
 
@@ -246,18 +261,20 @@ ip link show flannel.1 | grep mtu
 # Physical NIC MTU 1500 → VXLAN MTU 1450 → Flannel flannel.1 MTU 1450
 
 # Test with a large packet
-ping -c3 -M do -s 1400 <pod-ip>  # 1400 bytes + 28 header = 1428
+ping -c3 -M do -s 1400 "${POD_IP}"  # 1400 bytes + 28 header = 1428
+```
 
-# Fix: flannel takes its MTU from the interface it uses (minus 50 for VXLAN).
-# Point flannel at the right NIC with a config drop-in, then restart k3s
-# (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it
-# in the host network configuration first.
-sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml > /dev/null <<'EOF'
-flannel-iface: eth0
-flannel-backend: vxlan
-EOF
-sudo systemctl restart k3s
+**Fix:** flannel takes its MTU from the interface it uses (minus 50 for VXLAN). Point flannel at the right NIC with a config drop-in, then restart k3s (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it in the host network configuration first. Run this only if you diagnosed an MTU problem: it restarts k3s. Rocky/RHEL names NICs `ens*`/`enp*`, not `eth0`, so the block uses the interface of the default route.
+
+```bash
+IFACE=$(ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+echo "Using interface: ${IFACE:-NONE}"
+[ -n "$IFACE" ] && ip link show "$IFACE" >/dev/null && {
+  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+  printf 'flannel-iface: %s\nflannel-backend: vxlan\n' "$IFACE" | \
+    sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
+  sudo systemctl restart k3s
+}
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -270,6 +287,7 @@ A Kubernetes Service routes traffic to pods via Endpoints. If endpoints are empt
 reaches any pod.
 
 ```bash
+command -v jq >/dev/null || sudo dnf install -y jq   # jq is used below
 # List services and their cluster IPs
 kubectl get svc -n my-app
 
@@ -302,16 +320,24 @@ kubectl edit svc my-service -n my-app
 ### EndpointSlices (Kubernetes 1.21+)
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NAME="${NAME:-REPLACE_ME}"
+[ "$NAME" != REPLACE_ME ] || echo "set NAME first"
+
 # k3s uses EndpointSlices by default
 kubectl get endpointslices -n my-app
-kubectl describe endpointslice <name> -n my-app
+kubectl describe endpointslice "${NAME}" -n my-app
 ```
 
 ### Test Service Cluster IP Directly
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+ANY_POD="${ANY_POD:-REPLACE_ME}"
+[ "$ANY_POD" != REPLACE_ME ] || echo "set ANY_POD first"
+
 # From inside a pod in the same cluster:
-kubectl exec <any-pod> -- curl -v http://10.43.XXX.XXX:80/
+kubectl exec "${ANY_POD}" -- curl -v http://10.43.XXX.XXX:80/
 
 # Resolve the cluster IP
 kubectl get svc my-service -n my-app \
@@ -363,8 +389,12 @@ kubectl describe middleware my-middleware -n my-app
 ### Debug Routing Issues
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NODE_IP="${NODE_IP:-REPLACE_ME}"
+[ "$NODE_IP" != REPLACE_ME ] || echo "set NODE_IP first"
+
 # Test external routing
-curl -v -H "Host: my-app.example.com" http://<node-ip>/api/v1/health
+curl -v -H "Host: my-app.example.com" http://"${NODE_IP}"/api/v1/health
 
 # Check TLS certificate
 openssl s_client -connect my-app.example.com:443 -servername my-app.example.com \
@@ -411,8 +441,13 @@ sudo nft list ruleset | grep -A5 "kube-"
 ### Checking Conntrack
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+CLUSTER_IP="${CLUSTER_IP:-REPLACE_ME}"
+[ "$CLUSTER_IP" != REPLACE_ME ] || echo "set CLUSTER_IP first"
+
+# conntrack is not installed by default: sudo dnf install -y conntrack-tools
 # Show established connections through the service
-sudo conntrack -L -p tcp | grep <cluster-ip>
+sudo conntrack -L -p tcp | grep "${CLUSTER_IP}"
 
 # Show connection tracking stats
 sudo conntrack -S
@@ -431,6 +466,8 @@ k3s does not run a separate kube-proxy binary. Service routing is handled intern
 process using iptables.
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # k3s logs contain both Flannel and service routing logs
 sudo journalctl -u k3s | grep -i flannel
 sudo journalctl -u k3s | grep -i "proxy\|iptables\|service"
@@ -442,7 +479,7 @@ sudo journalctl -u k3s-agent | grep -i flannel
 cat /run/flannel/subnet.env
 
 # Check node annotations for VTEP information
-kubectl get node <node-name> -o jsonpath='{.metadata.annotations}' | jq .
+kubectl get node "${NODE}" -o jsonpath='{.metadata.annotations}' | jq .
 # Look for: flannel.alpha.coreos.com/public-ip
 #           flannel.alpha.coreos.com/backend-data
 ```
@@ -456,68 +493,92 @@ kubectl get node <node-name> -o jsonpath='{.metadata.annotations}' | jq .
 ### Pod-to-Pod Connectivity Failure
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD_B_IP="${POD_B_IP:-REPLACE_ME}"
+NODE_2_IP="${NODE_2_IP:-REPLACE_ME}"
+CLUSTER_CIDR="${CLUSTER_CIDR:-REPLACE_ME}"
+[ "$POD_B_IP" != REPLACE_ME ] && [ "$NODE_2_IP" != REPLACE_ME ] && [ "$CLUSTER_CIDR" != REPLACE_ME ] || echo "set POD_B_IP NODE_2_IP CLUSTER_CIDR first"
+
 # Symptoms: ping/curl between pods on different nodes fails
 # Diagnosis:
 kubectl get pods -o wide    # Note pod IPs and nodes
 
 # Test from pod-a to pod-b's IP
-kubectl exec pod-a -- ping -c3 <pod-b-ip>
+kubectl exec pod-a -- ping -c3 "${POD_B_IP}"
 
 # Check if node-to-node traffic is blocked (firewall/security groups)
 # From node-1, try to reach the VXLAN port on node-2:
-curl telnet://<node-2-ip>:8472    # VXLAN UDP port (use nc -zu instead)
-nc -zu <node-2-ip> 8472
+curl telnet://"${NODE_2_IP}":8472    # VXLAN UDP port (use nc -zu instead)
+nc -zu "${NODE_2_IP}" 8472
 
 # Fix: open UDP 8472 between all cluster nodes (VXLAN)
 # AWS Security Group: UDP 8472 from the cluster CIDR
-# UFW: sudo ufw allow from <cluster-cidr> to any port 8472 proto udp
+# UFW: sudo ufw allow from $CLUSTER_CIDR to any port 8472 proto udp
 ```
 
 ### Pod-to-Service Connectivity Failure
 
 ```bash
-# Symptoms: curl http://my-service fails; endpoint IPs work directly
-# Diagnosis:
-kubectl get endpoints my-service -n my-app
-# Check for <none>
+# Set these to your own values first (or export them once in your shell):
+CLUSTER_IP="${CLUSTER_IP:-REPLACE_ME}"
+if [ "$CLUSTER_IP" = REPLACE_ME ]; then
+  echo "set CLUSTER_IP first"
+else
+  # Symptoms: curl http://my-service fails; endpoint IPs work directly
+  # Diagnosis:
+  kubectl get endpoints my-service -n my-app
+  # Check for <none>
 
-# If endpoints exist but ClusterIP doesn't work:
-# iptables rules may be stale — check on the node:
-sudo iptables -t nat -L KUBE-SERVICES -n -v | grep <cluster-ip>
+  # If endpoints exist but ClusterIP doesn't work:
+  # iptables rules may be stale — check on the node:
+  sudo iptables -t nat -L KUBE-SERVICES -n -v | grep "${CLUSTER_IP}"
 
-# Fix: restart k3s to re-sync iptables
-sudo systemctl restart k3s
+  # Fix: restart k3s to re-sync iptables
+  sudo systemctl restart k3s
+fi
 ```
 
 ### External DNS Resolution Failure
 
 ```bash
-# Symptoms: pods can reach internal services but not external hostnames
-# e.g. curl https://api.example.com fails with "Temporary failure in name resolution"
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ]; then
+  echo "set POD first"
+else
+  # Symptoms: pods can reach internal services but not external hostnames
+  # e.g. curl https://api.example.com fails with "Temporary failure in name resolution"
 
-# Check CoreDNS forwards to upstream DNS
-kubectl get configmap coredns -n kube-system -o yaml
-# Look for: forward . 8.8.8.8 (or your upstream resolver)
+  # Check CoreDNS forwards to upstream DNS
+  kubectl get configmap coredns -n kube-system -o yaml
+  # Look for: forward . 8.8.8.8 (or your upstream resolver)
 
-# Test external DNS from inside a pod
-kubectl exec <pod-name> -- nslookup google.com
+  # Test external DNS from inside a pod
+  kubectl exec "${POD}" -- nslookup google.com
 
-# Check if the node has external DNS working (run on the node):
-nslookup google.com
+  # Check if the node has external DNS working (run on the node):
+  nslookup google.com
 
-# Fix: add/correct the upstream forwarder in CoreDNS ConfigMap
-kubectl edit configmap coredns -n kube-system
-# Ensure: forward . /etc/resolv.conf   OR  forward . 1.1.1.1 8.8.8.8
-kubectl rollout restart deployment/coredns -n kube-system
+  # Fix: CoreDNS forwards to the node's /etc/resolv.conf. k3s manages the
+  # "coredns" ConfigMap and reverts edits to it, so fix the node's DNS instead,
+  # or point k3s at another file with the resolv-conf setting in config.yaml
+  # (see Module 04, Lesson 03). Then restart CoreDNS:
+  kubectl rollout restart deployment/coredns -n kube-system
+fi
 ```
 
 ### High Latency / Packet Loss
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD_IP="${POD_IP:-REPLACE_ME}"
+IPERF_SERVER_POD_IP="${IPERF_SERVER_POD_IP:-REPLACE_ME}"
+[ "$POD_IP" != REPLACE_ME ] && [ "$IPERF_SERVER_POD_IP" != REPLACE_ME ] || echo "set POD_IP IPERF_SERVER_POD_IP first"
+
 # Run a latency test between pods
 kubectl run latency-test --rm -it --restart=Never \
   --image=nicolaka/netshoot:v0.17 \
-  -- mtr --report --report-cycles=10 <pod-ip>
+  -- mtr --report --report-cycles=10 "${POD_IP}"
 
 # Run iperf3 bandwidth test
 # First, start iperf3 server in a pod:
@@ -528,7 +589,7 @@ kubectl run iperf-server --rm -it --restart=Never \
 # From another pod, run the client:
 kubectl run iperf-client --rm -it --restart=Never \
   --image=nicolaka/netshoot:v0.17 \
-  -- iperf3 -c <iperf-server-pod-ip> -t 10
+  -- iperf3 -c "${IPERF_SERVER_POD_IP}" -t 10
 
 # Typical intra-node bandwidth: 5–10 Gbps
 # Typical inter-node bandwidth: depends on physical NIC (1–25 Gbps)

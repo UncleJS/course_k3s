@@ -35,16 +35,21 @@ In this lesson you deploy `app/`, prove that every layer works, then delete it a
 
 Work on a copy outside the course checkout. This copy becomes your Git repository in Lesson 04.
 
+Run this from the root of the course checkout. It saves that path as `COURSE`, because later lessons work in `~/k3s-e2e-lab` and need the course files (`flux-sync.yaml`, `verify.sh`, `platform-issuers.yaml`) from there. If you open a new terminal, set it again: `export COURSE=/full/path/to/course_k3s`.
+
 ```bash
+test -d 19_end_to_end_lab/labs/app && export COURSE="$PWD" || echo "STOP: cd to the course checkout first"
+echo "COURSE=$COURSE"
 mkdir -p ~/k3s-e2e-lab
-cp -r 19_end_to_end_lab/labs/app ~/k3s-e2e-lab/
+cp -r "$COURSE"/19_end_to_end_lab/labs/app ~/k3s-e2e-lab/
 cd ~/k3s-e2e-lab
 ```
 
-Set your hostname. Replace `192.168.1.10` with your node IP:
+Set your hostname. The block reads your node's INTERNAL-IP from the cluster; check that it printed the IP you reach the node on from your workstation, and set `NODE_IP` by hand if not:
 
 ```bash
-NODE_IP=192.168.1.10                       # ← your node's INTERNAL-IP
+NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+echo "NODE_IP=$NODE_IP"
 HOST="podinfo.${NODE_IP}.sslip.io"
 sed -i "s/podinfo\.192\.168\.1\.10\.sslip\.io/${HOST}/g" app/certificate.yaml app/ingress.yaml
 grep -nE '^\s*(- |host: )podinfo\.' app/certificate.yaml app/ingress.yaml   # 4 lines, all with your IP
@@ -53,7 +58,7 @@ grep -nE '^\s*(- |host: )podinfo\.' app/certificate.yaml app/ingress.yaml   # 4 
 Render the result without touching the cluster. This is exactly what Flux will apply:
 
 ```bash
-kubectl kustomize app/ | less
+kubectl kustomize app/ | head -60
 kubectl kustomize app/ | grep -E '^kind:' | sort | uniq -c
 ```
 
@@ -130,9 +135,11 @@ With a single Ingress and no entrypoint annotation, Traefik serves the route on 
 kubectl apply -k app/
 ```
 
-Watch everything come up:
+Wait for everything to come up:
 
 ```bash
+kubectl -n podinfo wait --for=condition=Available deploy/podinfo --timeout=180s
+kubectl -n podinfo wait --for=condition=Ready certificate/podinfo --timeout=180s
 kubectl get pods,svc,ingress,certificate,networkpolicy,pdb -n podinfo
 ```
 
@@ -259,7 +266,8 @@ Delete everything you applied, so that Flux creates and owns every object in Les
 
 ```bash
 kubectl delete -k app/
-kubectl get ns podinfo          # NotFound (after a few seconds)
+kubectl wait --for=delete namespace/podinfo --timeout=180s
+kubectl get ns podinfo          # NotFound
 ```
 
 Why not leave it running and let Flux adopt it? Flux would adopt it without complaint (server-side apply takes over the fields). But starting from an empty namespace proves that Git alone is enough to rebuild the app, which is the point of GitOps.
@@ -273,7 +281,7 @@ Why not leave it running and let Flux adopt it? Flux would adopt it without comp
 Before you deleted the app, all of these were true. If any was not, fix it before [Lesson 04](04_deliver_with_gitops.md): every failure here would only be harder to see through Flux.
 
 - [ ] `curl --cacert "$CA" "https://${HOST}/"` returned podinfo JSON.
-- [ ] `http://<host>/` redirected to `https://`.
+- [ ] `http://$HOST/` redirected to `https://`.
 - [ ] The certificate issuer was `CN = k3s-course-lab-ca`.
 - [ ] The `rootpod` was rejected by Pod Security.
 - [ ] The `nettest` pod could not connect (timeout or connection failure); requests through Traefik worked.

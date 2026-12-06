@@ -228,6 +228,13 @@ uninstall_rancher_helm() {
   else
     warn "Helm release 'rancher' not found in cattle-system — skipping helm uninstall."
   fi
+  # Rancher installs rancher-webhook as a separate release. Remove it too, so its
+  # pod cannot re-register the fail-closed webhooks while cattle-system terminates.
+  if helm --kubeconfig "$KUBECONFIG_PATH" -n cattle-system status rancher-webhook &>/dev/null; then
+    log "Uninstalling Helm release: rancher-webhook"
+    run helm --kubeconfig "$KUBECONFIG_PATH" -n cattle-system uninstall rancher-webhook
+    green "Helm release 'rancher-webhook': uninstalled"
+  fi
 }
 
 # ──────────────────────────────────────────────
@@ -435,7 +442,7 @@ post_uninstall_audit() {
   local leftover_ns
   leftover_ns=$(kubectl --kubeconfig "$KUBECONFIG_PATH" get namespaces \
     --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null \
-    | grep -E '^cattle-|^fleet-|^rancher-|^local$' || true)
+    | grep -E '^cattle-|^fleet-|^cluster-fleet-|^rancher-|^local$|^p-[a-z0-9]{5}$|^c-[a-z0-9]{5}$|^c-m-[a-z0-9]{8}$|^u-[a-z0-9]+$|^user-[a-z0-9]+$' || true)
 
   if [[ -n "$leftover_ns" ]]; then
     while IFS= read -r ns; do
@@ -478,6 +485,7 @@ post_uninstall_audit() {
     green "Audit: clean — no Rancher artifacts detected."
   else
     warn "Audit found ${issues} issue(s). Review warnings above."
+    AUDIT_ISSUES=$issues
   fi
   warn "This script removes the common pieces only. Rancher leaves RBAC,"
   warn "finalizers and other objects behind. Run Rancher's official"
@@ -525,6 +533,9 @@ main() {
   fi
 
   post_uninstall_audit
+  if [[ "${AUDIT_ISSUES:-0}" -gt 0 ]]; then
+    exit 1
+  fi
 }
 
 main "$@"

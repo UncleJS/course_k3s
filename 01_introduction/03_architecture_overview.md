@@ -188,10 +188,10 @@ k3s sets up containerd with:
 
 ```bash
 # Inspect containerd state via k3s
-sudo k3s crictl info           # runtime info
-sudo k3s crictl ps             # running containers
-sudo k3s crictl images         # pulled images
-sudo k3s ctr namespaces ls     # containerd namespaces (k8s.io is k3s's)
+sudo /usr/local/bin/k3s crictl info           # runtime info
+sudo /usr/local/bin/k3s crictl ps             # running containers
+sudo /usr/local/bin/k3s crictl images         # pulled images
+sudo /usr/local/bin/k3s ctr namespaces ls     # containerd namespaces (k8s.io is k3s's)
 ```
 
 ### Flannel CNI

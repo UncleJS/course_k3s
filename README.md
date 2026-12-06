@@ -205,6 +205,8 @@ flowchart TD
 
 > 🟡 Intermediate · Scale out to agent nodes and HA server clusters
 
+> **Needs extra VMs.** Lesson 01 needs at least one extra worker VM, Lesson 02 needs three server VMs (plus a free IP for the API VIP), and the Lesson 03 lab needs a fresh VM. Lesson 04's affinity lab schedules only 1 of 3 pods on a single node. On the one-VM setup, read these lessons and skip the multi-node steps. See [Requirements](#requirements).
+
 | Lesson | File |
 |--------|------|
 | 01 | [Adding Agent Nodes](06_multi_node_cluster/01_adding_agent_nodes.md) |
@@ -440,6 +442,16 @@ flowchart TD
 
 ## How to Use This Course
 
+**First, get the course files.** Many lessons run files from their module's `labs/` folder with a relative path (for example `kubectl apply -f labs/longhorn-storageclass.yaml`). Clone the course once on your k3s VM, and `cd` into the module folder before you run a lab:
+
+```bash
+sudo dnf install -y git        # RHEL/Rocky/Alma; Ubuntu/Debian: sudo apt-get install -y git
+git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s
+```
+
+Then:
+
 1. **Follow the modules in order** if you are new to Kubernetes/k3s
 2. **Jump to any module** if you have specific prior knowledge
 3. **Run the labs** — every module has a `labs/` folder with working YAML and shell scripts
@@ -457,9 +469,12 @@ flowchart TD
 | OS | Linux (Ubuntu 22.04/24.04/26.04, Debian 12/13, RHEL/Rocky/Alma 9/10, Fedora (current), SLES/openSUSE 15.x/16, Raspberry Pi OS) |
 | RAM | 2 GB minimum for a server node, 512 MB for an agent; 4 GB recommended for the later labs |
 | CPU | 2 cores minimum for a server node, 1 core for an agent |
-| Disk | 5 GB minimum |
+| Disk | 5 GB minimum (20 GB recommended for the later labs) |
+| Number of VMs | Modules 00–05 and 07–17, 19 run on **one VM** (2 vCPU, 4 GB RAM, 20 GB disk is the reference setup) |
+| Extra VMs | [Module 06](#module-06--multi-node-clusters) needs **2–3 extra VMs**: one or more workers for agent nodes, three servers for HA with embedded etcd, and some HA and disaster-recovery steps in Modules 13 and 14 (marked etcd/HA or multi-node) need it too. Each extra VM: 2 vCPU, 2 GB RAM (servers) or 1 vCPU, 1 GB RAM (agents). Without extra VMs, read those lessons and skip the multi-node steps |
+| Module 18 | [Rancher](#module-18--rancher-multi-cluster-management) is **optional** and needs a separate cluster with about **16 GB RAM** in total. Do not install it on the 4 GB course VM |
 | Network | Internet access for initial install (air-gap install covered in Module 02) |
-| Tools | `curl`, `bash`, optional: `git`, `helm`, `flux`, `argocd` CLI |
+| Tools | `curl`, `bash`, `git` (to clone the course, see [How to Use This Course](#how-to-use-this-course)); optional: `helm`, `flux`, `argocd` CLI |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -481,13 +496,13 @@ For maintainers: every lab file can be checked in a throwaway container, without
 
 | Script | Does |
 |---|---|
-| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
-| `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout |
-| `scripts/start.sh` | Runs the lint job once and prints its report; exits non-zero on any failure |
+| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd and checks that it can load every unit |
+| `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout. Ctrl-C stops the build and removes its buildah working containers |
+| `scripts/start.sh` | Rebuilds the image, then runs the lint job once and prints its report; exits non-zero on any failure. `--no-build` skips the rebuild |
 | `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would (a lab folder with a `kustomization.yaml` as one `kubectl apply -k` unit) and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
 | `scripts/stop.sh` | Stops the lint unit and the smoke-test cluster if they are running |
-| `scripts/restart.sh` | `stop.sh` then `start.sh` |
-| `scripts/uninstall.sh` | Removes the containers, the lint image and its build cache, and the pulled base and k3s images. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units |
+| `scripts/restart.sh` | `stop.sh` then `start.sh` (passes `--no-build` on) |
+| `scripts/uninstall.sh` | Removes the containers (including buildah working containers left by an interrupted build), pods, networks and secrets of the repo, the lint image and its build cache, and the pulled base and k3s images if nothing else uses them. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units. Exits non-zero if anything remains that it does not report as kept |
 
 ```bash
 scripts/install.sh      # once
@@ -499,9 +514,9 @@ scripts/smoke.sh        # apply every lab manifest to a throwaway k3s v1.37 clus
 scripts/uninstall.sh --purge --remove-quadlets
 ```
 
-Every script accepts `-h`/`--help`, and so does `lint/run-all.sh` (the lint job inside the image).
+Every script accepts `-h`/`--help`, and so does `lint/run-all.sh` (the lint job inside the image). Unknown arguments are an error. The scripts check their prerequisites (Podman, the systemd user session, installed units) before they change anything. Only one `install`, `build`, `start`, `restart`, `smoke` or `uninstall` runs at a time per setup (a lock in `$XDG_RUNTIME_DIR`); a second one is refused. `stop.sh` takes no lock, so it can always stop a running lint or smoke run.
 
-To run a second, independent copy next to the main one (for example from a parallel worktree), set `JOB=<slug>` (lowercase letters, digits and `-`). Every name then gets the prefix `course-k3s-job-<slug>`: units, image, containers, volumes and the `io.unclejs.repo` label. A JOB uninstall keeps the shared base images, since the main checkout still uses them.
+To run a second, independent copy next to the main one (for example from a parallel worktree), set `JOB=<slug>`: 1 to 40 ASCII characters, lowercase letters, digits and `-`, starting with a letter or digit, and not containing `course-k3s`. `JOB` set but empty (`JOB=`) is an error, so an empty slug variable can never act on the main setup; leave `JOB` unset for the main setup. Every name then gets the prefix `course-k3s-job-<slug>`: units, image, containers, volumes and the `io.unclejs.repo` label. Uninstall (main or JOB) removes the pulled `alpine` and `rancher/k3s` images only if nothing else uses them: no container, no other name or image built on them, and no installed unit of the main setup or another JOB.
 
 ```bash
 JOB=fix-docs scripts/install.sh

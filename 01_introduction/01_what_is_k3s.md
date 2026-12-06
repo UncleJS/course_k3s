@@ -347,6 +347,8 @@ k3s follows the upstream Kubernetes support window: only the **most recent minor
 | `testing` | Pre-release/RC builds |
 | `v1.37` | Pin to a specific minor version's latest patch |
 
+> **Don't run this yet.** You install k3s in [Module 02](../02_installation/01_single_node_quickstart.md), after the firewall steps there. This block only shows the syntax.
+
 ```bash
 # Install from a specific channel
 curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=v1.37 sh -

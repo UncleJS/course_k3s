@@ -5,8 +5,14 @@
 #   cert-manager installed:
 #     kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 #
+# These issuers only work with a real, public domain (see lesson 03). On a lab
+# VM without one, use the private CA ("lab-ca") path in the lesson instead.
+#
 # Instructions:
-#   1. Replace "you@example.com" with your real email address
+#   1. Replace "you@example.com" with your real email address (Let's Encrypt
+#      rejects example.com addresses), e.g. from this directory:
+#        sed -i "s/you@example.com/YOUR_REAL_EMAIL/g" cert-manager-issuer.yaml
+#      or delete the email: lines (the field is optional)
 #   2. Apply staging issuer first for testing:
 #        kubectl apply -f cert-manager-issuer.yaml
 #   3. Once certs work with staging, switch to production ClusterIssuer
@@ -25,7 +31,8 @@ spec:
   acme:
     # Staging ACME directory — use this first!
     server: https://acme-staging-v02.api.letsencrypt.org/directory
-    # Your email address — used for expiry notifications
+    # Your email address: ACME account contact (Let's Encrypt no longer sends
+    # expiry emails). Optional; example.com addresses are rejected.
     email: you@example.com        # ← CHANGE THIS
     # Where to store the ACME account private key
     privateKeySecretRef:

@@ -20,6 +20,7 @@
   - [Installing the controller](#installing-the-controller)
   - [Installing kubeseal CLI](#installing-kubeseal-cli)
   - [Sealing a secret](#sealing-a-secret)
+  - [Backing up the sealing key](#backing-up-the-sealing-key)
 - [External Secrets Operator](#external-secrets-operator)
   - [Quick example with Vault](#quick-example-with-vault)
 - [Best Practices](#best-practices)
@@ -286,17 +287,40 @@ sequenceDiagram
 
 k3s has first-class support for secrets encryption at rest. It generates the AES-CBC key and the `EncryptionConfiguration` for you, stores them under `/var/lib/rancher/k3s/server/cred/`, and gives you a CLI for status and key rotation. This is the preferred approach: no hand-written config file and no extra API server flags.
 
+`k3s` lives in `/usr/local/bin`, which is not in sudo's `secure_path` on Rocky/RHEL, so the commands use the full path (see [Module 02](../02_installation/01_single_node_quickstart.md)).
+
+There are two procedures. **Choose ONE**, depending on whether the server has already started without encryption.
+
+**Existing cluster (choose ONE): this is your case if you followed the course so far.** Adding the flag and restarting is not enough: Secrets that are already stored would stay in plain text. The k3s procedure "Enable Secrets Encryption on an Existing Cluster" needs k3s v1.33.10+, v1.34.6+ or v1.35.3+. Run it on the server node:
+
 ```bash
-# Enable on a NEW server, before its first start (a config drop-in file)
+# 1. Should say "Encryption Status: Disabled, no configuration file found"
+sudo /usr/local/bin/k3s secrets-encrypt status
+
+# 2. Prepare encryption, add the flag as a config drop-in, restart
+sudo /usr/local/bin/k3s secrets-encrypt enable
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 echo 'secrets-encryption: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-secrets-encryption.yaml
 sudo systemctl restart k3s
 
-# Check the state
-sudo k3s secrets-encrypt status
+# 3. Rotate keys, which re-encrypts every existing Secret, then restart again
+sudo /usr/local/bin/k3s secrets-encrypt status
+sudo /usr/local/bin/k3s secrets-encrypt rotate-keys
+sudo systemctl restart k3s
+
+# 4. Wait for "Encryption Status: Enabled" and "Current Rotation Stage: reencrypt_finished"
+#    (k3s re-encrypts about 5 Secrets per second)
+sudo /usr/local/bin/k3s secrets-encrypt status
 ```
 
-> **Existing cluster:** adding the flag and restarting is not enough; Secrets that are already stored stay unencrypted. Follow the k3s procedure "Enable Secrets Encryption on an Existing Cluster" (k3s v1.33.10+, v1.34.6+, v1.35.3+): run `sudo k3s secrets-encrypt enable`, add the flag and restart, run `sudo k3s secrets-encrypt rotate-keys`, restart again, then wait for `Current Rotation Stage: reencrypt_finished`.
+**New server (choose ONE): only before the server's first start.** Write the drop-in before you install or first start k3s:
+
+```bash
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+echo 'secrets-encryption: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-secrets-encryption.yaml
+# ...then install/start k3s, and check:
+sudo /usr/local/bin/k3s secrets-encrypt status
+```
 
 Expected output (abbreviated):
 
@@ -311,11 +335,13 @@ Active  Key Type  Name
 ```
 
 ```bash
-# Rotate the encryption key (k3s handles the staged rotation and re-encryption)
-sudo k3s secrets-encrypt rotate-keys
+# Rotate the encryption key (k3s handles the staged rotation and re-encryption),
+# then restart k3s
+sudo /usr/local/bin/k3s secrets-encrypt rotate-keys
+sudo systemctl restart k3s
 
 # Wait until the stage returns to "reencrypt_finished"
-sudo k3s secrets-encrypt status
+sudo /usr/local/bin/k3s secrets-encrypt status
 ```
 
 On a multi-server (HA) cluster, rotation must be coordinated across all servers; follow the staged `prepare`, `rotate` and `reencrypt` subcommands described in the k3s docs, or use `rotate-keys` and restart the servers in turn. `k3s secrets-encrypt disable` turns encryption off again.
@@ -323,6 +349,8 @@ On a multi-server (HA) cluster, rotation must be coordinated across all servers;
 ### Hand-rolled alternative: `encryption-provider-config`
 
 The raw Kubernetes flag still exists, and is useful if you need a provider k3s does not manage (for example `kms`). For `aescbc` or `secretbox`, prefer the built-in option above: k3s supports both through `secrets-encryption-provider`. Do not combine the two.
+
+> **Explanation only: don't run this block if you used the built-in option above.** It writes a second, separate encryption config with a new key. Adding it on top of `secrets-encryption: true` gives the API server two competing encryption setups, and Secrets that were encrypted with one key may become unreadable. Try it only on a throwaway cluster that never had `secrets-encryption` turned on.
 
 ```bash
 # Create the encryption configuration file
@@ -454,6 +482,29 @@ kubectl get secret db-credentials
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for a complete annotated example.
+
+### Backing up the sealing key
+
+The controller's private key is the only thing that can decrypt your SealedSecrets. If the cluster is rebuilt without it, every SealedSecret in Git is useless and must be re-created from the original values. Back it up right after installing the controller, and again after each key renewal (every 30 days by default).
+
+The backup **is the plain private key**. Never write it into a git checkout (a later `git add .` would publish it). The block writes it to `~/k3s-backups/` with owner-only permissions; copy it from there into a password manager or another encrypted store off the node, then delete the local copy.
+
+```bash
+mkdir -p -m 700 ~/k3s-backups
+BACKUP_FILE=~/k3s-backups/sealed-secrets-keys-$(date -u +%Y%m%d-%H%M%S).yaml
+(umask 077; kubectl get secret -n kube-system \
+  -l sealedsecrets.bitnami.com/sealed-secrets-key \
+  -o yaml > "$BACKUP_FILE")
+grep -c 'tls.key' "$BACKUP_FILE"    # number of keys saved; must be 1 or more
+ls -l "$BACKUP_FILE"
+```
+
+To restore on a rebuilt cluster, apply the file **before** installing the controller (or restart the controller afterwards with `kubectl -n kube-system rollout restart deploy/sealed-secrets-controller`), so it picks up the old keys:
+
+```bash
+BACKUP_FILE=$(ls -t ~/k3s-backups/sealed-secrets-keys-*.yaml | head -1)
+kubectl apply -f "$BACKUP_FILE"
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

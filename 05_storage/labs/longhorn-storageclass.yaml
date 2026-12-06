@@ -1,4 +1,6 @@
 # Longhorn StorageClass with 3 replicas (used in 03_longhorn_setup.md).
+# MULTI-NODE ONLY: needs at least 3 nodes running Longhorn. On a single node its
+# volumes stay Degraded; use the single-replica "longhorn" class from the install.
 # It has its own name: the Longhorn Helm chart already owns the "longhorn"
 # StorageClass, and StorageClass parameters cannot be changed after creation.
 apiVersion: storage.k8s.io/v1

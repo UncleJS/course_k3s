@@ -70,7 +70,7 @@ sudo cat /run/flannel/subnet.env
 # FLANNEL_IPMASQ=true
 
 # View per-node subnet allocations
-sudo kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.podCIDR}{"\n"}{end}'
+sudo /usr/local/bin/kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.podCIDR}{"\n"}{end}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -149,7 +149,7 @@ sequenceDiagram
 # /etc/rancher/k3s/config.yaml
 flannel-backend: vxlan
 # 1. Make sure Flannel uses the right NIC (its MTU is the starting point)
-flannel-iface: eth0
+flannel-iface: eth0   # your NIC name from: ip -br addr (on RHEL often enp1s0 or ens18)
 # 2. Or supply your own CNI config with an explicit "mtu" in the flannel delegate,
 #    based on the generated /var/lib/rancher/k3s/agent/etc/cni/net.d/10-flannel.conflist
 # flannel-cni-conf: /etc/rancher/k3s/flannel-cni.conflist
@@ -170,13 +170,22 @@ Configure via `--flannel-backend` flag or config file:
 | `wireguard-native` | WireGuard VPN | Good + encrypted | Cross-site or zero-trust |
 | `none` | None | — | Use a different CNI |
 
-```bash
-# Use host-gw (fastest — no encapsulation, requires L2 connectivity)
-curl -sfL https://get.k3s.io | sh -s - --flannel-backend=host-gw
+> **Reference only: do not run these on your course cluster.** The flannel backend is chosen when k3s is installed. Re-running the installer with a different backend on a running cluster breaks pod networking, and the rest of the course expects the default `vxlan`. Try a backend only on a **fresh throwaway VM**. The blocks below refuse to run where k3s is already installed.
 
-# Use WireGuard (encrypted pod traffic)
-curl -sfL https://get.k3s.io | sh -s - --flannel-backend=wireguard-native
-# Requires wireguard kernel module: sudo modprobe wireguard
+The two backends below are **alternatives: choose ONE**.
+
+**Choice 1: host-gw** (fastest, no encapsulation, requires L2 connectivity between nodes)
+
+```bash
+( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+  curl -sfL https://get.k3s.io | sh -s - --flannel-backend=host-gw )
+```
+
+**Choice 2: wireguard-native** (encrypted pod traffic; needs the `wireguard` kernel module, check with `sudo modprobe wireguard`, and UDP 51820 open between nodes)
+
+```bash
+( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+  curl -sfL https://get.k3s.io | sh -s - --flannel-backend=wireguard-native )
 ```
 
 > **Note:** The old `ipsec` and `wireguard` (non-native) backends were removed from k3s. k3s refuses to start with them; use `wireguard-native` for encryption.
@@ -233,7 +242,9 @@ bridge fdb show dev flannel.1
 sudo ls /run/flannel/
 
 # Check for VXLAN tunnel traffic (should show UDP:8472 between nodes)
-sudo tcpdump -i eth0 udp port 8472 -n
+# (needs tcpdump: sudo dnf install -y tcpdump; Ctrl-C to stop. NIC name from: ip -br addr)
+IFACE=$(ip route show default | awk '{print $5; exit}')
+sudo tcpdump -i "$IFACE" udp port 8472 -n -c 20
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -244,7 +255,11 @@ sudo tcpdump -i eth0 udp port 8472 -n
 
 Calico provides full NetworkPolicy enforcement plus more advanced networking:
 
+> **Fresh throwaway VM only: do not run this on your course cluster.** Replacing the CNI is done at install time. On a running cluster this reinstall removes flannel, and the pods lose networking. Calico and Cilium are **alternatives: choose ONE**, never both on the same VM. To get back to the course setup on a VM you used for this, uninstall k3s ([02.4](../02_installation/04_uninstall_and_cleanup.md)) and reinstall it with the defaults ([02.1](../02_installation/01_single_node_quickstart.md)).
+
 ```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 # 1. Install k3s without Flannel
 # Keep the k3s pod CIDR (10.42.0.0/16). Calico's own default, 192.168.0.0/16,
 # overlaps the 192.168.1.x node network used in this course and breaks routing.
@@ -252,7 +267,13 @@ curl -sfL https://get.k3s.io | sh -s - \
   --flannel-backend=none \
   --disable-network-policy \
   --cluster-cidr=10.42.0.0/16
+# kubeconfig for your user (the k3s.yaml copy is root-only)
+mkdir -p ~/.kube
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
+```
 
+```bash
 # 2. Install Calico operator
 kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml
 
@@ -281,27 +302,39 @@ EOF
 
 Cilium uses eBPF for high-performance networking and full NetworkPolicy:
 
+> **Fresh throwaway VM only: do not run this on your course cluster.** Replacing the CNI is done at install time. On a running cluster this reinstall removes flannel, and the pods lose networking. Calico and Cilium are **alternatives: choose ONE**, never both on the same VM. To get back to the course setup on a VM you used for this, uninstall k3s ([02.4](../02_installation/04_uninstall_and_cleanup.md)) and reinstall it with the defaults ([02.1](../02_installation/01_single_node_quickstart.md)).
+
 ```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 # 1. Install k3s without Flannel and kube-proxy
 curl -sfL https://get.k3s.io | sh -s - \
   --flannel-backend=none \
   --disable-network-policy \
   --disable-kube-proxy \
   --disable=servicelb
+# kubeconfig for your user (the k3s.yaml copy is root-only)
+mkdir -p ~/.kube
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
+```
 
+```bash
 # 2. Install Cilium CLI
 CILIUM_CLI_VERSION=v0.20.3   # find newer releases at https://github.com/cilium/cilium-cli/releases
-curl -Lo /tmp/cilium-linux-amd64.tar.gz \
+curl -fLo /tmp/cilium-linux-amd64.tar.gz \
   "https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-amd64.tar.gz"
 sudo tar -C /usr/local/bin -xzf /tmp/cilium-linux-amd64.tar.gz
 
-# 3. Install Cilium (the CLI uses your kubeconfig; /etc/rancher/k3s/k3s.yaml is
-#    root-only, so use the user copy from Module 02)
+# 3. Install Cilium. Without kube-proxy, Cilium must reach the API server on the
+#    node's own IP (the first address of this host).
 export KUBECONFIG=~/.kube/config
-cilium install --version v1.20.5 --set k8sServiceHost=<NODE_IP> --set k8sServicePort=6443
+NODE_IP=$(hostname -I | awk '{print $1}')
+echo "Using NODE_IP=$NODE_IP"
+cilium install --version v1.20.5 --set k8sServiceHost="$NODE_IP" --set k8sServicePort=6443
 
-# 4. Verify
-cilium status
+# 4. Verify (waits until Cilium is ready)
+cilium status --wait
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -312,9 +345,9 @@ cilium status
 
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
-| UDP 8472 blocked by firewall | Pods on different nodes can't communicate | `sudo ufw allow 8472/udp` |
+| UDP 8472 blocked by firewall | Pods on different nodes can't communicate | firewalld, on every node: `sudo firewall-cmd --permanent --add-port=8472/udp` then `sudo firewall-cmd --reload` (ufw: `sudo ufw allow 8472/udp`). Also add the trusted-zone rules from [02.1](../02_installation/01_single_node_quickstart.md#firewall-and-kernel-modules-before-the-first-install) |
 | MTU mismatch | TCP connections hang after initial packets | Check `ip link show flannel.1` MTU; fix the host NIC MTU or `--flannel-iface`, or set `mtu` in a custom `--flannel-cni-conf` |
-| Wrong flannel interface | Pods can't communicate in multi-NIC servers | Set `--flannel-iface=eth0` to specify the right interface |
+| Wrong flannel interface | Pods can't communicate in multi-NIC servers | Set `--flannel-iface=IFACE` (the NIC name from `ip -br addr`) to specify the right interface |
 | host-gw requires L2 | Pods can't reach other nodes with host-gw backend | Switch to vxlan, or ensure nodes are on the same L2 segment |
 | Replacing Flannel after install | Networking breaks mid-migration | Only replace CNI at fresh install time |
 

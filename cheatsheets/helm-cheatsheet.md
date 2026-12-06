@@ -24,25 +24,25 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## Install Helm
 
+Install (choose ONE):
+
 ```bash
-# Script install (Linux/macOS)
-curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
-
-# Specific version (newer releases: https://github.com/helm/helm/releases)
+# Option A: install script, pinned (newer releases: https://github.com/helm/helm/releases)
 curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
+```
 
-# Binary download
-wget https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
+```bash
+# Option B: binary download (no script)
+curl -fsSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
 tar xzf helm-v4.3.2-linux-amd64.tar.gz
 sudo mv linux-amd64/helm /usr/local/bin/helm
+```
 
-# Package managers
-brew install helm           # macOS Homebrew
-scoop install helm          # Windows Scoop
-apt install helm            # Debian (after adding repo)
-
+```bash
 # Verify
 helm version
 ```
@@ -53,10 +53,10 @@ helm version
 
 | Command | Description |
 |---------|-------------|
-| `helm repo add <name> <url>` | Add a chart repository |
+| `helm repo add NAME URL` | Add a chart repository |
 | `helm repo update` | Fetch latest chart info |
 | `helm repo list` | List configured repos |
-| `helm repo remove <name>` | Remove a repo |
+| `helm repo remove NAME` | Remove a repo |
 | `helm repo index ./charts/` | Generate repo index |
 
 ```bash
@@ -76,13 +76,13 @@ helm repo add flux2 https://fluxcd-community.github.io/helm-charts
 
 | Command | Description |
 |---------|-------------|
-| `helm search repo <keyword>` | Search configured repos |
-| `helm search hub <keyword>` | Search Artifact Hub |
+| `helm search repo KEYWORD` | Search configured repos |
+| `helm search hub KEYWORD` | Search Artifact Hub |
 | `helm search repo podinfo --versions` | List all available versions |
-| `helm show chart <repo>/<chart>` | Show chart metadata |
-| `helm show values <repo>/<chart>` | Show default values |
-| `helm show readme <repo>/<chart>` | Show README |
-| `helm show all <repo>/<chart>` | Show everything |
+| `helm show chart REPO/CHART` | Show chart metadata |
+| `helm show values REPO/CHART` | Show default values |
+| `helm show readme REPO/CHART` | Show README |
+| `helm show all REPO/CHART` | Show everything |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -90,7 +90,7 @@ helm repo add flux2 https://fluxcd-community.github.io/helm-charts
 
 ```bash
 # Basic install
-helm install <release> <chart>
+helm install RELEASE CHART
 helm install my-podinfo podinfo/podinfo
 
 # Install in namespace (creates ns if it doesn't exist)
@@ -126,7 +126,7 @@ helm install my-podinfo podinfo/podinfo --rollback-on-failure --timeout=5m
 
 ```bash
 # Basic upgrade
-helm upgrade <release> <chart>
+helm upgrade RELEASE CHART
 helm upgrade my-podinfo podinfo/podinfo
 
 # Upgrade or install (upsert)
@@ -154,7 +154,7 @@ helm upgrade my-podinfo podinfo/podinfo --cleanup-on-fail
 
 ```bash
 # Rollback to previous revision
-helm rollback <release>
+helm rollback RELEASE
 helm rollback my-podinfo
 
 # Rollback to specific revision
@@ -173,7 +173,7 @@ helm history my-podinfo
 
 ```bash
 # Uninstall release (removes all resources)
-helm uninstall <release>
+helm uninstall RELEASE
 helm uninstall my-podinfo
 
 # Keep history for rollback
@@ -192,13 +192,13 @@ helm uninstall my-podinfo -n ingress
 | `helm list` | List releases in current namespace |
 | `helm list -A` | List all releases across namespaces |
 | `helm list --failed` | List failed releases |
-| `helm status <release>` | Release status and info |
-| `helm get values <release>` | Values used in release |
-| `helm get values <release> --all` | All values (including defaults) |
-| `helm get manifest <release>` | Rendered Kubernetes manifests |
-| `helm get hooks <release>` | Release hooks |
-| `helm get notes <release>` | Post-install notes |
-| `helm history <release>` | Revision history |
+| `helm status RELEASE` | Release status and info |
+| `helm get values RELEASE` | Values used in release |
+| `helm get values RELEASE --all` | All values (including defaults) |
+| `helm get manifest RELEASE` | Rendered Kubernetes manifests |
+| `helm get hooks RELEASE` | Release hooks |
+| `helm get notes RELEASE` | Post-install notes |
+| `helm history RELEASE` | Revision history |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -274,7 +274,7 @@ helm registry logout registry.example.com
 | `--dry-run` | Simulate install/upgrade (client-side by default; `--dry-run=server` checks against the cluster) |
 | `--debug` | Verbose output |
 | `--wait` | Wait for pods to be ready |
-| `--timeout <dur>` | Timeout for --wait (default 5m0s) |
+| `--timeout DUR` | Timeout for --wait (default 5m0s) |
 | `--rollback-on-failure` | Rollback on failure + implies --wait (Helm 3 called it `--atomic`) |
 | `--cleanup-on-fail` | Delete new resources on upgrade failure |
 | `--force-replace` | Replace resources instead of patching (may cause downtime); named `--force` in Helm 3 |

@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 # Copyright (C) 2026 UncleJS
+# Keep in step with BASE_IMAGE in scripts/common.sh. scripts/build.sh builds
+# FROM a local name for this image (podman build --from), so the build's
+# working containers can be traced back to this repo.
 FROM docker.io/library/alpine:3.25
 
-# scripts/build.sh sets REPO_LABEL (it differs per JOB, so uninstall.sh
-# only removes the layers of its own run).
-ARG REPO_LABEL=course_k3s
-LABEL io.unclejs.repo="${REPO_LABEL}"
+# Every layer after this one carries the repo label, so scripts/uninstall.sh
+# can find this repo's build cache. Keep this line exactly as it is:
+# scripts/build.sh replaces the value with course_k3s-job-<slug> for a JOB
+# build. The value is in the instruction text (not a build arg) because the
+# build cache ignores build-arg values here: with an ARG, a JOB build would
+# reuse the main checkout's layers, labelled for the main checkout.
+LABEL io.unclejs.repo="course_k3s"
 
 ARG KUBECONFORM_VERSION=0.8.0
 ARG HELM_VERSION=4.3.2

@@ -15,10 +15,10 @@
 # Prerequisites:
 #   1. Rancher with at least one downstream cluster in Active state
 #   2. Clusters labelled appropriately:
-#      kubectl label clusters.fleet.cattle.io <name> env=production -n fleet-default
-#      kubectl label clusters.fleet.cattle.io <name> env=staging   -n fleet-default
-#      kubectl label clusters.fleet.cattle.io <name> tier=edge     -n fleet-default
-#      kubectl label clusters.fleet.cattle.io <name> region=europe -n fleet-default
+#      kubectl label clusters.fleet.cattle.io CLUSTER_NAME env=production -n fleet-default
+#      kubectl label clusters.fleet.cattle.io CLUSTER_NAME env=staging   -n fleet-default
+#      kubectl label clusters.fleet.cattle.io CLUSTER_NAME tier=edge     -n fleet-default
+#      kubectl label clusters.fleet.cattle.io CLUSTER_NAME region=europe -n fleet-default
 # =============================================================================
 
 ---
@@ -264,10 +264,10 @@ spec:
 # ---------------
 # No clusters matched (READY: 0):
 #   - Check cluster labels: kubectl get clusters.fleet.cattle.io -n fleet-default --show-labels
-#   - Add missing label: kubectl label clusters.fleet.cattle.io <name> env=production -n fleet-default
+#   - Add missing label: kubectl label clusters.fleet.cattle.io CLUSTER_NAME env=production -n fleet-default
 #
 # Bundle NotReady:
-#   - kubectl describe bundle -n fleet-default <bundle-name>
+#   - kubectl describe bundle -n fleet-default BUNDLE_NAME
 #   - Check Status.Conditions for the specific error message
 #
 # fleet-agent not running on downstream cluster:

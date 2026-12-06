@@ -4,6 +4,23 @@
 [![Course Index](https://img.shields.io/badge/Course-Index-0f766e)](../README.md)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
+> **Optional module: it needs extra hardware. Do not install Rancher on the 4 GB course VM.**
+> Upstream sizes the Rancher v2.16 server on K3s at **4 vCPUs and 16 GB RAM per node** as its
+> smallest tier, with three nodes for production
+> ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)).
+> To run the labs you need:
+> - a separate **management VM** (Rocky/RHEL 10) with at least 4 vCPUs, 16 GB RAM and an SSD, for Rancher
+>   ([Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)), and
+> - for Lessons 03 and 04, a second, small **downstream VM** running its own single-node k3s
+>   (k3s server minimum: 2 cores, 2 GB RAM;
+>   [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm)). Lessons 03 and 04
+>   **cannot** be done with one cluster: Rancher must not import the cluster it runs on.
+>
+> **If you skip the labs**, you miss hands-on time with the Rancher UI, importing a cluster and
+> Fleet multi-cluster GitOps. Lesson 01 and the explanations in Lessons 02-04 still make sense
+> without any VM. **Nothing later depends on this module:** Module 19 uses Flux
+> ([Module 11](../11_gitops/02_flux_install_and_setup.md)), not Rancher or Fleet.
+
 ## Table of Contents
 - [Overview](#overview)
 - [What Rancher Manager Is](#what-rancher-manager-is)
@@ -92,7 +109,7 @@ The Rancher server runs as a Deployment (typically 1–3 replicas) in the `cattl
 - Embedded Fleet controllers (in Rancher 2.6+)
 - The Rancher UI (a Vue.js single-page application served from the same pod)
 
-Because everything is co-located, the operational footprint is low: a single-node k3s instance with 2 vCPUs and 4 GB RAM is sufficient for a lab environment managing up to a dozen downstream clusters.
+Because everything is co-located, the operational footprint is lower than a separate control plane, but not small: the upstream Rancher v2.16 [installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements) list 4 vCPUs and 16 GB RAM per node as the smallest K3s tier. It does not fit on this course's 4 GB VM: the labs use a separate management VM (see [Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -258,7 +275,7 @@ Import is the most common mode for k3s clusters. You have an existing, running K
 The import process:
 1. Create a cluster record in the Rancher UI (Cluster → Import Existing)
 2. Rancher generates a registration manifest (a YAML file containing a ServiceAccount, ClusterRole, and the `cattle-cluster-agent` Deployment spec)
-3. You run `kubectl apply -f <manifest-url>` on the downstream cluster
+3. You run `kubectl apply -f MANIFEST_URL` (the URL Rancher shows) on the downstream cluster
 4. The cattle-cluster-agent establishes a websocket tunnel back to Rancher
 5. Rancher discovers the cluster version, nodes, and namespaces
 6. The cluster transitions to `Active` state
@@ -393,7 +410,7 @@ This is the most important architectural decision for any k3s deployment. Both a
 - Version compatibility constraints: you must pick a Rancher version that supports your k3s version and vice versa.
 - Non-trivial to uninstall cleanly (CRDs, finalizers, `cattle-system` on all downstream clusters must be cleaned up).
 - Learning curve: Projects, role templates, Fleet namespaces are additional concepts on top of plain Kubernetes.
-- Resource overhead: approximately 1–2 GB RAM for Rancher pods plus cert-manager on the management cluster.
+- Resource overhead: Rancher, `rancher-webhook` and Fleet need well over 1 GB RAM on their own; upstream sizes the smallest K3s management node at 4 vCPUs / 16 GB RAM.
 
 ### Raw kubectl + GitOps Approach
 

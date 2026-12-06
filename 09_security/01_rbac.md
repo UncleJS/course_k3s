@@ -266,7 +266,7 @@ roleRef:
 
 ### CI/CD Deployer
 
-A CI system that needs to deploy to the `production` namespace — it can manage Deployments, Services, and ConfigMaps, but nothing else.
+A CI system that needs to deploy to the `production` namespace — it can call the API only for Deployments, Services, and ConfigMaps. Because the Pods it deploys can mount any Secret in `production`, this does not hide that namespace's Secrets from it; see the note in the [Lab](#lab).
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -401,7 +401,8 @@ kubectl get rolebindings -n production -o wide
 # Find all ClusterRoleBindings
 kubectl get clusterrolebindings -o wide
 
-# Find bindings that reference cluster-admin
+# Find bindings that reference cluster-admin (needs jq)
+sudo dnf install -y jq
 kubectl get clusterrolebindings -o json | \
   jq '.items[] | select(.roleRef.name=="cluster-admin") | .metadata.name'
 ```
@@ -458,38 +459,51 @@ rules:
 
 ## Lab
 
-Apply the RBAC demo manifests and verify permissions:
+Apply the RBAC demo manifests and verify permissions. Each `kubectl auth can-i` check prints `yes` or `no`; the expected answer is in the comment above it.
 
 ```bash
 # Apply all RBAC resources
 kubectl apply -f labs/rbac-role.yaml
 
-# Verify the CI deployer can manage deployments
-kubectl auth can-i create deployments \
-  --as system:serviceaccount:rbac-demo:ci-deployer \
-  -n rbac-demo
+SA=system:serviceaccount:rbac-demo:ci-deployer
 
-# Verify the CI deployer CANNOT access secrets
-kubectl auth can-i get secrets \
-  --as system:serviceaccount:rbac-demo:ci-deployer \
-  -n rbac-demo
+# ci-deployer CAN manage deployments                      -> yes
+kubectl auth can-i create deployments --as "$SA" -n rbac-demo
 
-# Verify the developers group can read resources
-kubectl auth can-i list pods \
-  --as-group developers \
-  --as alice \
-  -n rbac-demo
+# ci-deployer CANNOT delete them (no delete verb)          -> no
+kubectl auth can-i delete deployments --as "$SA" -n rbac-demo
 
-# Verify the cluster-reader can list nodes
-kubectl auth can-i list nodes \
-  --as cluster-reader-user
+# ci-deployer has no DIRECT access to Secrets via the API  -> no
+kubectl auth can-i get secrets --as "$SA" -n rbac-demo
+
+# ci-deployer cannot create bare Pods either               -> no
+kubectl auth can-i create pods --as "$SA" -n rbac-demo
+
+# ...and has no rights outside rbac-demo                   -> no
+kubectl auth can-i create deployments --as "$SA" -n default
+
+# The developers group can read pods                       -> yes
+kubectl auth can-i list pods --as alice --as-group developers -n rbac-demo
+
+# ...but not Secrets, and cannot change anything           -> no, no
+kubectl auth can-i get secrets --as alice --as-group developers -n rbac-demo
+kubectl auth can-i patch deployments --as alice --as-group developers -n rbac-demo
+
+# The cluster-reader can list nodes but not Secrets        -> yes, no
+kubectl auth can-i list nodes --as cluster-reader-user
+kubectl auth can-i list secrets --as cluster-reader-user -A
 
 # List all permissions for the ci-deployer
-kubectl auth can-i --list \
-  --as system:serviceaccount:rbac-demo:ci-deployer \
-  -n rbac-demo
+kubectl auth can-i --list --as "$SA" -n rbac-demo
+```
 
-# Clean up
+> **What "no access to Secrets" really means.** RBAC controls API calls, not what a workload does once it runs. `ci-deployer` may create Deployments, and the Deployment controller creates their Pods with the controller's own rights. So `ci-deployer` can deploy a Pod that mounts any Secret in `rbac-demo` (as a volume or `envFrom`), or that runs as any ServiceAccount in the namespace, and print the values to its log. "Create workloads in a namespace" is effectively "read every Secret in that namespace". In practice:
+> - Keep only the Secrets that the deployed app itself needs in the namespace the CI identity can deploy to.
+> - If a deployer must not reach certain Secrets, put them in another namespace, or add an admission policy (Kyverno or ValidatingAdmissionPolicy) that limits which Secrets and ServiceAccounts Pods may reference.
+
+Clean up when you are done:
+
+```bash
 kubectl delete namespace rbac-demo
 kubectl delete clusterrole cluster-reader
 kubectl delete clusterrolebinding cluster-reader-binding

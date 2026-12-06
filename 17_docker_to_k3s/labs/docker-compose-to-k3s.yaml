@@ -30,8 +30,17 @@
 #  profiles: dev         → separate overlay / not included here
 #  profiles: migration   → Job (apply manually before or during deploy)
 #
+# The web tier is the public podinfo demo app (ghcr.io/stefanprodan/podinfo,
+# port 9898). It uses Redis through its /cache API. It does not use
+# PostgreSQL: the database is carried over as data (see Lesson 05).
+#
+# If Module 16 left a "taskr" namespace behind, delete it first: its
+# StatefulSet/postgres has a different volume layout, and a StatefulSet's
+# volumeClaimTemplates cannot be changed in place.
+#
 # Apply: kubectl apply -f docker-compose-to-k3s.yaml -n taskr
-# Note: create namespace and secrets first (see Lesson 05 Phase 3)
+# Note: create the namespace and the taskr-secrets Secret first (see the
+# SECRETS section below); this file does not contain a Secret.
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -47,23 +56,21 @@ metadata:
 ---
 # ═══════════════════════════════════════════════════════════════════
 # SECRETS
-# ⚠️  Do NOT commit plain Secrets to git.
-#     In production, replace with SealedSecret (see Lesson 05 Phase 3).
-#     stringData values here are placeholders — change before applying.
+# This file deliberately contains NO Secret, so applying it never
+# overwrites the taskr-secrets you created. Create it first, e.g.:
+#
+#   kubectl create namespace taskr
+#   kubectl create secret generic taskr-secrets -n taskr \
+#     --from-literal=postgres-password="$(openssl rand -hex 16)" \
+#     --from-literal=redis-password="$(openssl rand -hex 16)" \
+#     --from-literal=app-secret-key="$(openssl rand -hex 16)"
+#
+# Keys used below (from Compose secrets.*):
+#   postgres-password  (secrets.postgres_password)
+#   redis-password     (secrets.redis_password)
+#   app-secret-key     (secrets.app_secret_key)
+# In production, use a SealedSecret instead (see Lesson 05 Phase 3).
 # ═══════════════════════════════════════════════════════════════════
-apiVersion: v1
-kind: Secret
-metadata:
-  name: taskr-secrets
-  namespace: taskr
-type: Opaque
-stringData:
-  # Docker Compose: secrets.postgres_password (file: ./secrets/postgres_password.txt)
-  postgres-password: "CHANGE_ME_strong_password_here"
-  # Docker Compose: secrets.redis_password
-  redis-password: "CHANGE_ME_redis_password_here"
-  # Docker Compose: secrets.app_secret_key
-  app-secret-key: "CHANGE_ME_32_char_secret_key_here"
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -77,15 +84,15 @@ metadata:
   namespace: taskr
 data:
   # These came from environment: in docker-compose-example.yml
-  NODE_ENV: "production"
-  PORT: "3000"
-  DATABASE_HOST: "postgres"          # Compose: DATABASE_HOST: db  → k3s Service name
-  DATABASE_PORT: "5432"
-  DATABASE_NAME: "taskr"
-  DATABASE_USER: "taskr"
-  REDIS_HOST: "redis"                # Compose: REDIS_HOST: cache  → k3s Service name
-  REDIS_PORT: "6379"
-  LOG_LEVEL: "info"
+  PODINFO_PORT: "9898"
+  PODINFO_LEVEL: "info"
+  PODINFO_UI_MESSAGE: "taskr on k3s"
+  # Used by the migration Job (psql reads the standard PG* variables).
+  # Compose host "db" becomes the k3s Service name "postgres".
+  PGHOST: "postgres"
+  PGPORT: "5432"
+  PGDATABASE: "taskr"
+  PGUSER: "taskr"
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -100,7 +107,7 @@ metadata:
 data:
   default.conf: |
     upstream taskr_web {
-        server taskr-web:3000;
+        server taskr-web:9898;
     }
     server {
         listen 80;
@@ -114,8 +121,8 @@ data:
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
-        location /health {
-            proxy_pass http://taskr_web/health;
+        location /healthz {
+            proxy_pass http://taskr_web/healthz;
         }
     }
 
@@ -128,8 +135,10 @@ kind: ServiceAccount
 metadata:
   name: taskr-web
   namespace: taskr
-imagePullSecrets:
-  - name: ghcr-pull   # create this separately: kubectl create secret docker-registry ghcr-pull ...
+# podinfo is a public image, so no pull secret is needed. For a private
+# registry, create one (Lesson 03) and add:
+# imagePullSecrets:
+#   - name: ghcr-pull
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -290,7 +299,9 @@ spec:
             - containerPort: 6379
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              # Redis runs with --requirepass, so the probe must authenticate;
+              # a bare `redis-cli ping` only gets NOAUTH back.
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
             initialDelaySeconds: 10
             periodSeconds: 10
           volumeMounts:
@@ -379,31 +390,19 @@ spec:
       serviceAccountName: taskr-web
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-      # Docker Compose: depends_on.db (condition: service_healthy)
-      # → initContainer that waits for postgres readiness
+        runAsUser: 100      # the "app" user in the podinfo image
+        runAsGroup: 101
+      # Docker Compose: depends_on.cache (condition: service_started)
+      # → initContainer that pings Redis. (podinfo does not use PostgreSQL,
+      # so there is no wait-for-postgres here; the migration Job has one.)
       initContainers:
-        - name: wait-for-postgres
-          image: postgres:18-alpine
-          command:
-            - sh
-            - -c
-            - |
-              until pg_isready -h postgres -p 5432 -U taskr; do
-                echo "Waiting for PostgreSQL..."
-                sleep 2
-              done
-              echo "PostgreSQL is ready"
-        # Docker Compose: depends_on.cache (condition: service_started)
-        # → initContainer that pings Redis
         - name: wait-for-redis
           image: redis:8-alpine
           command:
             - sh
             - -c
             - |
-              until redis-cli -h redis -a "$REDIS_PASSWORD" ping | grep -q PONG; do
+              until REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -h redis ping | grep -q PONG; do
                 echo "Waiting for Redis..."
                 sleep 2
               done
@@ -416,46 +415,40 @@ spec:
                   key: redis-password
       containers:
         - name: web
-          # Docker Compose: image: ghcr.io/myorg/taskr-web:1.0.0
-          # build: is handled separately by CI/CD (docker buildx push)
-          image: ghcr.io/myorg/taskr-web:1.0.0
+          # Docker Compose: image: ghcr.io/stefanprodan/podinfo:6.17.0
+          # (for your own app, build: is handled by CI/CD: docker buildx push)
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
           imagePullPolicy: IfNotPresent
           # Docker Compose: environment: (non-secret keys)
           envFrom:
             - configMapRef:
                 name: taskr-config
-          # Docker Compose: secrets (file-mounted) → env vars from Secret
+          # Docker Compose: secrets (file-mounted) → env vars from Secret.
+          # $(REDIS_PASSWORD) is expanded by Kubernetes because it is defined
+          # earlier in this list.
           env:
-            - name: DATABASE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: postgres-password
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
                   key: redis-password
-            - name: SECRET_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: app-secret-key
+            - name: PODINFO_CACHE_SERVER
+              value: "tcp://:$(REDIS_PASSWORD)@redis:6379"
           ports:
-            - containerPort: 3000
-          # Docker Compose: healthcheck (the app's /health endpoint)
+            - containerPort: 9898
+          # Docker Compose: healthcheck (podinfo's /healthz and /readyz)
           livenessProbe:
             httpGet:
-              path: /health
-              port: 3000
-            initialDelaySeconds: 15
+              path: /healthz
+              port: 9898
+            initialDelaySeconds: 5
             periodSeconds: 20
             timeoutSeconds: 5
           readinessProbe:
             httpGet:
-              path: /health
-              port: 3000
-            initialDelaySeconds: 5
+              path: /readyz
+              port: 9898
+            initialDelaySeconds: 2
             periodSeconds: 5
             timeoutSeconds: 3
           securityContext:
@@ -466,16 +459,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: data          # podinfo's --data-path (default /data)
+              mountPath: /data
           # Docker Compose: deploy.resources
           resources:
             requests:
               cpu: 100m
-              memory: 128Mi
+              memory: 64Mi
             limits:
               cpu: 500m
-              memory: 512Mi
+              memory: 256Mi
       volumes:
         - name: tmp
+          emptyDir: {}
+        - name: data
           emptyDir: {}
 
 ---
@@ -490,8 +487,8 @@ spec:
   selector:
     app: taskr-web
   ports:
-    - port: 3000
-      targetPort: 3000
+    - port: 9898
+      targetPort: 9898
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -585,8 +582,9 @@ metadata:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
     # Automatic Let's Encrypt TLS via cert-manager (the bundled Traefik has no
-    # ACME certResolver). Needs a ClusterIssuer named "letsencrypt" (Module 07):
-    # cert-manager.io/cluster-issuer: letsencrypt
+    # ACME certResolver). Needs the "letsencrypt-staging" ClusterIssuer from
+    # Module 07, and a real domain you control in place of taskr.example.com:
+    # cert-manager.io/cluster-issuer: letsencrypt-staging
     # ...and uncomment the spec.tls block below.
 spec:
   ingressClassName: traefik
@@ -603,7 +601,7 @@ spec:
               service:
                 name: taskr-web   # bypass nginx-proxy; go direct to web Pods
                 port:
-                  number: 3000
+                  number: 9898
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -646,14 +644,19 @@ spec:
             - until pg_isready -h postgres -p 5432 -U taskr; do sleep 2; done
       containers:
         - name: migrate
-          # Same image as web — uses node scripts/migrate.js
-          image: ghcr.io/myorg/taskr-web:1.0.0
-          command: ["node", "scripts/migrate.js"]
+          # Creates the schema with psql (Compose: services.migrate)
+          image: postgres:18-alpine
+          command:
+            - psql
+            - -v
+            - ON_ERROR_STOP=1
+            - -c
+            - CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false)
           envFrom:
             - configMapRef:
-                name: taskr-config
+                name: taskr-config   # PGHOST, PGPORT, PGDATABASE, PGUSER
           env:
-            - name: DATABASE_PASSWORD
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
@@ -689,7 +692,9 @@ spec:
           protocol: TCP
 
 ---
-# Allow web → postgres (Docker: services on backend network can reach each other)
+# Allow web and the migration Job → postgres (Docker: services on the backend
+# network can reach each other). podinfo itself never connects to postgres;
+# the rule is kept so your own app can.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -746,7 +751,7 @@ spec:
             matchLabels:
               app: nginx-proxy
       ports:
-        - port: 3000
+        - port: 9898
     # Also allow Traefik Ingress controller to reach web Pods directly
     - from:
         - namespaceSelector:
@@ -756,7 +761,7 @@ spec:
             matchLabels:
               app.kubernetes.io/name: traefik
       ports:
-        - port: 3000
+        - port: 9898
 
 ---
 # Allow the migration Job (and its wait-for-postgres init container) to reach postgres.
@@ -800,7 +805,7 @@ spec:
             matchLabels:
               app: taskr-web
       ports:
-        - port: 3000
+        - port: 9898
 
 ---
 # Allow web Pods to reach the internet (for external API calls, etc.)

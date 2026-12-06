@@ -210,7 +210,7 @@ kubectl get pod web -o jsonpath='{.status.podIP}'
 # ── Pull an image ─────────────────────────────────────────────────────────────
 podman pull nginx:1.30-alpine
 # k3s pre-pulls on first deployment; or pre-load with:
-sudo k3s ctr images pull docker.io/library/nginx:1.30-alpine
+sudo /usr/local/bin/k3s ctr images pull docker.io/library/nginx:1.30-alpine
 
 # ── Resource usage ────────────────────────────────────────────────────────────
 podman stats
@@ -478,11 +478,21 @@ Key mechanisms:
 
 k3s rootless mode (still **experimental** — not production-ready the way rootless Podman is) uses a different approach:
 
-The install script does not set up rootless mode. You install the k3s binary, then run it from a **user** systemd unit (see the k3s docs, "Running Rootless Servers"):
+The install script does not set up rootless mode. You install the k3s binary, then run it from a **user** systemd unit (see the k3s docs, "Running Rootless Servers").
+
+> **Separate throwaway VM only. Do not run this on your course node.** Re-running the installer on the course node replaces `/usr/local/bin/k3s`, rewrites `k3s.service` without your original server flags, and the rootless unit then fights the system k3s for port 6443. This block is for reading, or for a fresh VM that has never had k3s installed. The block stops without installing anything if `k3s.service` already exists.
 
 ```bash
-# 1. Install the k3s binary only (no system service)
-curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_ENABLE=true INSTALL_K3S_SKIP_START=true sh -
+# The whole install runs in a subshell, so the guard can stop it
+# without closing your terminal.
+(
+set -e
+# 0. Guard: stop here if this machine already runs the system k3s
+[ ! -e /etc/systemd/system/k3s.service ] || { echo "k3s.service exists: use a separate VM"; exit 1; }
+
+# 1. Install the k3s binary only (no system service), pinned to the course version
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" \
+  INSTALL_K3S_SKIP_ENABLE=true INSTALL_K3S_SKIP_START=true sh -
 
 # 2. Prerequisite: cgroup v2 with delegation enabled for your user
 #    (see rootlesscontainers.io). On AppArmor distros such as Ubuntu,
@@ -491,12 +501,13 @@ curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_ENABLE=true INSTALL_K3S_SKIP_STA
 # 3. Install the upstream user unit and start it
 mkdir -p ~/.config/systemd/user
 curl -fsSL -o ~/.config/systemd/user/k3s-rootless.service \
-  https://raw.githubusercontent.com/k3s-io/k3s/main/k3s-rootless.service
+  https://raw.githubusercontent.com/k3s-io/k3s/v1.37.3%2Bk3s1/k3s-rootless.service
 systemctl --user daemon-reload
 systemctl --user enable --now k3s-rootless
+)
 
 # 4. Check it
-systemctl --user status k3s-rootless
+systemctl --user status k3s-rootless --no-pager
 KUBECONFIG=~/.kube/k3s.yaml kubectl get pods -A
 ```
 
@@ -743,10 +754,10 @@ graph TD
 ```bash
 # Each pod sandbox (backed by a pause container) shows in crictl pods,
 # not in crictl ps and not in kubectl get pods
-sudo k3s crictl pods
+sudo /usr/local/bin/k3s crictl pods
 
 # The pause image is pre-loaded — if you're airgapping, include it
-sudo k3s ctr images ls | grep pause
+sudo /usr/local/bin/k3s ctr images ls | grep pause
 ```
 
 - All containers in a pod share `localhost` — container A can connect to container B on `localhost:5432`

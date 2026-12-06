@@ -24,6 +24,8 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## Pod States Decision Table
 
 | Status | Meaning | First Action |
@@ -31,19 +33,19 @@
 | `Pending` | Not scheduled | `kubectl describe pod` → check Events |
 | `ContainerCreating` | Pulling image or mounting volumes | `kubectl describe pod` → check Events |
 | `Running` | At least one container running | Check logs if app misbehaving |
-| `CrashLoopBackOff` | Container crashing repeatedly | `kubectl logs <pod> --previous` |
+| `CrashLoopBackOff` | Container crashing repeatedly | `kubectl logs POD --previous` |
 | `ImagePullBackOff` | Cannot pull container image | Check image name, tag, registry access |
 | `ErrImagePull` | Image pull failed once | Same as above |
 | `OOMKilled` | Killed by out-of-memory | Increase memory limit or fix memory leak |
-| `Error` | Container exited with non-zero | `kubectl logs <pod> --previous` |
+| `Error` | Container exited with non-zero | `kubectl logs POD --previous` |
 | `Completed` | Container ran and exited 0 | Normal for Jobs; not for long-running pods |
 | `Terminating` | Graceful shutdown in progress | Stuck? Check finalizers or force delete |
 | `Unknown` | Node unreachable | Check node status |
 | `Evicted` | Evicted due to resource pressure | Check node disk/memory pressure |
 | `CreateContainerConfigError` | Bad env var or volume ref | `kubectl describe pod` → check config |
 | `InvalidImageName` | Malformed image reference | Fix image name in spec |
-| `Init:X/Y` | X of Y init containers complete | `kubectl logs <pod> -c <init-container>` |
-| `Init:CrashLoopBackOff` | Init container crashing | `kubectl logs <pod> -c <init-container-name>` |
+| `Init:X/Y` | X of Y init containers complete | `kubectl logs POD -c INIT_CONTAINER` |
+| `Init:CrashLoopBackOff` | Init container crashing | `kubectl logs POD -c INIT_CONTAINER_NAME` |
 | `PodInitializing` | All init containers done, starting main | Normal transient state |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -54,46 +56,46 @@
 
 ```bash
 # Pod
-kubectl describe pod <name>
-kubectl describe pod <name> -n <namespace>
+kubectl describe pod NAME
+kubectl describe pod NAME -n NAMESPACE
 
 # Check Events section at the bottom of describe
-kubectl describe pod <name> | tail -30
+kubectl describe pod NAME | tail -30
 
 # Deployment
-kubectl describe deploy <name>
+kubectl describe deploy NAME
 
 # Node
-kubectl describe node <name>
+kubectl describe node NAME
 
 # Service (check selector matches pod labels!)
-kubectl describe svc <name>
+kubectl describe svc NAME
 
 # Check service selector vs pod labels
-kubectl get svc <name> -o jsonpath='{.spec.selector}'
-kubectl get pods -l <key>=<value>
+kubectl get svc NAME -o jsonpath='{.spec.selector}'
+kubectl get pods -l KEY=VALUE
 ```
 
 ### Logs
 
 ```bash
 # Current logs
-kubectl logs <pod>
-kubectl logs <pod> -c <container>
+kubectl logs POD
+kubectl logs POD -c CONTAINER
 
 # Previous (crashed) container
-kubectl logs <pod> --previous
-kubectl logs <pod> -c <container> --previous
+kubectl logs POD --previous
+kubectl logs POD -c CONTAINER --previous
 
 # Follow
-kubectl logs <pod> -f --tail=100
+kubectl logs POD -f --tail=100
 
 # Multiple pods via label
 kubectl logs -l app=myapp --all-containers --prefix
 
 # Since timestamp / duration
-kubectl logs <pod> --since=30m
-kubectl logs <pod> --since-time=2026-01-15T10:00:00Z
+kubectl logs POD --since=30m
+kubectl logs POD --since-time=2026-01-15T10:00:00Z
 ```
 
 ### Events
@@ -109,10 +111,9 @@ kubectl get events -A --sort-by=.lastTimestamp
 kubectl get events --field-selector=type=Warning
 
 # Events for a specific pod
-kubectl get events --field-selector=involvedObject.name=<pod>
+kubectl get events --field-selector=involvedObject.name=POD
 
-# Watch events in real time
-kubectl get events -w
+# Watch events in real time: run `kubectl get events -w` on its own (Ctrl-C to stop)
 
 # Formatted event list
 kubectl get events -o custom-columns='TIME:.lastTimestamp,TYPE:.type,REASON:.reason,OBJECT:.involvedObject.name,MESSAGE:.message' --sort-by=.lastTimestamp
@@ -122,21 +123,21 @@ kubectl get events -o custom-columns='TIME:.lastTimestamp,TYPE:.type,REASON:.rea
 
 ```bash
 # Shell into running pod
-kubectl exec -it <pod> -- bash
-kubectl exec -it <pod> -- sh           # Alpine/BusyBox
+kubectl exec -it POD -- bash
+kubectl exec -it POD -- sh           # Alpine/BusyBox
 
 # Run one-off command
-kubectl exec <pod> -- env
-kubectl exec <pod> -- cat /etc/config/app.conf
-kubectl exec <pod> -- wget -qO- localhost:8080/healthz
-kubectl exec <pod> -- curl -s localhost:8080/metrics | head -20
+kubectl exec POD -- env
+kubectl exec POD -- cat /etc/config/app.conf
+kubectl exec POD -- wget -qO- localhost:8080/healthz
+kubectl exec POD -- curl -s localhost:8080/metrics | head -20
 
 # Check process list
-kubectl exec <pod> -- ps aux
+kubectl exec POD -- ps aux
 
 # Check network in pod
-kubectl exec <pod> -- ss -tlnp
-kubectl exec <pod> -- cat /etc/resolv.conf
+kubectl exec POD -- ss -tlnp
+kubectl exec POD -- cat /etc/resolv.conf
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -149,7 +150,7 @@ kubectl get nodes -o wide
 kubectl get nodes -o custom-columns='NAME:.metadata.name,STATUS:.status.conditions[-1].type,REASON:.status.conditions[-1].reason,MEMORY:.status.allocatable.memory,CPU:.status.allocatable.cpu'
 
 # Node conditions
-kubectl get node <name> -o jsonpath='{range .status.conditions[*]}{.type}: {.status} ({.reason}){"\n"}{end}'
+kubectl get node NAME -o jsonpath='{range .status.conditions[*]}{.type}: {.status} ({.reason}){"\n"}{end}'
 
 # Node resource usage
 kubectl top node
@@ -157,18 +158,18 @@ kubectl top node --sort-by=cpu
 kubectl top node --sort-by=memory
 
 # Pods on specific node
-kubectl get pods -A --field-selector=spec.nodeName=<node>
+kubectl get pods -A --field-selector=spec.nodeName=NODE
 
 # Check node pressure conditions
-kubectl describe node <name> | grep -A5 Conditions
+kubectl describe node NAME | grep -A5 Conditions
 
-# k3s agent logs (on the node itself)
-journalctl -u k3s-agent -f
-journalctl -u k3s -f
+# k3s logs (on the node itself; use -f on its own to follow, Ctrl-C to stop)
+sudo journalctl -u k3s-agent -n 100 --no-pager
+sudo journalctl -u k3s -n 100 --no-pager
 
 # Node disk usage
 df -h
-du -sh /var/lib/rancher/k3s/
+sudo du -sh /var/lib/rancher/k3s/
 
 # Check kubelet status on node
 systemctl status k3s
@@ -189,24 +190,24 @@ iostat -x 1 5
 kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm -- bash
 
 # Test connectivity to service
-kubectl run curl-test --image=curlimages/curl -it --rm -- curl -v http://<service>.<ns>.svc.cluster.local
+kubectl run curl-test --image=curlimages/curl -it --rm -- curl -v http://SERVICE.NS.svc.cluster.local
 
 # Test DNS resolution
-kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup <service>.<namespace>
+kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup SERVICE.NAMESPACE
 
 # Test NodePort from outside
-curl http://<node-ip>:<nodeport>
+curl http://NODE_IP:NODEPORT
 
 # Test connectivity between pods
-kubectl exec -it <pod-a> -- wget -qO- http://<pod-b-ip>:8080
+kubectl exec -it POD_A -- wget -qO- http://POD_B_IP:8080
 
 # Check if service has endpoints
-kubectl get endpoints <service-name>
+kubectl get endpoints SERVICE_NAME
 # Empty subsets = no matching pods!
 
 # Trace network policy issues
 kubectl run netshoot -it --rm --image=nicolaka/netshoot:v0.17 -- \
-  nmap -p 8080 <service-cluster-ip>
+  nmap -p 8080 SERVICE_CLUSTER_IP
 
 # Check kube-proxy / flannel: both are embedded in the k3s process (no pods)
 sudo journalctl -u k3s --since "-1h" | grep -iE "flannel|proxy"
@@ -216,7 +217,7 @@ kubectl get pods -n kube-system -l k8s-app=kube-dns
 kubectl logs -n kube-system -l k8s-app=kube-dns
 
 # iptables NAT rules for service
-sudo iptables -t nat -L KUBE-SERVICES -n | grep <cluster-ip>
+sudo iptables -t nat -L KUBE-SERVICES -n | grep CLUSTER_IP
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -225,7 +226,7 @@ sudo iptables -t nat -L KUBE-SERVICES -n | grep <cluster-ip>
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| `ImagePullBackOff` | Wrong image name/tag | Fix `image:` field; check with `podman pull` locally or `sudo k3s crictl pull` on the node |
+| `ImagePullBackOff` | Wrong image name/tag | Fix `image:` field; check with `podman pull` locally or `sudo /usr/local/bin/k3s crictl pull` on the node |
 | `ImagePullBackOff` | Private registry, no credentials | Add `imagePullSecrets` + create docker-registry secret |
 | `CrashLoopBackOff` | App exits immediately | Check `kubectl logs --previous`; fix app or entrypoint |
 | `CrashLoopBackOff` | Missing env var / secret | `kubectl describe pod` → check `CreateContainerConfigError` |
@@ -233,13 +234,13 @@ sudo iptables -t nat -L KUBE-SERVICES -n | grep <cluster-ip>
 | `Pending` forever | No nodes match affinity | `kubectl describe pod` → check `NodeAffinity` events |
 | `Pending` forever | Insufficient CPU/memory | `kubectl describe pod` → `Insufficient cpu/memory`; scale nodes |
 | `Pending` forever | PVC not bound | Check PVC status; check StorageClass |
-| `Terminating` forever | Finalizer blocking deletion | `kubectl patch <resource> <name> --type=merge -p '{"metadata":{"finalizers":null}}'` (last resort: it skips the cleanup the finalizer does) |
+| `Terminating` forever | Finalizer blocking deletion | `kubectl patch RESOURCE NAME --type=merge -p '{"metadata":{"finalizers":null}}'` (last resort: it skips the cleanup the finalizer does) |
 | `Error from server: etcdserver: request timeout` | Embedded etcd overloaded (not seen with SQLite) | Check etcd disk I/O; use SSD |
-| `connection refused` on service | No endpoints / selector mismatch | `kubectl get ep <svc>`; check pod labels vs service selector |
+| `connection refused` on service | No endpoints / selector mismatch | `kubectl get ep SVC`; check pod labels vs service selector |
 | `no such host` DNS error | CoreDNS not running / wrong namespace | Check CoreDNS pods; verify FQDN |
-| `x509: certificate` error | TLS cert mismatch / expired | Check cert SANs; `sudo k3s certificate rotate` (stop k3s first) |
+| `x509: certificate` error | TLS cert mismatch / expired | Check cert SANs; `sudo /usr/local/bin/k3s certificate rotate` (stop k3s first, then re-copy the kubeconfig) |
 | `cannot list resource "pods"` | Missing RBAC permissions | Add Role/ClusterRole with correct rules |
-| `resource quota exceeded` | Namespace quota hit | `kubectl describe quota -n <ns>`; increase or clean up |
+| `resource quota exceeded` | Namespace quota hit | `kubectl describe quota -n NS`; increase or clean up |
 | `pod disruption budget` blocks drain | PDB minAvailable not met | Temporarily delete PDB or scale up first |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -266,11 +267,11 @@ kubectl run debug --image=curlimages/curl \
   --restart=Never -it --rm
 
 # Ephemeral debug container (kubectl 1.23+)
-kubectl debug -it <pod> --image=nicolaka/netshoot:v0.17 --target=<container>
-kubectl debug -it <pod> --image=busybox --copy-to=debug-pod
+kubectl debug -it POD --image=nicolaka/netshoot:v0.17 --target=CONTAINER
+kubectl debug -it POD --image=busybox --copy-to=debug-pod
 
 # Debug node (runs privileged pod on node)
-kubectl debug node/<node-name> -it --image=ubuntu
+kubectl debug node/NODE_NAME -it --image=ubuntu
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -287,14 +288,14 @@ kubectl run dns-test --image=nicolaka/netshoot:v0.17 --restart=Never -it --rm --
   dig +search kubernetes.default
 
 # Test service DNS patterns
-kubectl exec -it <any-pod> -- nslookup <service>            # same ns
-kubectl exec -it <any-pod> -- nslookup <service>.<ns>       # cross-ns
-kubectl exec -it <any-pod> -- nslookup <service>.<ns>.svc   # explicit svc
-kubectl exec -it <any-pod> -- nslookup <service>.<ns>.svc.cluster.local  # FQDN
+kubectl exec -it ANY_POD -- nslookup SERVICE            # same ns
+kubectl exec -it ANY_POD -- nslookup SERVICE.NS       # cross-ns
+kubectl exec -it ANY_POD -- nslookup SERVICE.NS.svc   # explicit svc
+kubectl exec -it ANY_POD -- nslookup SERVICE.NS.svc.cluster.local  # FQDN
 
 # Check /etc/resolv.conf
-kubectl exec -it <pod> -- cat /etc/resolv.conf
-# Expected: search <ns>.svc.cluster.local svc.cluster.local cluster.local
+kubectl exec -it POD -- cat /etc/resolv.conf
+# Expected: search NS.svc.cluster.local svc.cluster.local cluster.local
 
 # CoreDNS config
 kubectl get cm coredns -n kube-system -o yaml
@@ -309,11 +310,11 @@ kubectl rollout restart deploy/coredns -n kube-system
 
 ```bash
 # Check TLS cert on endpoint
-openssl s_client -connect <hostname>:443 -servername <hostname> 2>/dev/null | \
+openssl s_client -connect HOSTNAME:443 -servername HOSTNAME 2>/dev/null | \
   openssl x509 -noout -text | grep -E 'Subject:|Issuer:|Not Before:|Not After:|DNS:'
 
 # Check cert expiry
-openssl s_client -connect <host>:443 2>/dev/null | \
+openssl s_client -connect HOST:443 2>/dev/null | \
   openssl x509 -noout -dates
 
 # Check k3s server certificates
@@ -327,14 +328,17 @@ sudo bash -c 'for cert in /var/lib/rancher/k3s/server/tls/*.crt; do
   openssl x509 -noout -dates -in "$cert" 2>/dev/null
 done'
 
-# Rotate k3s certificates (k3s must be stopped while rotating)
-sudo systemctl stop k3s
-sudo k3s certificate rotate
-sudo systemctl start k3s
+# Rotate k3s certificates (k3s must be stopped while rotating). Full path: sudo's
+# secure_path on RHEL leaves out /usr/local/bin. The admin client cert changes too,
+# so re-copy the kubeconfig afterwards or kubectl gets x509 errors.
+sudo systemctl stop k3s && \
+sudo /usr/local/bin/k3s certificate rotate && \
+sudo systemctl start k3s && \
+sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config && sudo chown "$USER" ~/.kube/config
 
 # Check cert-manager certificates
 kubectl get certificates -A
-kubectl describe certificate <name> -n <ns>
+kubectl describe certificate NAME -n NS
 kubectl get certificaterequest -A
 kubectl get order -A            # ACME orders
 kubectl get challenge -A        # ACME challenges
@@ -354,6 +358,7 @@ kubectl top pods -A --sort-by=cpu | head -20
 kubectl top pods -A --sort-by=memory | head -20
 
 # Identify resource hogs
+# needs jq on the host: sudo dnf install -y jq
 kubectl get pods -A -o json | jq -r '.items[] | "\(.metadata.namespace)/\(.metadata.name): cpu=\(.spec.containers[0].resources.limits.cpu // "none") mem=\(.spec.containers[0].resources.limits.memory // "none")"' | sort
 
 # Check etcd performance

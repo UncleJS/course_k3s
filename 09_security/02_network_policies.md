@@ -182,7 +182,7 @@ kubectl get pods -n kube-system -o wide | grep -E 'canal|calico|cilium|weave' \
   || echo "No CNI pods: the embedded Flannel is in use"
 
 # Check the CNI config on a node (k3s keeps it under its own data dir)
-sudo cat /var/lib/rancher/k3s/agent/etc/cni/net.d/*.conflist | grep -i type
+sudo sh -c 'cat /var/lib/rancher/k3s/agent/etc/cni/net.d/*.conflist' | grep -i type
 
 # Quick test: apply a deny-all policy and verify it is enforced
 kubectl create namespace netpol-test
@@ -219,6 +219,10 @@ kubectl delete namespace netpol-test
 ### If enforcement is disabled or you need an advanced dataplane
 
 If you installed k3s with `--disable-network-policy` and want policy back, reinstall without that flag. If you need an advanced dataplane (eBPF, L7 rules, global/cluster-wide policies), replace Flannel with Calico or Cilium:
+
+> **Separate throwaway VM only, not your course cluster.** Re-running the installer with `--flannel-backend=none` on an existing node removes its pod network: running pods lose connectivity and the cluster stays broken until a new CNI is fully set up. Use a fresh VM where k3s is not installed yet.
+
+**Canal (choose ONE CNI).** The sections [Switching to Canal](#switching-to-canal-for-calicos-richer-policy-model) and [Switching to Calico](#switching-to-calico-for-advanced-policy-or-ebpf) below show the same choice in more detail.
 
 ```bash
 # Install k3s WITHOUT the default Flannel CNI and its policy controller
@@ -684,6 +688,10 @@ flowchart TD
 
 Canal combines Flannel's networking with Calico's policy engine. Note this is **not** required for basic NetworkPolicy on k3s — only choose it for Calico-specific features (e.g. `GlobalNetworkPolicy`).
 
+> **Separate throwaway VM only, not your course cluster.** Re-running the installer with `--flannel-backend=none` on an existing node removes its pod network: running pods lose connectivity and the cluster stays broken until a new CNI is fully set up. Use a fresh VM where k3s is not installed yet.
+
+**Canal (choose ONE CNI: Canal or Calico, not both).**
+
 ```bash
 # Install k3s WITHOUT the default Flannel CNI
 curl -sfL https://get.k3s.io | sh -s - \
@@ -701,6 +709,10 @@ kubectl get pods -n kube-system -l k8s-app=canal
 ```
 
 ### Switching to Calico (for advanced policy or eBPF)
+
+> **Separate throwaway VM only, not your course cluster.** Re-running the installer with `--flannel-backend=none` on an existing node removes its pod network: running pods lose connectivity and the cluster stays broken until a new CNI is fully set up. Use a fresh VM where k3s is not installed yet.
+
+**Calico (choose ONE CNI: Canal or Calico, not both).**
 
 ```bash
 # Install k3s without Flannel
@@ -729,8 +741,10 @@ spec:
         nodeSelector: all()
 EOF
 
-# Watch the operator roll out Calico
-kubectl get tigerastatus -w
+# Wait for the operator to roll out Calico
+sleep 30
+kubectl wait --for=condition=Available tigerastatus --all --timeout=600s
+kubectl get tigerastatus
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

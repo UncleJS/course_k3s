@@ -199,7 +199,7 @@ kubectl get pods -n kube-system     # list pods in kube-system namespace
 kubectl get pods -A                 # list pods in ALL namespaces
 kubectl get pods -l app=nginx       # filter by label selector
 kubectl get pods -o wide            # extra columns (node IP, pod IP)
-kubectl get pods -w                 # watch for changes (streaming)
+# kubectl get pods -w               # watch for changes (streams until Ctrl-C: run it on its own)
 kubectl get pods,services           # multiple resource types at once
 kubectl get all -n myapp            # all common resource types in a namespace
 ```
@@ -471,7 +471,7 @@ Logs are the first place to look when a pod isn't behaving as expected:
 ```bash
 # Basic log retrieval
 kubectl logs my-pod                           # entire log (use --tail=N to limit)
-kubectl logs my-pod -f                        # follow live (Ctrl+C to stop)
+# kubectl logs my-pod -f                      # follow live (streams until Ctrl-C: run it on its own)
 kubectl logs my-pod --since=1h                # last 1 hour
 kubectl logs my-pod --since-time=2026-01-01T12:00:00Z  # since specific time
 kubectl logs my-pod --tail=50                 # last 50 lines
@@ -804,7 +804,8 @@ kubectl expose deployment nginx --port=80 -n lab-01
 kubectl scale deployment nginx --replicas=3 -n lab-01
 
 # 5. Watch the pods come up
-kubectl get pods -n lab-01 -w
+kubectl rollout status deployment/nginx -n lab-01 --timeout=120s
+kubectl get pods -n lab-01
 
 # 6. Describe one pod (inspect events)
 kubectl describe pod -n lab-01 -l app=nginx | head -60
