@@ -236,10 +236,8 @@ Longhorn spreads replicas across nodes by default. If a node fails, the affected
 > **Version note:** This lesson uses Longhorn 1.13.0, which requires Kubernetes 1.34 or newer (k3s v1.34+). The V2 data engine is generally available since 1.12 but has extra node requirements (hugepages, NVMe kernel modules); this course uses the default V1 engine.
 
 ```bash
-# Check required packages on each node
-sudo apt-get install -y open-iscsi nfs-common   # Debian/Ubuntu
-sudo yum install -y iscsi-initiator-utils nfs-utils  # RHEL/CentOS/Fedora
-sudo dnf install -y iscsi-initiator-utils nfs-utils  # Fedora/RHEL 9
+# Required packages on each node (RHEL/Rocky; Ubuntu/Debian: open-iscsi nfs-common)
+sudo dnf install -y iscsi-initiator-utils nfs-utils
 
 # Enable and start iscsid
 sudo systemctl enable --now iscsid
@@ -252,8 +250,9 @@ lsmod | grep dm_multipath
 # If not loaded (and needed):
 # sudo modprobe dm_multipath
 
-# Run Longhorn's environment check script
-curl -sSfL https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/scripts/environment_check.sh | bash
+# Longhorn's old environment_check.sh is no longer published for 1.13. Use the
+# longhornctl preflight check instead (see "Further Reading" / the Longhorn docs:
+# https://longhorn.io/docs/1.13.0/deploy/install/)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -262,9 +261,13 @@ curl -sSfL https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/scripts/e
 
 ## Installing Longhorn
 
+> **Single small node?** Longhorn runs a manager, engine and CSI pods on every node and keeps 3 replicas of each volume by default. On the course's one node with 4 GB RAM, volumes stay **Degraded** (only one replica can be placed) and memory gets tight. Read this lesson, or try it on a 3-node cluster from Module 06. The three install methods below are **alternatives: choose ONE**.
+
 ### Method 1: Helm (recommended)
 
 ```bash
+# Needs helm: install it first if "helm version" fails
+# (https://helm.sh/docs/intro/install/, or see Module 08)
 # Add Longhorn Helm repo
 helm repo add longhorn https://charts.longhorn.io
 helm repo update
@@ -277,8 +280,9 @@ helm install longhorn longhorn/longhorn \
   --version 1.13.0 \
   --set persistence.defaultClass=false
 
-# Watch pods come up
-kubectl get pods -n longhorn-system -w
+# Wait for the pods to come up
+kubectl wait --for=condition=Available deploy --all -n longhorn-system --timeout=600s
+kubectl get pods -n longhorn-system
 # All pods should reach Running state (takes 2-3 minutes)
 ```
 
@@ -456,17 +460,30 @@ EOF
 # Configure S3 backup target in Longhorn UI:
 # Settings → Backup Target: s3://my-bucket@us-east-1/longhorn
 
-# Create AWS credentials secret
-kubectl create secret generic aws-secret \
-  -n longhorn-system \
-  --from-literal=AWS_ACCESS_KEY_ID=<key> \
-  --from-literal=AWS_SECRET_ACCESS_KEY=<secret>
+# Needs a real S3 bucket and keys. Fill these in first: the block does
+# nothing until all three are set.
+S3_BUCKET_URL="REPLACE_ME"   # e.g. s3://my-bucket@us-east-1/longhorn
+AWS_KEY_ID="REPLACE_ME"
+read -rsp 'AWS secret access key: ' AWS_SECRET; echo
+```
 
-# Or via kubectl: since Longhorn 1.8 the backup target is a BackupTarget
-# resource named "default" (not the backup-target setting)
-kubectl patch backuptargets.longhorn.io default -n longhorn-system --type merge \
-  -p '{"spec":{"backupTargetURL":"s3://my-bucket@us-east-1/longhorn","credentialSecret":"aws-secret"}}'
-kubectl get backuptargets.longhorn.io -n longhorn-system
+Type the `read` line on its own and paste the secret at its prompt, then run:
+
+```bash
+if [ "$S3_BUCKET_URL" = REPLACE_ME ] || [ "$AWS_KEY_ID" = REPLACE_ME ] || [ -z "${AWS_SECRET:-}" ]; then
+  echo "Set S3_BUCKET_URL, AWS_KEY_ID and AWS_SECRET first"
+else
+  # Create AWS credentials secret
+  kubectl create secret generic aws-secret \
+    -n longhorn-system \
+    --from-literal=AWS_ACCESS_KEY_ID="$AWS_KEY_ID" \
+    --from-literal=AWS_SECRET_ACCESS_KEY="$AWS_SECRET"
+  # Or via kubectl: since Longhorn 1.8 the backup target is a BackupTarget
+  # resource named "default" (not the backup-target setting)
+  kubectl patch backuptargets.longhorn.io default -n longhorn-system --type merge \
+    -p "{\"spec\":{\"backupTargetURL\":\"${S3_BUCKET_URL}\",\"credentialSecret\":\"aws-secret\"}}"
+  kubectl get backuptargets.longhorn.io -n longhorn-system
+fi
 ```
 
 > With Helm, you can set the same values at install time with `defaultBackupStore.backupTarget` and `defaultBackupStore.backupTargetCredentialSecret`.

@@ -181,7 +181,7 @@ node-taint:
   - "CriticalAddonsOnly=true:NoExecute"
 ```
 
-Or add it to a running server (pods without a matching toleration are evicted):
+Or add it to a running server. **Warning: only on a multi-node cluster with agent nodes.** On a single node this evicts every workload, and nothing else can schedule until you remove the taint:
 ```bash
 kubectl taint node server-01 CriticalAddonsOnly=true:NoExecute
 ```
@@ -441,6 +441,8 @@ See [`labs/affinity-deployment.yaml`](labs/affinity-deployment.yaml) for a compl
 - Topology spread constraints with `maxSkew: 1`
 
 ```bash
+# Needs 3 schedulable nodes (server + 2 workers from 06/01): on one node, 2 of the 3 replicas stay Pending
+# (required anti-affinity). Run from the course repo clone: cd ~/course_k3s/06_multi_node_cluster
 # Apply the lab
 kubectl apply -f labs/affinity-deployment.yaml
 

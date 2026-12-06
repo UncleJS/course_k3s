@@ -432,10 +432,12 @@ A silence **mutes** alerts for a defined time window. Useful during planned main
 
 **Via the amtool CLI:**
 
+amtool also ships inside the Alertmanager container, so you don't have to install it. To use it on the node instead, take it from the alertmanager tarball on the [Alertmanager releases page](https://github.com/prometheus/alertmanager/releases). The commands below expect a port-forward to Alertmanager in a separate terminal: `kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093`.
+
 ```bash
-# Install amtool
-# brew install prometheus/brew/amtool  # macOS
-# or download from GitHub releases
+# Or run amtool inside the pod, without installing anything:
+#   kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 \
+#     -c alertmanager -- amtool silence query --alertmanager.url=http://localhost:9093
 
 # Create a 4-hour silence for all alerts in namespace production
 amtool silence add \
@@ -447,8 +449,10 @@ amtool silence add \
 # List active silences
 amtool silence query --alertmanager.url=http://localhost:9093
 
-# Expire (delete) a silence
-amtool silence expire --alertmanager.url=http://localhost:9093 <silence-id>
+# Expire (delete) a silence: take its ID from the query output above
+SILENCE_ID="REPLACE_ME"
+if [ "$SILENCE_ID" = REPLACE_ME ]; then echo "set SILENCE_ID first"; else
+  amtool silence expire --alertmanager.url=http://localhost:9093 "$SILENCE_ID"; fi
 ```
 
 **Via kubectl (temporary silence as a YAML):**
@@ -513,12 +517,16 @@ kubectl delete pod cpu-stress
 
 ### Method 3: amtool check-config
 
+amtool comes from the alertmanager tarball on the [Alertmanager releases page](https://github.com/prometheus/alertmanager/releases).
+
 ```bash
 # Validate alertmanager config syntax
 amtool check-config /path/to/alertmanager.yaml
 ```
 
 ### Method 4: promtool check rules
+
+promtool comes from the prometheus tarball on the [Prometheus releases page](https://github.com/prometheus/prometheus/releases); yq is a single binary from the [yq releases page](https://github.com/mikefarah/yq/releases) (`yq_linux_amd64`).
 
 ```bash
 # promtool reads plain Prometheus rule files, not the PrometheusRule CR

@@ -986,9 +986,11 @@ spec:
             - containerPort: 80
 EOF
 
-# Watch init container complete before main container starts
-kubectl get pods -n lab-gotchas -w
+# Watch the init container complete before the main container starts.
+# To see it live, run `kubectl get pods -n lab-gotchas -w` in a second terminal.
 # Observe: web pod shows Init:0/1, then PodInitializing, then Running
+kubectl wait --for=condition=Available deployment/web -n lab-gotchas --timeout=180s
+kubectl get pods -n lab-gotchas
 
 # Clean up
 kubectl delete namespace lab-gotchas

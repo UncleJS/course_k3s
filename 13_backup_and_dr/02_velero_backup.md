@@ -404,6 +404,8 @@ kubectl run s3-setup --rm -it --restart=Never -n seaweedfs \
 
 ### Install Velero via CLI (Recommended for k3s)
 
+Choose ONE install path: this CLI install, or the [Helm install](#install-via-helm-infrastructure-as-code) below. Running both makes the second one collide with the first.
+
 ```bash
 # Write credentials to a temp file (delete immediately after install)
 (umask 077; cat > /tmp/velero-credentials) <<EOF
@@ -427,6 +429,9 @@ velero install \
 # velero install stores the credentials in the Secret velero/cloud-credentials (key: cloud).
 # Remove the credentials file immediately
 rm /tmp/velero-credentials
+# Later steps that need the file again rebuild it from that Secret:
+#   (umask 077; kubectl get secret cloud-credentials -n velero \
+#     -o jsonpath='{.data.cloud}' | base64 -d > /tmp/velero-credentials)
 ```
 
 The `--use-node-agent` flag deploys the Kopia DaemonSet. The
@@ -435,6 +440,8 @@ The `--use-node-agent` flag deploys the Kopia DaemonSet. The
 > **local-path limitation:** file-level backup does **not** back up `hostPath` volumes (`local` PVs are supported). The k3s default `local-path` StorageClass provisions `hostPath` PVs by default, so `defaultVolumesToFsBackup` skips them. To protect PVC data on k3s, use a CSI driver with snapshot support (for example Longhorn, see Module 05) together with Velero's CSI snapshot integration, or take application-level dumps with a `pg_dump` pre-hook (see Backup Hooks).
 
 ### Install via Helm (Infrastructure-as-Code)
+
+Choose ONE: use this path only if you did **not** run the CLI install above.
 
 ```bash
 helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts
@@ -527,6 +534,8 @@ helm install seaweedfs seaweedfs/seaweedfs \
 > MinIO's community repository is archived, so it is no longer a recommended choice for new clusters.
 
 ### AWS S3 Bucket (Production / Cloud)
+
+Needs the AWS CLI v2 and AWS credentials on the machine you run it from (see the [AWS CLI install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)), or run it in a one-off `amazon/aws-cli` pod as in the SeaweedFS section.
 
 ```bash
 # Create bucket (IAM permissions required separately)
@@ -989,7 +998,11 @@ velero backup logs my-app-backup
 # Filter for errors and warnings only
 velero backup logs my-app-backup | grep -E "level=error|level=warning"
 
-# Watch a backup in progress (`velero backup describe` has no --watch flag)
+```
+
+To watch a backup in progress (`velero backup describe` has no `--watch` flag), run this on its own and stop it with Ctrl+C once the phase is `Completed`:
+
+```bash
 kubectl get backup my-app-backup -n velero -w
 ```
 
@@ -1014,6 +1027,8 @@ kubectl run s3-ls --rm -it --restart=Never -n seaweedfs \
 ```
 
 ### Automated Backup Health Check
+
+The script needs `jq` (`sudo dnf install -y jq`). Save it as `check-velero-backups.sh` and run it with `bash check-velero-backups.sh`; don't paste it into your shell, because `set -euo pipefail` would close the shell on the first error.
 
 ```bash
 #!/bin/bash
@@ -1135,9 +1150,24 @@ spec:
 
 ### Restore to a Fresh Cluster (Total Loss Scenario)
 
+`velero install` needs the S3 credentials file again. Rebuild it from the `cloud-credentials` Secret while kubectl still points at a cluster that has Velero (the old one, if it survives). After a total loss, write the file by hand from the S3 keys you stored outside the cluster (password manager or vault), in the same `[default]` format as in [Install Velero via CLI](#install-velero-via-cli-recommended-for-k3s).
+
+```bash
+# 0. Rebuild the credentials file (run against a cluster that still has Velero)
+(umask 077; kubectl get secret cloud-credentials -n velero \
+  -o jsonpath='{.data.cloud}' | base64 -d > /tmp/velero-credentials)
+[ -s /tmp/velero-credentials ] && echo "credentials file ready" \
+  || echo "empty: write /tmp/velero-credentials from your saved S3 keys"
+```
+
+Then, with kubectl pointing at the **new** cluster:
+
 ```bash
 # 1. Install Velero on the new cluster, pointing to the same object store
 #    (same bucket AND prefix the backups were written under)
+if [ ! -s /tmp/velero-credentials ]; then
+  echo "create /tmp/velero-credentials first (step 0)"
+else
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
@@ -1146,6 +1176,8 @@ velero install \
   --secret-file /tmp/velero-credentials \
   --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
   --use-node-agent
+rm -f /tmp/velero-credentials
+fi
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
 # Velero discovers existing backups automatically from the BSL
@@ -1184,14 +1216,42 @@ flowchart LR
 
 ### Step-by-Step DR Drill
 
-```bash
-# Step 1: Provision an isolated test cluster
-# Use the same k3s version as production to ensure compatibility
-K3S_VERSION=v1.37.3+k3s1
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh -
+> **Run this drill on a separate, throwaway VM only, never on your course node.** Step 1 installs k3s on the machine you run it on, and Step 9 uninstalls k3s there, deleting every workload and all local-path volume data. Step 1 refuses to run where k3s is already installed, and it leaves a marker file (`~/.dr-drill-vm`) that the later blocks check for.
 
-# Run the rest ON the drill server, and point kubectl/velero at the drill
-# cluster, never at your workstation's current (possibly production) context
+**Before you start, on your main cluster:** export the Velero credentials and copy them to the drill VM (set `DRILL_VM` to its SSH address):
+
+```bash
+DRILL_VM="REPLACE_ME"    # e.g. student@192.168.1.60
+if [ "$DRILL_VM" = REPLACE_ME ]; then
+  echo "set DRILL_VM first"
+else
+  (umask 077; kubectl get secret cloud-credentials -n velero \
+    -o jsonpath='{.data.cloud}' | base64 -d > velero-credentials)
+  scp velero-credentials "$DRILL_VM":/tmp/velero-credentials && rm -f velero-credentials
+fi
+```
+
+**Step 1, on the drill VM:** provision the test cluster.
+
+```bash
+# Use the same k3s version as production to ensure compatibility
+if [ -e /usr/local/bin/k3s ]; then
+  echo "k3s is already installed on this host: this is not a fresh drill VM. Stop here."
+else
+  K3S_VERSION=v1.37.3+k3s1
+  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh - \
+    && touch ~/.dr-drill-vm
+fi
+```
+
+**Steps 2-8, on the drill VM:** install Velero read-only, restore and time it. Velero and kubectl point at the drill cluster, never at your workstation's current (possibly production) context.
+
+```bash
+if [ ! -f ~/.dr-drill-vm ]; then
+  echo "~/.dr-drill-vm not found: run Step 1 on the drill VM first"
+elif [ ! -s /tmp/velero-credentials ]; then
+  echo "/tmp/velero-credentials is missing: copy it from your main cluster first"
+else
 mkdir -p ~/.kube
 sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/drill.yaml
 chmod 600 ~/.kube/drill.yaml
@@ -1207,6 +1267,8 @@ velero install \
   --no-default-backup-location \
   --secret-file /tmp/velero-credentials \
   --use-node-agent
+rm -f /tmp/velero-credentials   # now stored in the cloud-credentials Secret
+kubectl wait --for=condition=Available deploy/velero -n velero --timeout=180s
 
 velero backup-location create default \
   --provider aws \
@@ -1223,13 +1285,11 @@ velero backup get
 # Step 4: Start the clock — record restore start time
 RESTORE_START=$(date +%s)
 
-# Step 5: Perform the restore (set the name once and reuse it)
+# Step 5: Perform the restore (set the name once and reuse it) and
+# Step 6: wait for it to finish (--wait returns when the restore is done)
 RESTORE="drill-$(date +%Y%m%d-%H%M)"
 velero restore create "${RESTORE}" \
-  --from-backup full-cluster-backup-20260301
-
-# Step 6: Wait for completion
-kubectl get restore "${RESTORE}" -n velero -w   # Ctrl-C once the phase is Completed
+  --from-backup full-cluster-backup-20260301 --wait
 velero restore describe "${RESTORE}" --details
 
 # Step 7: Run smoke tests
@@ -1239,10 +1299,21 @@ kubectl get pvc -A
 # Step 8: Record end time and calculate RTO
 RESTORE_END=$(date +%s)
 echo "RTO: $(( (RESTORE_END - RESTORE_START) / 60 )) minutes"
+fi
+```
 
+> **Step 9 deletes the drill cluster.** It uninstalls k3s and all its data. Run it **on the drill VM only**; it does nothing on a host without the `~/.dr-drill-vm` marker.
+
+```bash
 # Step 9: Tear down the test cluster
-sudo systemctl stop k3s
-sudo /usr/local/bin/k3s-uninstall.sh
+if [ -f ~/.dr-drill-vm ]; then
+  sudo systemctl stop k3s
+  sudo /usr/local/bin/k3s-uninstall.sh
+  rm -f ~/.dr-drill-vm ~/.kube/drill.yaml
+  unset KUBECONFIG
+else
+  echo "~/.dr-drill-vm not found: this is not the drill VM, nothing removed"
+fi
 ```
 
 ### Drill Documentation Template
@@ -1352,6 +1423,7 @@ Daily incremental: 5 GB / 3           = ~1.7 GB
 # schedule): it is a safety net, not a replacement for Velero's own garbage
 # collection. Needs an identity with Admin. Run it where the endpoint resolves
 # (the *.svc name works only inside the cluster; see the s3-ls pod above).
+# Needs the AWS CLI (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html).
 echo '{"Rules":[{"ID":"expire-backups-120d","Status":"Enabled","Filter":{"Prefix":"prod-cluster/backups/"},"Expiration":{"Days":120}}]}' > lifecycle.json
 aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
   --bucket velero-backups --lifecycle-configuration file://lifecycle.json

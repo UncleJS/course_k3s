@@ -401,7 +401,8 @@ kubectl get rolebindings -n production -o wide
 # Find all ClusterRoleBindings
 kubectl get clusterrolebindings -o wide
 
-# Find bindings that reference cluster-admin
+# Find bindings that reference cluster-admin (needs jq)
+sudo dnf install -y jq
 kubectl get clusterrolebindings -o json | \
   jq '.items[] | select(.roleRef.name=="cluster-admin") | .metadata.name'
 ```

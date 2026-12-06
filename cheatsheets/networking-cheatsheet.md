@@ -20,6 +20,8 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## Service Types Reference
 
 | Type | Cluster Access | External Access | Use Case |
@@ -40,23 +42,23 @@ kubectl get svc
 kubectl get svc -A -o wide
 
 # Service details (includes selectors and ports)
-kubectl describe svc <name>
+kubectl describe svc NAME
 
 # Get endpoints (backing pod IPs)
-kubectl get endpoints <name>
-kubectl get ep <name> -o yaml
+kubectl get endpoints NAME
+kubectl get ep NAME -o yaml
 
 # Check if service has endpoints
-kubectl get ep <name> -o jsonpath='{.subsets}'
+kubectl get ep NAME -o jsonpath='{.subsets}'
 
 # List all services with their types
 kubectl get svc -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,TYPE:.spec.type,CLUSTER-IP:.spec.clusterIP,EXTERNAL-IP:.status.loadBalancer.ingress[0].ip,PORT:.spec.ports[0].port'
 
 # Get NodePort
-kubectl get svc <name> -o jsonpath='{.spec.ports[0].nodePort}'
+kubectl get svc NAME -o jsonpath='{.spec.ports[0].nodePort}'
 
 # Watch service external IP assignment
-kubectl get svc <name> -w
+kubectl get svc NAME -w
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -65,16 +67,16 @@ kubectl get svc <name> -w
 
 ```bash
 # Forward local port to pod
-kubectl port-forward pod/<name> <local>:<pod>
+kubectl port-forward pod/NAME LOCAL:POD
 
 # Forward to deployment (picks ONE pod; traffic is not load balanced)
-kubectl port-forward deploy/<name> 8080:80
+kubectl port-forward deploy/NAME 8080:80
 
 # Forward to service
-kubectl port-forward svc/<name> 8080:80
+kubectl port-forward svc/NAME 8080:80
 
 # Bind to all interfaces (accessible from network)
-kubectl port-forward svc/<name> 8080:80 --address=0.0.0.0
+kubectl port-forward svc/NAME 8080:80 --address=0.0.0.0
 
 # Background port-forward
 kubectl port-forward svc/grafana 3000:80 -n monitoring &
@@ -119,14 +121,14 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.pod
 ```bash
 # Test DNS from a debug pod
 kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup kubernetes
-kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup <service>.<namespace>.svc.cluster.local
+kubectl run dns-test --image=busybox:1.38 -it --rm -- nslookup SERVICE.NAMESPACE.svc.cluster.local
 
 # Test with netshoot
 kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm -- dig kubernetes.default.svc.cluster.local
 
 # Test DNS from inside existing pod
-kubectl exec -it <pod> -- nslookup <service>
-kubectl exec -it <pod> -- cat /etc/resolv.conf
+kubectl exec -it POD -- nslookup SERVICE
+kubectl exec -it POD -- cat /etc/resolv.conf
 
 # Check CoreDNS pods
 kubectl get pods -n kube-system -l k8s-app=kube-dns
@@ -136,10 +138,10 @@ kubectl logs -n kube-system -l k8s-app=kube-dns
 kubectl get cm -n kube-system coredns -o yaml
 
 # Test service DNS resolution patterns
-# <service>                              (same namespace)
-# <service>.<namespace>                  (cross-namespace)
-# <service>.<namespace>.svc              (explicit svc)
-# <service>.<namespace>.svc.cluster.local  (FQDN)
+# SERVICE                              (same namespace)
+# SERVICE.NAMESPACE                  (cross-namespace)
+# SERVICE.NAMESPACE.svc              (explicit svc)
+# SERVICE.NAMESPACE.svc.cluster.local  (FQDN)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -312,17 +314,17 @@ kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm
 
 # Inside netshoot:
 # Test TCP connectivity
-nc -zv <service> <port>
+nc -zv SERVICE PORT
 
 # HTTP test
-curl -v http://<service>.<namespace>.svc.cluster.local
+curl -v http://SERVICE.NAMESPACE.svc.cluster.local
 
 # DNS lookup
-dig <service>.<namespace>.svc.cluster.local
-nslookup <service>
+dig SERVICE.NAMESPACE.svc.cluster.local
+nslookup SERVICE
 
 # Trace route
-traceroute <ip>
+traceroute IP
 
 # TCP dump
 tcpdump -i any port 80 -n
@@ -332,7 +334,7 @@ ss -tlnp
 netstat -tlnp
 
 # Bandwidth test (with iperf3 server on other end)
-iperf3 -c <server-ip>
+iperf3 -c SERVER_IP
 
 # Run as specific service account
 kubectl run netshoot --image=nicolaka/netshoot:v0.17 -it --rm \
@@ -354,7 +356,7 @@ sudo iptables -t nat -L -n -v
 sudo iptables -t nat -L KUBE-SERVICES -n -v
 
 # List rules for specific service
-sudo iptables -t nat -L KUBE-SERVICES -n -v | grep <clusterIP>
+sudo iptables -t nat -L KUBE-SERVICES -n -v | grep CLUSTERIP
 
 # Show FORWARD chain (inter-pod routing)
 sudo iptables -L FORWARD -n -v
@@ -365,7 +367,7 @@ sudo ipvsadm -Ln --stats
 
 # Check conntrack table
 sudo conntrack -L
-sudo conntrack -L | grep <ip>
+sudo conntrack -L | grep IP
 
 # Count connections per state
 sudo ss -s

@@ -78,13 +78,14 @@ sudo find /sys/fs/cgroup/kubepods.slice -name cpu.stat -exec grep -H throttled {
 kubectl get events -A --field-selector reason=OOMKilling
 dmesg | grep -i oom
 
-# 6. Check disk I/O on the node
-iostat -x 1 5   # requires sysstat package
-iotop -a        # requires iotop
+# 6. Check disk I/O on the node (iostat and sar come from sysstat)
+sudo dnf install -y sysstat
+iostat -x 1 5
+# Per-process I/O (interactive, Ctrl-C to quit): sudo dnf install -y iotop-c && sudo iotop-c -a
 
-# 7. Check network I/O
-vnstat -i eth0
+# 7. Check network I/O (per-interface counters)
 sar -n DEV 1 5
+ip -s link
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -156,13 +157,20 @@ bottleneck under heavy API server load.
 # Check API server latency
 time kubectl get pods -A
 
+# sqlite3 is not installed by default on Rocky/RHEL
+command -v sqlite3 >/dev/null || sudo dnf install -y sqlite
+
 # Note: k3s stores cluster state via kine on SQLite, which already runs in WAL mode.
 # Inspect size/fragmentation, but the durable fix for write pressure is embedded etcd (below).
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "SELECT page_count * page_size / 1024 / 1024 AS size_mb FROM pragma_page_count(), pragma_page_size();"
+```
 
-# Vacuum the SQLite database (reclaim space, defragment) — only safe with k3s stopped
+Vacuuming reclaims space and defragments the database. It is only safe with k3s stopped, so the API is down while it runs. Back up first:
+
+```bash
 sudo systemctl stop k3s
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-vacuum-$(date +%Y%m%d-%H%M)"
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "VACUUM;"
 sudo systemctl start k3s
 ```
@@ -181,7 +189,11 @@ kubectl top pods -n kube-system -l app.kubernetes.io/name=traefik
 # Increase Traefik replicas (horizontal scaling)
 kubectl scale deployment traefik --replicas=3 -n kube-system
 
-# Or configure via HelmChartConfig:
+# Or configure via HelmChartConfig.
+# Warning: there is only one HelmChartConfig named "traefik". If you created
+# one in Module 07, applying this REPLACES its valuesContent. Check first and
+# merge these values into your existing file instead:
+kubectl -n kube-system get helmchartconfig traefik -o yaml 2>/dev/null | head -40
 cat <<EOF | kubectl apply -f -
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
@@ -263,6 +275,8 @@ net.core.somaxconn = 32768
 net.ipv4.tcp_max_syn_backlog = 8096
 net.core.netdev_max_backlog = 16384
 net.ipv4.ip_local_port_range = 10240 65535
+# Keep outgoing connections off the NodePort range (30000-32767)
+net.ipv4.ip_local_reserved_ports = 30000-32767
 
 # TCP keep-alive (faster detection of dead connections)
 net.ipv4.tcp_keepalive_time = 600
@@ -275,7 +289,9 @@ fs.inotify.max_user_instances = 8192
 fs.inotify.max_user_watches = 524288
 
 # VM tuning for database workloads
-vm.swappiness = 10              # Reduce swap usage (0 = disable swap)
+# Reduce swap usage (0 = disable swap). sysctl.d files do not allow
+# comments at the end of a line, so keep comments on their own lines.
+vm.swappiness = 10
 vm.dirty_ratio = 30
 vm.dirty_background_ratio = 5
 EOF
@@ -295,7 +311,7 @@ cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 
 # Persist across reboots (using cpupower)
-sudo apt-get install -y linux-tools-common cpupower
+sudo dnf install -y kernel-tools   # provides cpupower on Rocky/RHEL
 sudo cpupower frequency-set -g performance
 
 # Or via systemd:
@@ -345,11 +361,15 @@ CPU throttling occurs when a container's CPU usage exceeds its `limits.cpu`. Thr
 counted in the `cpu.throttled_time` cgroup metric.
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check CPU throttling stats for a pod's containers (run on the node)
-# Find the cgroup path for the pod
-kubectl get pod <pod-name> -o jsonpath='{.metadata.uid}'
-# Then:
-find /sys/fs/cgroup -name "cpu.stat" -path "*<pod-uid>*" -exec cat {} \;
+# The systemd cgroup driver writes the pod UID with "_" instead of "-"
+# (e.g. kubepods-burstable-pod1234_abcd.slice), so convert it first
+POD_UID=$(kubectl get pod "${POD}" -o jsonpath='{.metadata.uid}' | tr - _)
+sudo find /sys/fs/cgroup -name "cpu.stat" -path "*${POD_UID}*" -exec grep -H throttled {} \;
 
 # A simpler approach: check with cAdvisor metrics (if Prometheus installed)
 # container_cpu_cfs_throttled_seconds_total{namespace="my-app"}
@@ -518,6 +538,10 @@ go tool pprof http://localhost:6060/debug/pprof/heap
 ### Benchmarking Commands
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+TARGET_NODE_IP="${TARGET_NODE_IP:-REPLACE_ME}"
+[ "$TARGET_NODE_IP" != REPLACE_ME ] || echo "set TARGET_NODE_IP first"
+
 # API Server latency benchmark
 time kubectl get pods -A --request-timeout=60s
 
@@ -526,15 +550,17 @@ sudo -E etcdctl check perf --load=l   # l = large dataset
 
 # Network bandwidth between nodes (requires iperf3)
 # On target node, run: iperf3 -s
-iperf3 -c <target-node-ip> -t 30 -P 4
+iperf3 -c "${TARGET_NODE_IP}" -t 30 -P 4
 
-# Disk I/O benchmark (using fio)
-fio --name=seqwrite --rw=write --bs=1M --size=4G \
+# Disk I/O benchmark (using fio). Writes a 1 GiB test file; check free space
+# first (df -h /var/lib/rancher) — the course node has a 20 GB disk.
+sudo dnf install -y fio
+sudo fio --name=seqwrite --rw=write --bs=1M --size=1G \
   --numjobs=1 --runtime=30 --time_based \
   --filename=/var/lib/rancher/k3s/bench-test \
   --ioengine=libaio --iodepth=32 \
-  --group_reporting && \
-  rm -f /var/lib/rancher/k3s/bench-test
+  --group_reporting
+sudo rm -f /var/lib/rancher/k3s/bench-test
 
 # DNS query benchmark
 kubectl run dns-bench --rm -it --restart=Never \

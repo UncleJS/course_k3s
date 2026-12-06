@@ -33,21 +33,26 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## Flux CLI
 
 ### Install Flux CLI
 
+Install (choose ONE):
+
 ```bash
-# Script install
+# Option A: script install
 curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
+```
 
-# Homebrew
-brew install fluxcd/tap/flux
+```bash
+# Option B: binary download
+curl -sSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz
+tar xzf flux_2.10.1_linux_amd64.tar.gz flux && sudo mv flux /usr/local/bin/
+```
 
-# Binary download
-wget https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz
-tar xzf flux_*.tar.gz && sudo mv flux /usr/local/bin/
-
+```bash
 # Verify
 flux version
 
@@ -115,35 +120,35 @@ flux reconcile source git flux-system
 
 # Reconcile specific kustomization
 flux reconcile kustomization flux-system
-flux reconcile ks <name>
+flux reconcile ks NAME
 
 # Reconcile HelmRelease
-flux reconcile helmrelease <name>
-flux reconcile hr <name> -n <namespace>
+flux reconcile helmrelease NAME
+flux reconcile hr NAME -n NAMESPACE
 
 # Force reconcile (ignore git interval); --with-source only exists on ks/hr
 flux reconcile source git flux-system
 
 # Reconcile and wait
-flux reconcile ks <name> --with-source
+flux reconcile ks NAME --with-source
 ```
 
 ### Suspend / Resume
 
 ```bash
 # Suspend (pause reconciliation)
-flux suspend kustomization <name>
-flux suspend ks <name>
-flux suspend helmrelease <name>
-flux suspend hr <name> -n <namespace>
-flux suspend source git <name>
+flux suspend kustomization NAME
+flux suspend ks NAME
+flux suspend helmrelease NAME
+flux suspend hr NAME -n NAMESPACE
+flux suspend source git NAME
 
 # Resume
-flux resume kustomization <name>
-flux resume ks <name>
-flux resume helmrelease <name>
-flux resume hr <name> -n <namespace>
-flux resume source git <name>
+flux resume kustomization NAME
+flux resume ks NAME
+flux resume helmrelease NAME
+flux resume hr NAME -n NAMESPACE
+flux resume source git NAME
 ```
 
 ### Logs
@@ -153,12 +158,12 @@ flux resume source git <name>
 flux logs
 flux logs --all-namespaces
 flux logs --level=error
-flux logs -f                        # Follow
+# flux logs -f                      # Follow (runs until Ctrl-C: run it on its own)
 flux logs --kind=HelmRelease
 flux logs --kind=Kustomization
 
 # Specific controller
-flux logs --tail=50 --kind=HelmRelease --name=<name>
+flux logs --tail=50 --kind=HelmRelease --name=NAME
 
 # Get events
 kubectl get events -n flux-system --sort-by=.lastTimestamp
@@ -171,9 +176,9 @@ kubectl get events -n flux-system --sort-by=.lastTimestamp
 flux check
 
 # Describe resources
-flux describe kustomization <name>
-flux describe helmrelease <name>
-flux describe source git <name>
+flux describe kustomization NAME
+flux describe helmrelease NAME
+flux describe source git NAME
 
 # Export all flux resources
 flux export source git --all > sources.yaml
@@ -181,7 +186,7 @@ flux export kustomization --all > kustomizations.yaml
 flux export helmrelease --all -A > helmreleases.yaml
 
 # Trace reconciliation
-flux trace kustomization <name>
+flux trace kustomization NAME
 
 # Uninstall Flux: removes the controllers, CRDs and the flux-system namespace
 # (add --keep-namespace to keep it). Workloads Flux deployed stay running.
@@ -328,9 +333,6 @@ spec:
 curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/download/v3.6.4/argocd-linux-amd64
 chmod +x argocd && sudo mv argocd /usr/local/bin/
 
-# macOS
-brew install argocd
-
 # Install ArgoCD to cluster
 kubectl create namespace argocd
 kubectl apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/install.yaml
@@ -341,7 +343,7 @@ kubectl get secret argocd-initial-admin-secret -n argocd \
 
 # Login (needs the port-forward first)
 kubectl port-forward svc/argocd-server 8080:443 -n argocd &
-argocd login localhost:8080 --username admin --password <password> --insecure
+argocd login localhost:8080 --username admin --password PASSWORD --insecure
 ```
 
 ### App Management
@@ -349,15 +351,15 @@ argocd login localhost:8080 --username admin --password <password> --insecure
 | Command | Description |
 |---------|-------------|
 | `argocd app list` | List all apps |
-| `argocd app get <name>` | App details and health |
+| `argocd app get NAME` | App details and health |
 | `argocd app create ...` | Create application |
-| `argocd app sync <name>` | Sync (deploy) app |
-| `argocd app diff <name>` | Show diff vs live state |
-| `argocd app history <name>` | Revision history |
-| `argocd app rollback <name> <id>` | Rollback to revision |
-| `argocd app delete <name>` | Delete app |
-| `argocd app set <name> ...` | Update app settings |
-| `argocd app logs <name>` | App pod logs |
+| `argocd app sync NAME` | Sync (deploy) app |
+| `argocd app diff NAME` | Show diff vs live state |
+| `argocd app history NAME` | Revision history |
+| `argocd app rollback NAME ID` | Rollback to revision |
+| `argocd app delete NAME` | Delete app |
+| `argocd app set NAME ...` | Update app settings |
+| `argocd app logs NAME` | App pod logs |
 
 ```bash
 # Create app (CLI)
@@ -380,16 +382,16 @@ argocd app create podinfo \
   --helm-set replicaCount=2
 
 # Sync with force (replace conflicts)
-argocd app sync <name> --force
+argocd app sync NAME --force
 
 # Sync specific resources
-argocd app sync <name> --resource apps:Deployment:my-app
+argocd app sync NAME --resource apps:Deployment:my-app
 
 # Hard refresh (ignore cache)
-argocd app get <name> --hard-refresh
+argocd app get NAME --hard-refresh
 
 # Terminate running sync
-argocd app terminate-op <name>
+argocd app terminate-op NAME
 ```
 
 ### Server & Cluster Management
@@ -399,17 +401,17 @@ argocd app terminate-op <name>
 argocd cluster list
 
 # Add cluster
-argocd cluster add <context-name>
+argocd cluster add CONTEXT_NAME
 
 # Remove cluster
-argocd cluster rm <server-url>
+argocd cluster rm SERVER_URL
 
 # List repos
 argocd repo list
 
 # Add repo
 argocd repo add https://github.com/my-org/my-app.git \
-  --username git --password <token>
+  --username git --password TOKEN
 
 # Add private Helm repo
 argocd repo add https://charts.example.com \
@@ -418,8 +420,8 @@ argocd repo add https://charts.example.com \
 
 # Change admin password
 argocd account update-password \
-  --current-password <old> \
-  --new-password <new>
+  --current-password OLD \
+  --new-password NEW
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

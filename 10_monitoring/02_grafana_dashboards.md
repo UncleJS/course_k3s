@@ -371,10 +371,13 @@ spec:
 
 Reference an existing Kubernetes Secret from the Helm values instead of writing the password into the values file:
 
+If you followed lesson 01, this Secret already exists and the command below skips it:
+
 ```bash
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 ```
 
 ```yaml

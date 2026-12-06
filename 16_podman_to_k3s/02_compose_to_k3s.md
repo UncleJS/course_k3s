@@ -653,7 +653,7 @@ metadata:
   namespace: taskr
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    cert-manager.io/cluster-issuer: letsencrypt
+    cert-manager.io/cluster-issuer: letsencrypt-staging   # Module 07; host must be a real domain you control
 spec:
   ingressClassName: traefik
   rules:
@@ -694,7 +694,7 @@ spec:
     secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
 
-> **TLS note:** the bundled Traefik has no ACME `certResolver` configured. Let cert-manager issue the certificate (a `Certificate` with `secretName: taskr-tls` from your `letsencrypt` ClusterIssuer, see Module 07) and reference that Secret from the IngressRoute.
+> **TLS note:** the bundled Traefik has no ACME `certResolver` configured. Let cert-manager issue the certificate (a `Certificate` with `secretName: taskr-tls` from your `letsencrypt-staging` ClusterIssuer, see Module 07) and reference that Secret from the IngressRoute. Let's Encrypt only issues for a real domain you control, so replace `taskr.example.com`.
 
 **This replaces Compose's typical reverse-proxy service** (Caddy, nginx, Traefik as a service): TLS termination, host-based routing, rate limiting, and authentication middleware are all handled by the cluster ingress controller.
 
@@ -799,7 +799,7 @@ spec:
 > **HPA requires metrics-server** to be running. k3s bundles it by default.
 > ```bash
 > kubectl top pods -n taskr          # confirm metrics-server is working
-> kubectl get hpa -n taskr -w        # watch HPA in real time
+> kubectl get hpa -n taskr -w        # watch HPA in real time (last line; Ctrl-C to stop)
 > ```
 
 **HPA + RollingUpdate together:**
@@ -1066,10 +1066,17 @@ sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kom
 sudo curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 \
   -o /usr/local/bin/yq && sudo chmod +x /usr/local/bin/yq
 
+# podman-compose is not in the RHEL 10 / Rocky 10 base repos; it comes from EPEL
+sudo dnf install -y epel-release      # on RHEL proper, see https://docs.fedoraproject.org/en-US/epel/
+sudo dnf install -y podman-compose
+
 # ── Part 1: Run the Compose app with podman-compose ────────────────────────
-podman-compose -f labs/podman-compose-example.yml up -d
-podman-compose -f labs/podman-compose-example.yml ps
-podman-compose -f labs/podman-compose-example.yml down
+# -p taskr pins the project name, so the volumes are taskr_pgdata / taskr_redisdata.
+# Caddy publishes 8080/8443: rootless Podman cannot bind 80/443, and Traefik holds them.
+podman-compose -p taskr -f labs/podman-compose-example.yml up -d
+podman-compose -p taskr -f labs/podman-compose-example.yml ps
+curl -s http://localhost:8080/ | head -5
+podman-compose -p taskr -f labs/podman-compose-example.yml down
 
 # ── Part 2: Auto-convert with kompose ─────────────────────────────────────
 yq eval 'explode(.)' labs/podman-compose-example.yml > /tmp/flat.yml
@@ -1078,23 +1085,15 @@ kompose convert -f /tmp/flat.yml --out /tmp/kompose-out/
 echo "=== kompose output ===" && ls /tmp/kompose-out/
 
 # ── Part 3: Apply the hand-crafted production manifest ─────────────────────
-# Review the manifest before applying
-less labs/compose-to-k3s.yaml
-
-# Before you apply, note two things in this file:
-# - It ends with a cert-manager Certificate. Install cert-manager and a
-#   ClusterIssuer named "letsencrypt" first (Module 07), or delete that
-#   last document; otherwise `kubectl apply` fails on the Certificate.
-# - ghcr.io/myorg/taskr-web is a placeholder. Replace it with an image you
-#   built and pushed, or the web pods stay in ImagePullBackOff and the
-#   wait below times out.
-
-# Create the pull secret (update values for your registry)
-# kubectl create secret docker-registry ghcr-creds \
-#   --docker-server=ghcr.io \
-#   --docker-username=myorg \
-#   --docker-password=<PAT> \
-#   -n taskr
+# Review the manifest before applying (open it in another terminal with
+# `less labs/compose-to-k3s.yaml`; a pager here would stop the paste).
+# Note two things in this file:
+# - It ends with a cert-manager Certificate that uses the
+#   "letsencrypt-staging" ClusterIssuer from Module 07. taskr.example.com is
+#   a placeholder: the Certificate stays Pending unless you change it to a
+#   real domain you control. The rest of the stack works without it.
+# - The web container is the public podinfo demo image, standing in for
+#   your own taskr-web image.
 
 kubectl apply -f labs/compose-to-k3s.yaml
 kubectl get all -n taskr
@@ -1119,7 +1118,7 @@ kubectl kustomize labs/ 2>/dev/null || echo "No kustomization.yaml in labs/ — 
 
 # Trigger an image update (simulated with same tag — will update env)
 kubectl set env deployment/web -n taskr DEBUG=true
-kubectl rollout status deployment/web -n taskr
+kubectl rollout status deployment/web -n taskr --timeout=180s
 
 # Undo the rollout
 kubectl rollout undo deployment/web -n taskr

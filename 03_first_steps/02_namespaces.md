@@ -748,6 +748,7 @@ This means your namespace boundary is also your team/environment/application bou
 
 ```bash
 # Fix stuck namespace (last resort: remove the namespace finalizer).
+# Needs jq: sudo dnf install -y jq
 # spec.finalizers can only be changed through the /finalize subresource.
 # First look for the resources that are blocking deletion and fix those.
 kubectl get namespace stuck-ns -o json \

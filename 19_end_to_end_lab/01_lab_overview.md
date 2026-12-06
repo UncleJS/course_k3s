@@ -147,7 +147,8 @@ On a public cluster with a real DNS name, swap `lab-ca` for the Let's Encrypt is
 ### Cluster
 
 - A k3s v1.35 or later cluster (single node is fine) with the default **Traefik**, **ServiceLB** and **local-path** add-ons enabled ([Module 02](../02_installation/01_single_node_quickstart.md)).
-- At least **2 vCPU and 4 GB RAM** free: kube-prometheus-stack alone needs about 1.5 GB.
+- About **2 vCPU and 2.5 GB RAM** free for this lab: kube-prometheus-stack alone needs about 1.5 GB, plus cert-manager, Flux and podinfo. On the course's 4 GB node that only fits if the cluster runs little else.
+- **Remove Rancher before you start** if you installed it in [Module 18](../18_rancher/01_rancher_overview.md). Upstream lists **4 vCPU and 16 GB RAM** as the smallest node size for Rancher on K3s ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)); next to this lab on a 4 GB node it causes OOMKilled and evicted pods. Use the [Module 18 uninstall script](../18_rancher/02_install_rancher_on_k3s.md#uninstall-ranchersh), not a manual `helm uninstall`. If memory is still tight, remove Velero (Module 13) as well. Check with `free -h` and `kubectl top nodes`.
 - Ports **80** and **443** on the node reachable from your workstation.
 
 ### Tools on your workstation
@@ -156,7 +157,8 @@ On a public cluster with a real DNS name, swap `lab-ca` for the Let's Encrypt is
 |---|---|
 | `kubectl` | Everything ([Module 03](../03_first_steps/01_kubectl_basics.md)) |
 | `helm` 3.x or 4.x | Installs kube-prometheus-stack ([Module 08](../08_helm/01_helm_basics.md)) |
-| `git` and a Git hosting account | Your app repository for Flux (GitHub, GitLab, Gitea, ...) |
+| `git` and a Git hosting account | Your app repository for Flux (GitHub, GitLab, Gitea, ...). Install with `sudo dnf install -y git` and set `git config --global user.name` / `user.email`, or `git commit` fails |
+| `gh` CLI (optional) | Creates the GitHub repo in Lesson 04 ([install for RHEL](https://github.com/cli/cli/blob/trunk/docs/install_linux.md), then `gh auth login`). Deleting the repo in Lesson 06 also needs `gh auth refresh -s delete_repo`. Without `gh`, create the repo in the web UI; Lesson 04 shows both paths |
 | `curl`, `openssl` | Testing HTTPS and inspecting certificates |
 | `flux` CLI (optional) | Nicer status output and `flux reconcile`; every step also works with `kubectl` |
 
@@ -206,7 +208,7 @@ The lab files use `podinfo.192.168.1.10.sslip.io` as a placeholder, marked `← 
 
 The split matters. `platform-issuers.yaml` is **platform** configuration that a cluster admin owns, shared by every app. Everything under `app/` belongs to the **app team** and lives in the app's Git repository, monitoring included.
 
-All commands in this module assume you are in the root of the course checkout.
+Lessons 01-03 start in the root of the course checkout. Lesson 03 saves that path as `COURSE` before it changes to `~/k3s-e2e-lab`; later lessons use `"$COURSE"/19_end_to_end_lab/...` for the course files.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

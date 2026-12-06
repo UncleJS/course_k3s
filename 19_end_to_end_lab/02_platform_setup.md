@@ -42,7 +42,13 @@ flowchart LR
     FX --> APP
 ```
 
-If you already did Modules 07, 10 and 11 on this cluster, check the versions and skip the steps you have.
+If you already did Modules 07, 10 and 11 on this cluster, check the versions and skip the steps you have. Do not re-apply a component that is already installed another way: `kubectl apply` of `cert-manager.yaml` over a Helm-installed cert-manager, or of Flux's `install.yaml` over a bootstrapped Flux, causes ownership conflicts. This block shows what is already there:
+
+```bash
+kubectl get deploy -n cert-manager cert-manager 2>/dev/null && helm list -n cert-manager
+helm list -n monitoring 2>/dev/null | grep kube-prometheus-stack
+kubectl get deploy -n flux-system 2>/dev/null && kubectl get gitrepository -n flux-system 2>/dev/null
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -76,9 +82,9 @@ sudo grep -rs disable-network-policy /etc/rancher/k3s/config.yaml /etc/rancher/k
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 
 # Wait for the three deployments, the webhook especially
-kubectl -n cert-manager rollout status deploy/cert-manager
-kubectl -n cert-manager rollout status deploy/cert-manager-webhook
-kubectl -n cert-manager rollout status deploy/cert-manager-cainjector
+kubectl -n cert-manager rollout status deploy/cert-manager --timeout=180s
+kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=180s
+kubectl -n cert-manager rollout status deploy/cert-manager-cainjector --timeout=180s
 ```
 
 > **Why wait?** Creating an `Issuer` or `Certificate` before the webhook is ready fails with `failed calling webhook "webhook.cert-manager.io"`. This is the most common first error with cert-manager.
@@ -139,7 +145,7 @@ Use the values file from Module 10. It is tuned for small k3s clusters, and two 
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 
-kubectl create namespace monitoring
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n monitoring create secret generic grafana-admin \
   --from-literal=admin-user=admin \
   --from-literal=admin-password="$(openssl rand -base64 24)"
@@ -150,18 +156,22 @@ helm install kube-prometheus-stack \
   --version 94.5.0 \
   --values 10_monitoring/labs/prometheus-values.yaml
 
-kubectl -n monitoring get pods -w      # wait until all are Running (2-4 minutes)
+# Wait until all pods are Ready (2-4 minutes)
+kubectl -n monitoring wait --for=condition=Ready pods --all --timeout=600s
+kubectl -n monitoring get pods
 ```
 
-Open the UIs in separate terminals; you need them again in Lesson 05:
+Open the UIs; you need them again in Lessons 05 and 06. Each `port-forward` runs until you stop it, so either run each line in its own terminal, or paste this block to run all three in the background (they stop when you close the terminal):
 
 ```bash
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null 2>&1 &
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80 >/dev/null 2>&1 &
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093 >/dev/null 2>&1 &
+sleep 3; curl -fs -o /dev/null http://localhost:9090/-/ready && echo "Prometheus reachable"
 
 # Grafana password
 kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
+# Stop the port-forwards later with: kill %1 %2 %3   (or: pkill -f "kubectl port-forward")
 ```
 
 > **Installed the chart without the course values?** Then Prometheus only selects objects labelled `release: kube-prometheus-stack`. The lab's `ServiceMonitor` and `PrometheusRule` carry that label for this reason, but the dashboard sidecar may watch a different namespace. Check with `helm get values kube-prometheus-stack -n monitoring -a | grep -A4 'dashboards:'`.
@@ -176,6 +186,7 @@ This lab installs the Flux controllers directly and adds the sync objects by han
 
 ```bash
 kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
+kubectl -n flux-system wait --for=condition=Available deploy --all --timeout=180s
 
 kubectl -n flux-system get deploy
 # NAME                          READY
@@ -185,9 +196,10 @@ kubectl -n flux-system get deploy
 # source-controller             1/1
 ```
 
-With the optional `flux` CLI:
+With the optional `flux` CLI. Install it first if you do not have it (the [upstream script](https://fluxcd.io/flux/installation/#install-the-flux-cli) puts it in `/usr/local/bin`):
 
 ```bash
+command -v flux >/dev/null || curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash   # matches the controllers
 flux check
 # ✔ all checks passed
 ```

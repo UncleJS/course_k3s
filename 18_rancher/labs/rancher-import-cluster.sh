@@ -221,6 +221,13 @@ preflight() {
       local node_count
       node_count=$(KUBECONFIG="$DOWNSTREAM_KUBECONFIG" kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')
       success "Downstream cluster: reachable — $node_count node(s)"
+      # 4b. Refuse to import the management cluster into itself: applying the
+      #     import manifest there rewrites Rancher's own cattle-system agent.
+      if KUBECONFIG="$DOWNSTREAM_KUBECONFIG" kubectl -n cattle-system get deploy rancher \
+          --request-timeout=10s &>/dev/null; then
+        error "The --kubeconfig cluster runs Rancher itself (cattle-system/rancher): that is the management cluster, not a downstream cluster"
+        errors=$((errors + 1))
+      fi
     else
       error "Cannot reach downstream cluster using kubeconfig: $DOWNSTREAM_KUBECONFIG"
       errors=$((errors + 1))

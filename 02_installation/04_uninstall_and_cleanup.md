@@ -42,6 +42,8 @@
 
 ## When to Uninstall
 
+> **Read this lesson; don't run its uninstall steps on your course VM.** Module 03 onward needs the cluster you built in [Lesson 01](01_single_node_quickstart.md). Every block that deletes something is marked with a warning before it. If you want to practise, use a separate throwaway VM, or reinstall with [Lesson 01](01_single_node_quickstart.md) Option A before you start Module 03.
+
 Typical cases:
 
 - Rebuilding a node from scratch
@@ -69,15 +71,7 @@ Use this quick pre-flight checklist:
 mkdir -p ~/k3s-backup
 cp ~/.kube/config ~/k3s-backup/kubeconfig-$(date +%F-%H%M%S)
 
-# 3) Back up the datastore and the token (server nodes)
-#    Embedded etcd (--cluster-init): take a snapshot first
-sudo k3s etcd-snapshot save --name pre-uninstall-$(date +%F-%H%M%S)
-#    Copy the whole db folder off the node: it holds the SQLite database (default
-#    single server; etcd-snapshot fails there) and the etcd snapshots/ folder.
-#    For SQLite, stop k3s first so the copy is consistent
-#    (sudo systemctl stop k3s), and start it again after the copy so the
-#    checks in step 6 work (sudo systemctl start k3s).
-sudo cp -a /var/lib/rancher/k3s/server/db ~/k3s-backup/db-$(date +%F-%H%M%S)
+# 3) Back up the token (server nodes)
 sudo cp /var/lib/rancher/k3s/server/token ~/k3s-backup/token
 
 # 4) Back up local-path PV data — the uninstall script DELETES it
@@ -88,6 +82,23 @@ hostname
 
 # 6) Confirm no critical workloads are running
 kubectl get pods -A --field-selector=status.phase=Running
+```
+
+Then back up the datastore. Run the block that matches your cluster. **Choose ONE.**
+
+**Default single server (SQLite).** `etcd-snapshot` doesn't work here. Stop k3s so the copy is consistent, copy the whole `db` folder, then start k3s again:
+
+```bash
+sudo systemctl stop k3s
+sudo cp -a /var/lib/rancher/k3s/server/db ~/k3s-backup/db-$(date +%F-%H%M%S)
+sudo systemctl start k3s
+```
+
+**etcd (HA) only** (clusters started with `--cluster-init`). On a single SQLite node, use the block above instead:
+
+```bash
+sudo /usr/local/bin/k3s etcd-snapshot save --name pre-uninstall-$(date +%F-%H%M%S)
+sudo cp -a /var/lib/rancher/k3s/server/db/snapshots ~/k3s-backup/snapshots-$(date +%F-%H%M%S)
 ```
 
 If this node is part of a multi-node cluster, drain and delete nodes from the API before uninstalling binaries.
@@ -175,6 +186,8 @@ This is why the uninstall scripts are more thorough than simply stopping the sys
 
 ## Uninstall a Single-Node Server
 
+> **Warning: this destroys the cluster on this host, with no undo.** It deletes the datastore, certificates, images and local-path volume data. Run it only ON THE SERVER YOU MEAN TO REMOVE, after the [backups](#before-you-uninstall). Not on your course VM unless you are finished with the course or about to reinstall.
+
 ```bash
 # Stops service and removes k3s server data from this host
 sudo /usr/local/bin/k3s-uninstall.sh
@@ -197,20 +210,26 @@ The server uninstall script performs these actions:
 
 ## Uninstall an Agent Node
 
-```bash
-# Stops service and removes k3s agent data from this host
-sudo /usr/local/bin/k3s-agent-uninstall.sh
-```
-
-For joined worker nodes, do this before running the uninstall script:
+For joined worker nodes, first remove the node from the cluster. Run this **on the server** (or wherever your kubeconfig works):
 
 ```bash
 # From a control-plane context
-kubectl drain <agent-node-name> --ignore-daemonsets --delete-emptydir-data
-kubectl delete node <agent-node-name>
+AGENT_NODE="REPLACE_ME"   # the node name from: kubectl get nodes
+if [ "$AGENT_NODE" = REPLACE_ME ]; then
+  echo "Set AGENT_NODE first"
+else
+  kubectl drain "$AGENT_NODE" --ignore-daemonsets --delete-emptydir-data
+  kubectl delete node "$AGENT_NODE"
+fi
 ```
 
-Then run the agent uninstall command on that agent host.
+> **Warning: run this ON THE AGENT HOST you are removing, never on a server.** On a host that also runs the k3s server, the agent uninstall script first runs `k3s-killall.sh`, which stops the server too. The guard line stops the block on a server.
+
+```bash
+# Stops service and removes k3s agent data from this host
+( systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on the agent host"; exit 1; }
+  sudo /usr/local/bin/k3s-agent-uninstall.sh )
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -242,6 +261,8 @@ Recommended order in HA clusters:
 - Remove agents first (avoids workload disruption)
 - Remove non-final servers next (reduces quorum disruption)
 - Remove final server last (keeps control plane available longest)
+
+> **Warning: this tears down every node of the cluster, with no undo.** The node names below (`agent-01`, `server-02`) are examples: run each step by hand with your own names rather than pasting the block.
 
 ```bash
 # Step 1: List all nodes to understand the topology
@@ -324,8 +345,13 @@ Data in PersistentVolumes provisioned by `local-path-provisioner` is stored unde
 sudo ls /var/lib/rancher/k3s/storage/
 
 # Copy a specific PV's data before uninstall
-sudo mkdir -p /backup
-sudo cp -a "/var/lib/rancher/k3s/storage/pvc-<uid>_<namespace>_<pvc-name>/" /backup/
+PV_DIR="REPLACE_ME"   # a directory name from the list above, e.g. pvc-1234..._default_my-data
+if [ "$PV_DIR" = REPLACE_ME ]; then
+  echo "Set PV_DIR first"
+else
+  sudo mkdir -p /backup
+  sudo cp -a "/var/lib/rancher/k3s/storage/${PV_DIR}/" /backup/
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -335,6 +361,8 @@ sudo cp -a "/var/lib/rancher/k3s/storage/pvc-<uid>_<namespace>_<pvc-name>/" /bac
 ## Manual / Partial Cleanup
 
 Use this when uninstall scripts are missing or failed mid-way.
+
+> **Warning: this deletes all k3s state, config and volume data on this host, with no undo.** Run it only on a host you are removing k3s from, after the [backups](#before-you-uninstall).
 
 ```bash
 # Stop services
@@ -559,17 +587,22 @@ If you reinstall with different CIDRs (e.g., changing from `10.42.0.0/16` to `17
 
 ```bash
 # 1. Verify clean state
-ls /etc/rancher/k3s    # must not exist
-ls /var/lib/rancher/k3s # must not exist
+sudo ls /etc/rancher/k3s     # must not exist
+sudo ls /var/lib/rancher/k3s # must not exist
 ip link show cni0      # must not exist
 ip link show flannel.1 # must not exist
 
 # 2. Verify kernel requirements
 uname -r              # 4.15+
 stat -fc %T /sys/fs/cgroup/  # must print cgroup2fs (k3s v1.35+ needs cgroup v2)
+```
 
+Then reinstall in its own step, after checking the [firewall rules](01_single_node_quickstart.md#firewall-and-kernel-modules-before-the-first-install) are still in place. The guard stops it if k3s is still installed:
+
+```bash
 # 3. Reinstall
-curl -sfL https://get.k3s.io | sh -
+( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is still installed: uninstall first"; exit 1; }
+  curl -sfL https://get.k3s.io | sh - )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -597,20 +630,23 @@ If you are repurposing the host for non-k3s tasks:
 
 ## Lab Script
 
-Use the companion script to automate uninstall and cleanup with safety checks:
+Use the companion script to automate uninstall and cleanup with safety checks. It lives in this course's repository, so get a copy first:
 
 ```bash
-# Run with prompt
-sudo ./labs/uninstall.sh
-
-# Run without prompt
-sudo ./labs/uninstall.sh --force
-
-# Force mode selection
-sudo ./labs/uninstall.sh --mode server
-sudo ./labs/uninstall.sh --mode agent
-sudo ./labs/uninstall.sh --mode manual
+sudo dnf install -y git        # Ubuntu/Debian: sudo apt-get install -y git
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s/02_installation
 ```
+
+> **Warning: the script uninstalls k3s from this host, with no undo.** The lines below are **alternatives, not a sequence: run ONE**, by typing it, not pasting. The script asks for confirmation unless you pass `--force`; a pasted block would feed the next line to that prompt.
+
+| Goal | Command (choose ONE) |
+|------|----------------------|
+| Run with a confirmation prompt (recommended) | `sudo ./labs/uninstall.sh` |
+| Run without a prompt | `sudo ./labs/uninstall.sh --force` |
+| Force the server mode | `sudo ./labs/uninstall.sh --mode server` |
+| Force the agent mode | `sudo ./labs/uninstall.sh --mode agent` |
+| Manual cleanup mode | `sudo ./labs/uninstall.sh --mode manual` |
 
 Script path: `02_installation/labs/uninstall.sh`
 

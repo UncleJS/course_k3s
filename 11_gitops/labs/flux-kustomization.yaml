@@ -3,12 +3,27 @@
 #
 # Prerequisites:
 #   - Flux v2 bootstrapped (see Lesson 02)
-#   - Update the GitRepository URL to point to your actual repo
 #
-# This file contains three Flux resources:
-#   1. GitRepository — source for your own application repo
-#   2. Kustomization — deploys from clusters/my-cluster/ path in that repo
+# Works as-is: the GitRepository points at the public podinfo repo, so no
+# credentials or edits are needed. To use your own repo later, change url/ref,
+# path and the health check, and add a secretRef if the repo is private (the
+# repo "flux bootstrap" creates is private; its credentials are in the
+# "flux-system" Secret in the flux-system namespace).
+#
+# This file contains these resources:
+#   0. Namespace — target namespace for the Kustomization below
+#   1. GitRepository — the public podinfo repo
+#   2. Kustomization — deploys podinfo's ./kustomize path into podinfo-kustomize
 #   3. HelmRepository + HelmRelease — deploys podinfo via Helm (self-contained example)
+
+# ==============================================================================
+# 0. NAMESPACE — Flux does not create a Kustomization's targetNamespace
+# ==============================================================================
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podinfo-kustomize
 
 # ==============================================================================
 # 1. GITREPOSITORY — points to your application Git repository
@@ -19,7 +34,7 @@
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: my-cluster-repo
+  name: podinfo-repo
   namespace: flux-system
 spec:
   # ---- How often to poll Git for changes ----
@@ -27,18 +42,21 @@ spec:
   interval: 1m
 
   # ---- Repository URL ----
-  # Replace with your actual repository URL
-  url: https://github.com/PLACEHOLDER_ORG/PLACEHOLDER_REPO
+  # Public repo, so no credentials. Replace with your own repo later.
+  url: https://github.com/stefanprodan/podinfo
 
   # ---- Which branch / tag / commit to track ----
   ref:
-    branch: main
+    semver: ">=6.17.0 <7.0.0"   # latest 6.x release tag
+    # branch: main         # track a branch
     # tag: v1.2.3          # pin to a specific tag
     # commit: abc123def    # pin to a specific commit SHA (immutable)
-    # semver: ">=1.0.0"    # track latest tag matching semver range
 
   # ---- Authentication for private repos ----
-  # Uncomment and create the referenced Secret:
+  # For the private repo that flux bootstrap created, reuse its Secret:
+  #   secretRef:
+  #     name: flux-system
+  # For another private repo, uncomment and create the referenced Secret:
   #   kubectl create secret generic flux-git-auth \
   #     --from-literal=username=git \
   #     --from-literal=password=ghp_xxxxx \
@@ -63,7 +81,7 @@ spec:
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: my-cluster-apps
+  name: podinfo-kustomize
   namespace: flux-system
 spec:
   # ---- How often to re-apply (even if no Git changes) ----
@@ -71,7 +89,7 @@ spec:
 
   # ---- Path within the GitRepository to apply ----
   # The path should contain a kustomization.yaml or plain YAML manifests
-  path: ./clusters/my-cluster
+  path: ./kustomize
 
   # ---- Whether to delete resources that are removed from Git ----
   # IMPORTANT: set to true for true GitOps behavior
@@ -80,19 +98,20 @@ spec:
   # ---- Source reference ----
   sourceRef:
     kind: GitRepository
-    name: my-cluster-repo
+    name: podinfo-repo
     namespace: flux-system   # can reference a source in another namespace
 
   # ---- Target namespace (overrides namespace in manifests) ----
-  # targetNamespace: production  # uncomment to force all resources into one namespace
+  # Keeps this copy of podinfo apart from the HelmRelease below (same names)
+  targetNamespace: podinfo-kustomize
 
   # ---- Health checks — Flux waits for these to become healthy ----
-  # my-app must be a Deployment created by the path above; adjust or remove for your repo
+  # The podinfo Deployment created by ./kustomize; adjust for your own repo
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment
-      name: my-app
-      namespace: default
+      name: podinfo
+      namespace: podinfo-kustomize
 
   # ---- Timeout for the apply + health check ----
   timeout: 3m

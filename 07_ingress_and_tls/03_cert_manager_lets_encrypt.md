@@ -21,6 +21,7 @@
 - [Certificate Renewal](#certificate-renewal)
 - [Troubleshooting Certificates](#troubleshooting-certificates)
   - [Common Issues](#common-issues)
+- [Private CA for Lab Clusters (No Public Domain)](#private-ca-for-lab-clusters-no-public-domain)
 - [Lab](#lab)
 - [Further Reading](#further-reading)
 
@@ -70,11 +71,17 @@ cert-manager extends Kubernetes with certificate-related Custom Resource Definit
 
 ## Installing cert-manager
 
-```bash
-# Method 1: kubectl (official manifests)
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml   # newer releases: https://github.com/cert-manager/cert-manager/releases
+There are two install methods. **Choose ONE**; running both makes the second fail on resources the first already created.
 
-# Method 2: Helm (recommended for production)
+**Method 1 (choose ONE): kubectl with the official manifests.** Use this in this module.
+
+```bash
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml   # newer releases: https://github.com/cert-manager/cert-manager/releases
+```
+
+**Method 2 (choose ONE): Helm (recommended for production).** Helm is installed in [Module 08](../08_helm/01_helm_basics.md), so skip this method for now unless you already have it.
+
+```bash
 helm repo add jetstack https://charts.jetstack.io
 helm repo update
 
@@ -84,6 +91,13 @@ helm install cert-manager jetstack/cert-manager \
   --version v1.21.3 \
   --set crds.enabled=true \
   --set global.leaderElection.namespace=cert-manager
+```
+
+Then, whichever method you used:
+
+```bash
+# Wait until all three deployments (incl. the webhook) are ready
+kubectl wait --for=condition=Available deploy --all -n cert-manager --timeout=180s
 
 # Verify installation
 kubectl get pods -n cert-manager
@@ -93,7 +107,7 @@ kubectl get pods -n cert-manager
 # cert-manager-webhook-xxxx                 1/1     Running
 ```
 
-> Wait for all three pods to be `Running` before creating issuers.
+> Wait for all three pods to be `Running` before creating issuers; otherwise the apply fails with `failed calling webhook "webhook.cert-manager.io"`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -101,7 +115,11 @@ kubectl get pods -n cert-manager
 
 ## ClusterIssuers: Let's Encrypt Staging and Production
 
+> **Let's Encrypt needs a real, public domain.** HTTP-01 only works when the domain's DNS points to a public IP and Let's Encrypt can reach port 80 there from the internet. DNS-01 needs a real domain whose DNS you can edit through an API. A lab VM on a private `192.168.x.x` address with `myapp.example.com` meets neither, so its certificates stay `READY False` forever. Without a public domain, use the [private CA path](#private-ca-for-lab-clusters-no-public-domain) instead.
+
 Always test with the **staging** issuer first — Let's Encrypt production has strict rate limits (50 certificates per registered domain per week, plus a separate limit of 5 duplicate certificates per week).
+
+> **Email:** Let's Encrypt rejects `example.com` addresses (`invalidContact: contact email has forbidden domain`), and the ClusterIssuer then stays `Ready=False`. Use your own address, or delete the `email:` line (it is optional). Let's Encrypt no longer sends expiry reminder emails, so the address is only used for account contact.
 
 ```yaml
 # Staging — use for testing, certificate is NOT trusted by browsers
@@ -140,7 +158,14 @@ spec:
 ```
 
 ```bash
-kubectl apply -f labs/cert-manager-issuer.yaml
+# Put your real email address into the lab file first
+LE_EMAIL="REPLACE_ME"
+if [ "$LE_EMAIL" = REPLACE_ME ]; then
+  echo "set LE_EMAIL first"
+else
+  sed -i "s/you@example.com/$LE_EMAIL/g" labs/cert-manager-issuer.yaml
+  kubectl apply -f labs/cert-manager-issuer.yaml
+fi
 
 # Verify
 kubectl get clusterissuer
@@ -204,7 +229,7 @@ If the challenge fails, check: (1) port 80 is open in your firewall, (2) DNS res
 
 ## DNS-01 Challenge
 
-The DNS-01 challenge proves domain ownership by creating a DNS TXT record. It works even if port 80 is not publicly accessible (good for internal/private clusters) and supports wildcard certificates.
+The DNS-01 challenge proves domain ownership by creating a DNS TXT record. It works even if port 80 is not publicly accessible, so it suits internal/private clusters, and it supports wildcard certificates. It still needs a real domain that you own and a DNS provider API token; it cannot issue for `example.com` or `.local` names.
 
 ```yaml
 # Example: DNS-01 with Cloudflare
@@ -407,11 +432,11 @@ kubectl get certificate -A
 kubectl describe certificate myapp-cert | grep -A5 "Renewal Time"
 
 # Force an immediate renewal with the cert-manager CLI (preferred)
-cmctl renew myapp-cert
+cmctl renew myapp-cert -n tls-demo
 # (install cmctl: https://cert-manager.io/docs/reference/cmctl/)
 
 # Alternatively, delete the secret — cert-manager re-issues automatically
-kubectl delete secret myapp-tls
+kubectl delete secret myapp-tls -n tls-demo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -422,15 +447,15 @@ kubectl delete secret myapp-tls
 
 ```bash
 # Step 1: Check certificate status
-kubectl describe certificate myapp-cert
+kubectl describe certificate myapp-cert -n tls-demo
 
-# Step 2: Check ACME Order
-kubectl get orders -A
-kubectl describe order myapp-cert-<hash>
+# Step 2: Check ACME Orders (names are myapp-cert-<hash>)
+kubectl get orders -n tls-demo
+kubectl describe orders -n tls-demo
 
-# Step 3: Check Challenge
-kubectl get challenges -A
-kubectl describe challenge myapp-cert-<hash>-<hash>
+# Step 3: Check Challenges
+kubectl get challenges -n tls-demo
+kubectl describe challenges -n tls-demo
 
 # Step 4: Check cert-manager logs
 kubectl logs -n cert-manager deploy/cert-manager --tail=50 | grep -i error
@@ -453,27 +478,119 @@ curl http://myapp.example.com/.well-known/acme-challenge/test
 
 ---
 
+## Private CA for Lab Clusters (No Public Domain)
+
+Let's Encrypt cannot issue certificates for a VM on a private network without a public domain. cert-manager can instead act as your own small certificate authority: a `selfSigned` issuer creates a CA certificate, and a `CA` ClusterIssuer signs your app certificates with it. Browsers and `curl` don't trust this CA by default, so you pass its certificate to `curl` with `--cacert`. That still checks the chain properly, unlike `-k`.
+
+```bash
+kubectl apply -f - <<'EOF'
+# 1. Bootstrap issuer that can only self-sign
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned
+spec:
+  selfSigned: {}
+---
+# 2. The lab CA certificate, signed by itself
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: lab-ca
+  namespace: cert-manager      # ClusterIssuers read CA secrets from this namespace
+spec:
+  isCA: true
+  commonName: k3s-lab-ca
+  secretName: lab-ca-secret
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned
+    kind: ClusterIssuer
+---
+# 3. ClusterIssuer that signs app certificates with the lab CA
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: lab-ca
+spec:
+  ca:
+    secretName: lab-ca-secret
+EOF
+
+kubectl wait --for=condition=Ready certificate/lab-ca -n cert-manager --timeout=120s
+kubectl wait --for=condition=Ready clusterissuer/lab-ca --timeout=60s
+
+# Save the CA certificate so curl can verify against it
+kubectl get secret lab-ca-secret -n cert-manager \
+  -o jsonpath='{.data.tls\.crt}' | base64 -d > lab-ca.crt
+```
+
+To use it, set `issuerRef.name: lab-ca` in a `Certificate` (or `cert-manager.io/cluster-issuer: lab-ca` on an Ingress). The lab below shows both paths.
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
 ## Lab
 
 See [`labs/cert-manager-issuer.yaml`](labs/cert-manager-issuer.yaml) and [`labs/ingressroute-tls.yaml`](labs/ingressroute-tls.yaml).
 
 ```bash
-# 1. Install cert-manager
+# 1. Install cert-manager and wait for its webhook
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml   # newer releases: https://github.com/cert-manager/cert-manager/releases
+kubectl wait --for=condition=Available deploy --all -n cert-manager --timeout=180s
+```
 
-# 2. Create issuers (edit email address first)
-kubectl apply -f labs/cert-manager-issuer.yaml
+Then **choose ONE** of the two paths.
 
-# 3. Deploy app with TLS IngressRoute
+**Path A (choose ONE): private CA, no public domain needed.** This works on a lab VM. Run it on the k3s node, after the [Private CA](#private-ca-for-lab-clusters-no-public-domain) block above.
+
+```bash
+NODE_IP=$(hostname -I | awk '{print $1}')
+
+# Deploy the app; the Certificate is switched from Let's Encrypt to the lab CA
+sed 's/name: letsencrypt-staging/name: lab-ca/' labs/ingressroute-tls.yaml | kubectl apply -f -
+
+# Wait for the certificate (no -w watch, so the rest of the paste still runs)
+kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=120s
+
+# Verify TLS against the lab CA. --resolve maps the name to the node IP without
+# editing /etc/hosts. No -k: if Traefik served its default cert, this would fail.
+curl -v --resolve myapp.example.com:443:"$NODE_IP" --cacert lab-ca.crt \
+  https://myapp.example.com/ 2>&1 | grep -E "SSL|subject|issuer|HTTP/"
+```
+
+**Path B (choose ONE): Let's Encrypt.** Only if you own a real domain whose DNS points at a public IP of this node, with port 80 reachable from the internet. Replace `myapp.example.com` in `labs/ingressroute-tls.yaml` with that domain first.
+
+```bash
+# Put your real email address into the issuer file, then create the issuers
+LE_EMAIL="REPLACE_ME"
+if [ "$LE_EMAIL" = REPLACE_ME ]; then
+  echo "set LE_EMAIL first"
+else
+  sed -i "s/you@example.com/$LE_EMAIL/g" labs/cert-manager-issuer.yaml
+  kubectl apply -f labs/cert-manager-issuer.yaml
+fi
+
+# Deploy app with TLS IngressRoute
 kubectl apply -f labs/ingressroute-tls.yaml
 
-# 4. Watch certificate issuance
-kubectl get certificate -n tls-demo -w
+# Wait for issuance (HTTP-01 usually takes 30-90 seconds)
+kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=300s
 
-# 5. Verify TLS. The lab uses the staging issuer, whose root CA is not in
-#    your trust store, so certificate verification fails without -k.
-#    -k is expected here; with letsencrypt-prod, drop it.
+# Verify TLS. The staging root CA is not in your trust store, so -k is needed
+# here; check that the issuer line names "(STAGING)", not "TRAEFIK DEFAULT CERT".
+# With letsencrypt-prod, drop -k.
 curl -kv https://myapp.example.com/ 2>&1 | grep -E "SSL|subject|issuer"
+```
+
+Cleanup (both paths):
+
+```bash
+kubectl delete namespace tls-demo
+rm -f lab-ca.crt
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

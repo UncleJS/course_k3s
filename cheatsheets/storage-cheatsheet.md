@@ -28,6 +28,8 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## StorageClass Operations
 
 ```bash
@@ -36,19 +38,19 @@ kubectl get storageclass
 kubectl get sc
 
 # Describe storage class
-kubectl describe sc <name>
+kubectl describe sc NAME
 
 # Get default storage class
 kubectl get sc -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}'
 
 # Set a storage class as default
-kubectl patch sc <name> -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+kubectl patch sc NAME -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
 
 # Remove default annotation
-kubectl patch sc <name> -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+kubectl patch sc NAME -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
 
 # Delete storage class
-kubectl delete sc <name>
+kubectl delete sc NAME
 ```
 
 ```yaml
@@ -93,33 +95,33 @@ kubectl get pv
 kubectl get pv --sort-by=.spec.capacity.storage
 
 # Describe PV
-kubectl describe pv <name>
+kubectl describe pv NAME
 
 # List PVCs
 kubectl get pvc
 kubectl get pvc -A
 
 # Describe PVC
-kubectl describe pvc <name>
+kubectl describe pvc NAME
 
 # Get PVC storage class and status
 kubectl get pvc -o custom-columns='NAME:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,CAPACITY:.status.capacity.storage,SC:.spec.storageClassName'
 
 # Find which PV is bound to a PVC
-kubectl get pv -o jsonpath='{range .items[?(@.spec.claimRef.name=="<pvc-name>")]}{.metadata.name}{"\n"}{end}'
+kubectl get pv -o jsonpath='{range .items[?(@.spec.claimRef.name=="PVC_NAME")]}{.metadata.name}{"\n"}{end}'
 
 # Delete PVC
-kubectl delete pvc <name>
+kubectl delete pvc NAME
 
 # Force delete stuck PVC (remove finalizer). Only when no Pod uses it any more:
 # removing pvc-protection while a Pod still mounts the volume is unsafe
-kubectl patch pvc <name> --type=merge -p '{"metadata":{"finalizers":null}}'
+kubectl patch pvc NAME --type=merge -p '{"metadata":{"finalizers":null}}'
 
 # Delete PV
-kubectl delete pv <name>
+kubectl delete pv NAME
 
 # Change PV reclaim policy
-kubectl patch pv <name> -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl patch pv NAME -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -221,17 +223,17 @@ spec:
 
 ```bash
 # 1. Check StorageClass allows expansion
-kubectl get sc <name> -o jsonpath='{.allowVolumeExpansion}'
+kubectl get sc NAME -o jsonpath='{.allowVolumeExpansion}'
 
 # 2. Patch PVC with new size (must be larger)
-kubectl patch pvc <name> -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'
+kubectl patch pvc NAME -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'
 
-# 3. Monitor resize
-kubectl get pvc <name> -w
-kubectl describe pvc <name> | grep -A5 Conditions
+# 3. Check the resize (repeat until the new size shows; `kubectl get pvc NAME -w` watches until Ctrl-C)
+kubectl get pvc NAME
+kubectl describe pvc NAME | grep -A5 Conditions
 
 # 4. For filesystem resize (may require pod restart)
-kubectl rollout restart deploy/<name>
+kubectl rollout restart deploy/NAME
 
 # Enable expansion on existing StorageClass
 kubectl patch sc longhorn -p '{"allowVolumeExpansion": true}'
@@ -243,21 +245,22 @@ kubectl patch sc longhorn -p '{"allowVolumeExpansion": true}'
 
 ```bash
 # Check what node a PVC is on
-kubectl get pv $(kubectl get pvc <name> -o jsonpath='{.spec.volumeName}') \
+kubectl get pv $(kubectl get pvc NAME -o jsonpath='{.spec.volumeName}') \
   -o jsonpath='{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}'
 
 # Check PVC events
-kubectl describe pvc <name> | tail -20
+kubectl describe pvc NAME | tail -20
 
 # Find pods using a PVC
-kubectl get pods -A -o json | jq -r '.items[] | select(.spec.volumes[]?.persistentVolumeClaim.claimName=="<pvc-name>") | "\(.metadata.namespace)/\(.metadata.name)"'
+# needs jq on the host: sudo dnf install -y jq
+kubectl get pods -A -o json | jq -r '.items[] | select(.spec.volumes[]?.persistentVolumeClaim.claimName=="PVC_NAME") | "\(.metadata.namespace)/\(.metadata.name)"'
 
 # Check volume mounts in pod
-kubectl get pod <name> -o jsonpath='{range .spec.containers[*]}{.name}{"\n"}{range .volumeMounts[*]}  {.name} -> {.mountPath}{"\n"}{end}{end}'
+kubectl get pod NAME -o jsonpath='{range .spec.containers[*]}{.name}{"\n"}{range .volumeMounts[*]}  {.name} -> {.mountPath}{"\n"}{end}{end}'
 
 # Exec into pod and check mount
-kubectl exec -it <pod> -- df -h
-kubectl exec -it <pod> -- ls -la /data
+kubectl exec -it POD -- df -h
+kubectl exec -it POD -- ls -la /data
 
 # Check node disk usage (SSH to node)
 df -h /var/lib/rancher/k3s/storage/
@@ -266,7 +269,7 @@ df -h /var/lib/rancher/k3s/storage/
 ls /var/lib/rancher/k3s/storage/
 
 # Check if PV directory exists on node
-sudo ls -la /var/lib/rancher/k3s/storage/pvc-<uuid>
+sudo ls -la /var/lib/rancher/k3s/storage/pvc-UUID
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -275,20 +278,28 @@ sudo ls -la /var/lib/rancher/k3s/storage/pvc-<uuid>
 
 ### Install
 
+Longhorn needs iSCSI and NFS client tools on every node first:
+`sudo dnf install -y iscsi-initiator-utils nfs-utils && sudo systemctl enable --now iscsid`.
+Install (choose ONE):
+
 ```bash
-# Install via Helm
+# Option A: Helm
 helm repo add longhorn https://charts.longhorn.io
 helm repo update
-helm install longhorn longhorn/longhorn \
+helm install longhorn longhorn/longhorn --version 1.13.0 \
   --namespace longhorn-system \
   --create-namespace \
   --set defaultSettings.defaultReplicaCount=2
+```
 
-# Install via kubectl
+```bash
+# Option B: kubectl
 kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
+```
 
+```bash
 # Check installation
-kubectl get pods -n longhorn-system -w
+kubectl wait --for=condition=Ready pod --all -n longhorn-system --timeout=600s
 kubectl get storageclass
 ```
 
@@ -319,7 +330,7 @@ metadata:
   name: longhorn-ingress
   namespace: longhorn-system
   annotations:
-    # <namespace>-<middleware name>@kubernetescrd
+    # NAMESPACE-<middleware name>@kubernetescrd
     traefik.ingress.kubernetes.io/router.middlewares: longhorn-system-longhorn-auth@kubernetescrd
 spec:
   ingressClassName: traefik
@@ -350,7 +361,7 @@ kubectl get volumes.longhorn.io -n longhorn-system
 kubectl get replicas.longhorn.io -n longhorn-system
 
 # Attach/detach volume
-kubectl get volumes.longhorn.io <name> -n longhorn-system -o yaml
+kubectl get volumes.longhorn.io NAME -n longhorn-system -o yaml
 
 # Configure backup target (S3)
 kubectl edit settings.longhorn.io backup-target -n longhorn-system
@@ -396,7 +407,7 @@ EOF
 | PVC stuck in `Pending` | `WaitForFirstConsumer` binding | SC waits for pod; create pod referencing PVC |
 | PVC stuck in `Pending` | Insufficient disk space | Check node disk with `df -h` |
 | PVC stuck in `Terminating` | Pod still using volume | Delete pod first, then PVC |
-| PVC stuck in `Terminating` | Finalizer not removed | `kubectl patch pvc <name> --type=merge -p '{"metadata":{"finalizers":null}}'` (only if no Pod uses it) |
+| PVC stuck in `Terminating` | Finalizer not removed | `kubectl patch pvc NAME --type=merge -p '{"metadata":{"finalizers":null}}'` (only if no Pod uses it) |
 | Pod stuck in `ContainerCreating` | Volume not mounted | `kubectl describe pod` → check Events for mount errors |
 | `FailedMount` error | PV on wrong node | Check nodeAffinity; delete PVC and let re-provision |
 | Read-only filesystem | App writing to RO mount | Check `readOnlyRootFilesystem` in SecurityContext |

@@ -51,7 +51,7 @@ Helm is:
 - A **chart format** — a package of Kubernetes manifests + templates
 - A **release manager** — tracks what version of a chart is installed where
 
-Helm v3 (current) runs entirely client-side — no Tiller server needed.
+Since Helm 3 (and in Helm 4, the current version), Helm runs entirely client-side — no Tiller server needed.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -187,29 +187,50 @@ helm show readme podinfo/podinfo
 
 ## Installing a Chart
 
-```bash
-# Basic install (release name: my-podinfo; use --generate-name for a random name)
-helm install my-podinfo podinfo/podinfo
+The blocks below are **alternative forms of the same install: choose ONE** to run. They all use the release name `my-podinfo`, so a second `helm install my-podinfo` in the same namespace fails with `cannot re-use a name that is still in use`. To try another form, first run `helm uninstall my-podinfo` (add `-n web` for the namespaced one).
 
-# Install in a specific namespace (create if needed)
+Basic install (choose ONE). Release name `my-podinfo`; use `--generate-name` for a random name:
+
+```bash
+helm install my-podinfo podinfo/podinfo
+```
+
+In a specific namespace, created if needed (choose ONE):
+
+```bash
 helm install my-podinfo podinfo/podinfo \
   --namespace web \
   --create-namespace
+```
 
-# Install a specific chart version
+A specific chart version (choose ONE):
+
+```bash
 helm install my-podinfo podinfo/podinfo \
   --version 6.17.0
+```
 
-# Install with custom values (via --set)
+Custom values via `--set` (choose ONE):
+
+```bash
 helm install my-podinfo podinfo/podinfo \
   --set service.type=NodePort \
   --set replicaCount=3
+```
 
-# Install with a values file
+Custom values from a file (choose ONE). The block writes a small values file first; [Helm Values](#helm-values) explains the format:
+
+```bash
+cat > my-values.yaml <<'EOF'
+replicaCount: 2
+EOF
 helm install my-podinfo podinfo/podinfo \
   --values my-values.yaml
+```
 
-# Dry-run (preview manifests without applying)
+A dry-run is safe to run at any time, because it only previews the manifests and installs nothing:
+
+```bash
 helm install my-podinfo podinfo/podinfo \
   --dry-run --debug | head -100
 ```
@@ -252,6 +273,9 @@ helm history my-podinfo
 ## Upgrading and Rolling Back
 
 ```bash
+# The values-file examples below need my-values.yaml; create it if you skipped that install form
+[ -f my-values.yaml ] || echo "replicaCount: 2" > my-values.yaml
+
 # Upgrade with new values
 helm upgrade my-podinfo podinfo/podinfo \
   --set replicaCount=5

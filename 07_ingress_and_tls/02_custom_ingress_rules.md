@@ -611,8 +611,8 @@ BasicAuth protects routes with username/password credentials stored in an `htpas
 ### Generating Credentials
 
 ```bash
-# Install htpasswd (part of apache2-utils on Debian/Ubuntu)
-sudo apt install apache2-utils
+# Install htpasswd (package httpd-tools on Rocky/RHEL)
+sudo dnf install -y httpd-tools
 
 # Generate a hashed password entry
 htpasswd -nb admin 'MySecretPassword'

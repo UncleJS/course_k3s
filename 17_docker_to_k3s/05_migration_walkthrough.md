@@ -184,9 +184,6 @@ sudo curl -L https://github.com/kubernetes/kompose/releases/download/v1.39.0/kom
   -o /usr/local/bin/kompose
 sudo chmod +x /usr/local/bin/kompose
 
-# Or on macOS
-brew install kompose
-
 # Convert docker-compose.yml to k8s manifests
 kompose convert -f docker-compose.yml -o ./k8s-generated/
 
@@ -364,12 +361,19 @@ imagePullSecrets:
 Never commit plain Kubernetes Secrets to git. Use SealedSecrets (or SOPS) to encrypt them.
 
 ```bash
-# Install SealedSecrets controller in k3s
-kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
+# SealedSecrets controller: already installed with Helm in Module 09.
+# Do NOT apply the upstream controller.yaml on top: it clashes with the Helm
+# release (immutable Deployment selector, broken Helm ownership). Verify it:
+kubectl -n kube-system get deploy sealed-secrets-controller
 
-# Install kubeseal CLI
-brew install kubeseal   # macOS
-# or: https://github.com/bitnami-labs/sealed-secrets/releases
+# kubeseal CLI (skip if you installed it in Module 09)
+# pinned release; newer: https://github.com/bitnami-labs/sealed-secrets/releases
+command -v kubeseal >/dev/null || \
+  curl -fsSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz \
+  | sudo tar -xz -C /usr/local/bin kubeseal
+
+# The overlay folders the sealed files go into (layout: Phase 4)
+mkdir -p k8s/base k8s/overlays/production k8s/overlays/staging
 
 # Create a plain Secret (not committed).
 # Set -n: kubeseal binds the sealed data to this namespace (strict scope),
@@ -550,7 +554,8 @@ spec:
             - containerPort: 6379
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              # --requirepass is set, so authenticate; a bare `redis-cli ping` gets NOAUTH
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
             initialDelaySeconds: 10
             periodSeconds: 10
           volumeMounts:
@@ -718,7 +723,7 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    cert-manager.io/cluster-issuer: letsencrypt   # cert-manager issues the cert (bundled Traefik has no ACME resolver)
+    cert-manager.io/cluster-issuer: letsencrypt-staging   # Module 07 issuer; host must be a real domain you control (bundled Traefik has no ACME resolver)
 spec:
   ingressClassName: traefik
   rules:
@@ -989,9 +994,38 @@ spec:
   replicas: 1   # single replica in staging
 ```
 
+The production overlay mirrors staging, with the production namespace and replica count:
+
+```yaml
+# k8s/overlays/production/kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: taskr
+resources:
+  - ../../base
+  - sealedsecret-taskr.yaml
+patches:
+  - path: patch-web-prod.yaml
+images:
+  - name: ghcr.io/myorg/taskr-web
+    newTag: "1.0.0"    # promote the tag that passed staging
+```
+
+```yaml
+# k8s/overlays/production/patch-web-prod.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: taskr-web
+spec:
+  replicas: 2
+```
+
 ```bash
-# Deploy to staging
-kubectl apply -k k8s/overlays/staging/
+# Deploy to staging (build first: fails early if a file in the layout is missing)
+kubectl kustomize k8s/overlays/staging/ >/dev/null && \
+  kubectl apply -k k8s/overlays/staging/
+kubectl rollout status deployment/taskr-web -n taskr-staging --timeout=180s
 
 # Run smoke tests against staging
 kubectl port-forward svc/taskr-web 8080:3000 -n taskr-staging &
@@ -1001,7 +1035,8 @@ curl -f http://localhost:8080/health
 kill "$PF_PID"
 
 # If staging passes, promote to production
-kubectl apply -k k8s/overlays/production/
+kubectl kustomize k8s/overlays/production/ >/dev/null && \
+  kubectl apply -k k8s/overlays/production/
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1162,6 +1197,8 @@ kubectl exec -n taskr deployment/redis -- \
 
 Before cutting over DNS fully, run a canary: send a small percentage of traffic to k3s while the Docker stack is still live.
 
+> **Illustrative only: read the data warning first.** The Docker stack and k3s each have their own PostgreSQL here. Any real user write that lands on the k3s canary goes into the k3s database only, and the final dump+restore in Step 3 below then **overwrites** it. Send only test traffic (no real users) to the canary host, or put both stacks on one shared database before you split real traffic.
+
 ```mermaid
 flowchart LR
     LB[Load Balancer or DNS weighted] -->|"90%"| A["Docker stack taskr.example.com"]
@@ -1201,7 +1238,7 @@ spec:
 ```bash
 # Step 1: Verify k3s stack is fully healthy
 kubectl get pods -n taskr
-kubectl rollout status deployment/taskr-web -n taskr
+kubectl rollout status deployment/taskr-web -n taskr --timeout=180s
 curl -f https://taskr-canary.example.com/health
 
 # Step 2: Reduce Docker stack to read-only (prevent new writes)
@@ -1226,13 +1263,17 @@ kubectl exec -n taskr postgres-0 -- \
 NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 echo "Update DNS A record for taskr.example.com → $NODE_IP"
 
-# Step 5: Monitor for 15 minutes
-kubectl logs -l app=taskr-web -n taskr --follow &
-LOG_PID=$!
-sleep 900
-kill $LOG_PID
+```
 
-# Step 6 (if all good): Stop Docker stack entirely
+Step 5: monitor for about 15 minutes in a separate terminal (Ctrl-C to stop):
+
+```bash
+kubectl logs -l app=taskr-web -n taskr --follow
+```
+
+Step 6, only once monitoring looks good: stop the Docker stack. `down` without `-v` keeps the Docker volumes for the rollback window.
+
+```bash
 docker compose -f docker-compose.yml down
 ```
 
@@ -1428,12 +1469,40 @@ docker compose -f docker-compose.yml up -d web proxy
 # 3. Revert DNS to Docker host IP
 echo "Revert DNS A record for taskr.example.com → $DOCKER_HOST_IP"
 
-# Phase 7 rollback (post-cutover issues)
-# Docker volumes are untouched — restart Docker stack
-docker compose -f docker-compose.yml up -d
-# Revert DNS
-# Scale k3s to 0 to prevent split-brain
-kubectl scale deployment taskr-web --replicas=0 -n taskr
+```
+
+**Phase 7 rollback (post-cutover issues).**
+
+> **Warning: this loses every write made on k3s since cutover unless you copy it back.** The Docker volumes still hold the data as it was at cutover, not what users wrote afterwards. The block below stops writers on k3s, dumps the k3s database, and restores it into the Docker PostgreSQL before the Docker web tier starts. `PG_CONTAINER` is the Docker Postgres container from Phase 5.
+
+```bash
+# PG_CONTAINER comes from Phase 5; the block stops if it is unset
+if [ -z "${PG_CONTAINER:-}" ]; then
+  echo "set PG_CONTAINER first (see Phase 5)"
+else
+  # 1. Stop writers on k3s (prevents split-brain)
+  kubectl scale deployment taskr-web --replicas=0 -n taskr
+  kubectl wait pod -n taskr -l app=taskr-web --for=delete --timeout=120s
+
+  # 2. Reverse dump: copy the k3s data out
+  kubectl exec -n taskr postgres-0 -- \
+    bash -c 'PGPASSWORD=$POSTGRES_PASSWORD pg_dump -U taskr -d taskr --no-owner --no-acl --clean --if-exists -F plain' \
+    > /tmp/taskr-from-k3s.sql
+  ls -lh /tmp/taskr-from-k3s.sql
+
+  if [ ! -s /tmp/taskr-from-k3s.sql ]; then
+    echo "STOP: the dump is empty; the Docker stack was not started"
+  else
+    # 3. Start only the Docker database, then restore the k3s writes into it
+    docker compose -f docker-compose.yml up -d db
+    timeout 120 sh -c "until docker exec '$PG_CONTAINER' pg_isready -U taskr -d taskr; do sleep 2; done" &&
+    docker exec -i -e PGPASSWORD="$PG_PASSWORD" "$PG_CONTAINER" \
+      psql -U taskr -d taskr --single-transaction < /tmp/taskr-from-k3s.sql &&
+
+    # 4. Start the rest of the Docker stack, then revert DNS to the Docker host
+    docker compose -f docker-compose.yml up -d
+  fi
+fi
 ```
 
 ```mermaid
@@ -1562,15 +1631,22 @@ diff <(kubectl kustomize /tmp/kompose-out/ 2>/dev/null || cat /tmp/kompose-out/*
 # Every object in the file sets `namespace: taskr`, and `kubectl apply -n`
 # refuses a namespace that differs from the file. Rewrite it with sed instead.
 # The second expression renames the Namespace object itself.
+# The file contains no Secret: create the namespace and taskr-secrets first
+# (random values, only if missing).
+kubectl create namespace taskr-staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl get secret taskr-secrets -n taskr-staging >/dev/null 2>&1 || \
+  kubectl create secret generic taskr-secrets -n taskr-staging \
+    --from-literal=postgres-password="$(openssl rand -hex 16)" \
+    --from-literal=redis-password="$(openssl rand -hex 16)" \
+    --from-literal=app-secret-key="$(openssl rand -hex 16)"
+
 sed -e 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' \
     -e '/^kind: Namespace$/,/^---$/ s/^  name: taskr$/  name: taskr-staging/' \
     labs/docker-compose-to-k3s.yaml | kubectl apply -f -
 
-# Watch Pods come up (init containers first)
-kubectl get pods -n taskr-staging -w &
-WATCH_PID=$!
-sleep 60
-kill $WATCH_PID
+# Wait for Pods to come up (init containers first)
+kubectl rollout status statefulset/postgres -n taskr-staging --timeout=180s
+kubectl wait --for=condition=Available deployment --all -n taskr-staging --timeout=180s
 
 # Check all Pods are Running
 kubectl get pods -n taskr-staging

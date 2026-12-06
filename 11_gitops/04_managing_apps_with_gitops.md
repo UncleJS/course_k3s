@@ -169,7 +169,7 @@ spec:
   prune: true
   sourceRef:
     kind: GitRepository
-    name: fleet-infra
+    name: flux-system   # the GitRepository bootstrap created (not the GitHub repo name)
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment
@@ -191,7 +191,7 @@ spec:
   prune: true
   sourceRef:
     kind: GitRepository
-    name: fleet-infra
+    name: flux-system   # the GitRepository bootstrap created (not the GitHub repo name)
   dependsOn:
     - name: infrastructure   # wait for infrastructure to be healthy
   timeout: 5m
@@ -532,7 +532,7 @@ spec:
   interval: 1m
   sourceRef:
     kind: GitRepository
-    name: fleet-infra
+    name: flux-system   # the GitRepository bootstrap created (not the GitHub repo name)
   git:
     checkout:
       ref:
@@ -583,12 +583,15 @@ flowchart LR
 
 ### Install Sealed Secrets controller
 
+If you installed it in [Module 09](../09_security/04_secrets_management.md), it is already there and the install below is skipped.
+
 ```bash
 helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
-helm install sealed-secrets sealed-secrets/sealed-secrets \
-  --namespace kube-system \
-  --version 2.22.0 \
-  --set fullnameOverride=sealed-secrets-controller
+helm status sealed-secrets -n kube-system >/dev/null 2>&1 || \
+  helm install sealed-secrets sealed-secrets/sealed-secrets \
+    --namespace kube-system \
+    --version 2.22.0 \
+    --set fullnameOverride=sealed-secrets-controller
 ```
 
 ### Install kubeseal CLI
@@ -615,7 +618,9 @@ kubectl create secret generic my-db-credentials \
     --format=yaml \
   > my-db-credentials-sealed.yaml
 
-# Step 2: Commit the sealed secret to Git (safe — encrypted)
+# Step 2: Commit the sealed secret to Git (safe — encrypted).
+# Run this inside a clone of your GitOps repo (e.g. git clone of fleet-infra);
+# install git first if needed: sudo dnf install -y git
 git add my-db-credentials-sealed.yaml
 git commit -m "Add DB credentials for production"
 git push

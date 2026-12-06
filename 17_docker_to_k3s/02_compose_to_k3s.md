@@ -895,12 +895,21 @@ echo "=== Kompose output ===" && ls /tmp/kompose-out/
 
 # ── Part 3: Apply the hand-crafted production manifest ─────────────────────
 # ghcr.io/myorg/taskr-web is a placeholder: swap in an image you can pull, or the
-# web pods stay in ImagePullBackOff. For a private registry, create the pull secret
-# the manifest references first:
-#   kubectl create namespace taskr
+# web pods stay in ImagePullBackOff. For a private registry, also create the
+# pull secret the manifest references (set GHCR_USER / GHCR_TOKEN first):
 #   kubectl create secret docker-registry ghcr-pull -n taskr \
-#     --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>
-less labs/docker-compose-to-k3s.yaml
+#     --docker-server=ghcr.io --docker-username="$GHCR_USER" --docker-password="$GHCR_TOKEN"
+# Review the manifest in another terminal: less labs/docker-compose-to-k3s.yaml
+
+# The manifest has no Secret of its own: create the namespace and taskr-secrets
+# first. Random values; created only if missing, because PostgreSQL keeps the
+# password it was first initialised with.
+kubectl create namespace taskr --dry-run=client -o yaml | kubectl apply -f -
+kubectl get secret taskr-secrets -n taskr >/dev/null 2>&1 || \
+  kubectl create secret generic taskr-secrets -n taskr \
+    --from-literal=postgres-password="$(openssl rand -hex 16)" \
+    --from-literal=redis-password="$(openssl rand -hex 16)" \
+    --from-literal=app-secret-key="$(openssl rand -hex 16)"
 
 kubectl apply -f labs/docker-compose-to-k3s.yaml
 kubectl get all -n taskr

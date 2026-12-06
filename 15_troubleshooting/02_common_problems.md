@@ -106,8 +106,12 @@ The container image could not be pulled from the registry.
 ### Diagnosis
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check the specific error message
-kubectl describe pod <pod-name> | grep -A5 "Events:"
+kubectl describe pod "${POD}" | grep -A5 "Events:"
 # Look for: Failed to pull image "...", reason: ...
 
 # Common messages:
@@ -121,7 +125,7 @@ kubectl describe pod <pod-name> | grep -A5 "Events:"
 
 | Cause | Fix |
 |---|---|
-| Image tag does not exist | Verify the tag: `podman pull <image>:<tag>` or `sudo k3s crictl pull <image>:<tag>` on the node |
+| Image tag does not exist | Verify the tag: `podman pull <image>:<tag>` or `sudo /usr/local/bin/k3s crictl pull <image>:<tag>` on the node |
 | Private registry — no credentials | Create an `imagePullSecret` and reference it in the pod |
 | Registry is unreachable from the cluster | Check DNS, firewall, proxy settings |
 | Self-signed registry certificate | Configure containerd to trust the CA or use `insecure-registries` |
@@ -148,7 +152,7 @@ kubectl create secret docker-registry regcred \
 # Then: sudo systemctl restart k3s (or k3s-agent)
 
 # Test image pull manually
-sudo k3s crictl pull registry.example.com/myimage:tag
+sudo /usr/local/bin/k3s crictl pull registry.example.com/myimage:tag
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -170,21 +174,25 @@ exponential back-off (10s → 20s → 40s → ... max 5 minutes) between restart
 ### Diagnosis
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Step 1: Check current logs (the RUNNING container)
-kubectl logs <pod-name>
+kubectl logs "${POD}"
 
 # Step 2: Check PREVIOUS container logs (the one that crashed)
-kubectl logs <pod-name> -p
-kubectl logs <pod-name> -p --tail=100
+kubectl logs "${POD}" -p
+kubectl logs "${POD}" -p --tail=100
 
 # Step 3: Check the exit code
-kubectl describe pod <pod-name> | grep -A5 "Last State:"
+kubectl describe pod "${POD}" | grep -A5 "Last State:"
 # Last State:  Terminated
 #   Reason:    Error
 #   Exit Code: 1    ← application returned non-zero
 
 # Step 4: Check events
-kubectl describe pod <pod-name> | grep -A20 Events
+kubectl describe pod "${POD}" | grep -A20 Events
 ```
 
 ### Common Causes and Fixes
@@ -200,17 +208,23 @@ kubectl describe pod <pod-name> | grep -A20 Events
 | 143 | Graceful SIGTERM | App didn't handle SIGTERM — may be normal |
 
 ```bash
-# Fix: run the container locally to reproduce the crash
-podman run --rm registry.example.com/myimage:tag
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ]; then
+  echo "set POD first"
+else
+  # Fix: run the container locally to reproduce the crash
+  podman run --rm registry.example.com/myimage:tag
 
-# Fix: exec into the container before it crashes (add a sleep)
-# Temporarily override the command:
-kubectl patch deployment my-app -p '{"spec":{"template":{"spec":{"containers":[{"name":"app","command":["sleep","infinity"]}]}}}}'
-kubectl exec -it <pod-name> -- /bin/sh
+  # Fix: exec into the container before it crashes (add a sleep)
+  # Temporarily override the command:
+  kubectl patch deployment my-app -p '{"spec":{"template":{"spec":{"containers":[{"name":"app","command":["sleep","infinity"]}]}}}}'
+  kubectl exec -it "${POD}" -- /bin/sh
 
-# Fix: check if a ConfigMap/Secret is missing
-kubectl describe pod <pod-name> | grep -i "envfrom\|secretkeyref\|configmapkeyref"
-# Error: couldn't find key X in Secret default/my-secret
+  # Fix: check if a ConfigMap/Secret is missing
+  kubectl describe pod "${POD}" | grep -i "envfrom\|secretkeyref\|configmapkeyref"
+  # Error: couldn't find key X in Secret default/my-secret
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -229,7 +243,11 @@ STATUS: Pending
 ### Diagnosis
 
 ```bash
-kubectl describe pod <pod-name>
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
+kubectl describe pod "${POD}"
 # Look at the Events section:
 # Warning  FailedScheduling  0/3 nodes are available: ...
 
@@ -256,12 +274,17 @@ kubectl top nodes
 ### Cause: Node Selector / Taint Mismatch
 
 ```bash
+command -v jq >/dev/null || sudo dnf install -y jq   # jq is used below
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check what taints nodes have
 kubectl describe nodes | grep Taints
 
 # Check what tolerations/selectors the pod has
-kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}' | jq .
-kubectl get pod <pod-name> -o jsonpath='{.spec.nodeSelector}' | jq .
+kubectl get pod "${POD}" -o jsonpath='{.spec.tolerations}' | jq .
+kubectl get pod "${POD}" -o jsonpath='{.spec.nodeSelector}' | jq .
 
 # Fix: remove incorrect nodeSelector or add tolerations to the pod
 ```
@@ -269,19 +292,28 @@ kubectl get pod <pod-name> -o jsonpath='{.spec.nodeSelector}' | jq .
 ### Cause: PVC Unbound
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+NS="${NS:-REPLACE_ME}"
+PVC="${PVC:-REPLACE_ME}"
+[ "$NS" != REPLACE_ME ] && [ "$PVC" != REPLACE_ME ] || echo "set NS PVC first"
+
 # Check PVC status
-kubectl get pvc -n <namespace>
+kubectl get pvc -n "${NS}"
 # STATUS: Pending ← the PVC itself cannot bind
 
 # Check PVC events
-kubectl describe pvc <pvc-name>
+kubectl describe pvc "${PVC}"
 # "no persistent volumes available for this claim and no storage class is set"
 # "storageclass.storage.k8s.io "local-path" not found"
 
 # Fix: ensure default StorageClass exists
 kubectl get storageclass
-# If missing in k3s, install local-path-provisioner:
-kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.38/deploy/local-path-storage.yaml
+# k3s bundles local-path-provisioner. Do not apply the upstream manifest on top
+# of it. If "local-path" is missing, check whether it was disabled:
+kubectl -n kube-system get deploy local-path-provisioner
+sudo grep -rn 'local-storage' /etc/rancher/k3s/ /etc/systemd/system/k3s.service
+# If "--disable local-storage" (or "disable: [local-storage]") is set, remove it
+# and run: sudo systemctl restart k3s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -303,14 +335,18 @@ The container exceeded its memory `limit` and was killed by the Linux OOM killer
 ### Diagnosis
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
 # Check the container's last state
-kubectl describe pod <pod-name>
+kubectl describe pod "${POD}"
 # Last State: Terminated
 #   Reason:   OOMKilled
 #   Exit Code: 137
 
 # Check memory usage before it was killed
-kubectl top pod <pod-name> --containers
+kubectl top pod "${POD}" --containers
 
 # Check historical memory usage (requires metrics-server)
 kubectl top pods -A --sort-by=memory
@@ -319,15 +355,22 @@ kubectl top pods -A --sort-by=memory
 ### Fix
 
 ```bash
-# Option 1: Increase memory limit
-kubectl patch deployment <name> -p \
-  '{"spec":{"template":{"spec":{"containers":[{"name":"app","resources":{"limits":{"memory":"512Mi"}}}]}}}}'
+# Set these to your own values first (or export them once in your shell):
+NAME="${NAME:-REPLACE_ME}"
+POD="${POD:-REPLACE_ME}"
+if [ "$NAME" = REPLACE_ME ] || [ "$POD" = REPLACE_ME ]; then
+  echo "set NAME POD first"
+else
+  # Option 1: Increase memory limit
+  kubectl patch deployment "${NAME}" -p \
+    '{"spec":{"template":{"spec":{"containers":[{"name":"app","resources":{"limits":{"memory":"512Mi"}}}]}}}}'
 
-# Option 2: Investigate memory leak in the application
-# Enable Go pprof or Java heap dumps
+  # Option 2: Investigate memory leak in the application
+  # Enable Go pprof or Java heap dumps
 
-# Option 3: Check if the limit is unreasonably low
-kubectl get pod <pod-name> -o jsonpath='{.spec.containers[0].resources}'
+  # Option 3: Check if the limit is unreasonably low
+  kubectl get pod "${POD}" -o jsonpath='{.spec.containers[0].resources}'
+fi
 ```
 
 > **Tip:** A container is never killed for exceeding its CPU `limit` — it is only throttled.
@@ -350,8 +393,10 @@ kubectl get nodes
 ### Diagnosis
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # Step 1: Check node conditions
-kubectl describe node <node-name>
+kubectl describe node "${NODE}"
 # Look for: Conditions section
 # KubeletReady       False  kubelet stopped posting node status
 # DiskPressure       True   disk is nearly full
@@ -374,7 +419,7 @@ top            # CPU + processes
 | Condition | Cause | Fix |
 |---|---|---|
 | `KubeletReady=False` | k3s-agent stopped | `sudo systemctl restart k3s-agent` |
-| `DiskPressure=True` | Disk full | Clean up images: `sudo k3s crictl rmi --prune`; clean logs |
+| `DiskPressure=True` | Disk full | Clean up images: `sudo /usr/local/bin/k3s crictl rmi --prune`; clean logs |
 | `MemoryPressure=True` | RAM exhausted | Reduce pod density; add swap (not recommended for prod) |
 | `NetworkUnavailable=True` | flannel not configured | Flannel is embedded in k3s (no pod): check `sudo journalctl -u k3s-agent \| grep -i flannel` and `/run/flannel/subnet.env` on the node |
 | Network partition | Node cannot reach API server | Check firewall, VPN, MTU |
@@ -385,11 +430,15 @@ sudo systemctl restart k3s-agent
 sleep 30
 kubectl get nodes
 
-# Clean up unused images (frees disk space)
-sudo k3s crictl rmi --prune
+# Clean up unused images (frees disk space).
+# Warning: this also removes images imported for air-gapped use and any image
+# not used by a running container; they must be pulled or imported again.
+sudo /usr/local/bin/k3s crictl rmi --prune
 
-# Clean up unused containers
-sudo k3s crictl rm $(sudo k3s crictl ps -a -q --state Exited) 2>/dev/null || true
+# Clean up exited containers (this also removes the logs that
+# `kubectl logs --previous` would show for them)
+EXITED=$(sudo /usr/local/bin/k3s crictl ps -a -q --state Exited)
+[ -n "$EXITED" ] && sudo /usr/local/bin/k3s crictl rm $EXITED
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -410,7 +459,7 @@ tls: failed to verify certificate
 
 ```bash
 # List all k3s certificates with their expiry dates
-sudo k3s certificate check --output table
+sudo /usr/local/bin/k3s certificate check --output table
 
 # Or inspect a single certificate with openssl
 sudo openssl x509 -in /var/lib/rancher/k3s/server/tls/server-ca.crt \
@@ -430,9 +479,15 @@ chronyc tracking
 ```bash
 # k3s certificates expire after 1 year (auto-renewed if k3s restarts before expiry)
 # Force rotation of the LEAF certificates (rotation requires the service stopped):
+# sudo needs the full path: secure_path leaves out /usr/local/bin (Module 02)
 sudo systemctl stop k3s
-sudo k3s certificate rotate
+sudo /usr/local/bin/k3s certificate rotate || echo "ROTATE FAILED: read the error above"
 sudo systemctl start k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s 2>/dev/null || true
+# The rotation also renews the admin client cert in /etc/rancher/k3s/k3s.yaml.
+# Copy it again, or kubectl keeps using the old cert from ~/.kube/config:
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+kubectl get nodes
 ```
 
 ### Fix: Certificate Mismatch (node added with wrong IP/hostname)
@@ -445,9 +500,15 @@ A hostname/IP change usually just means the serving cert is missing a SAN. Add t
 #    tls-san:
 #      - new-name-or-ip
 # 2. Rotate leaf certificates (service stopped):
+# sudo needs the full path: secure_path leaves out /usr/local/bin (Module 02)
 sudo systemctl stop k3s
-sudo k3s certificate rotate
+sudo /usr/local/bin/k3s certificate rotate || echo "ROTATE FAILED: read the error above"
 sudo systemctl start k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s 2>/dev/null || true
+# The rotation also renews the admin client cert in /etc/rancher/k3s/k3s.yaml.
+# Copy it again, or kubectl keeps using the old cert from ~/.kube/config:
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+kubectl get nodes
 ```
 
 > ⚠ **Do not** `rm` the CA files (`server-ca.*`, `client-ca.*`, etc.) under
@@ -487,23 +548,44 @@ kubectl get configmap coredns -n kube-system -o yaml
 
 ### Common Causes and Fixes
 
+Check first (read-only):
+
 ```bash
-# Fix 1: CoreDNS pods are crashing — restart them
-kubectl rollout restart deployment/coredns -n kube-system
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
 
-# Fix 2: DNS ConfigMap has an error
-kubectl edit configmap coredns -n kube-system
-# Ensure the Corefile syntax is correct
+# DNS ConfigMap
+kubectl get configmap coredns -n kube-system -o yaml
 
-# Fix 3: Pod's /etc/resolv.conf is wrong (check inside the pod)
-kubectl exec -it <pod-name> -- cat /etc/resolv.conf
+# Pod's /etc/resolv.conf (check inside the pod)
 # Should contain: nameserver 10.43.0.10 (or your cluster DNS IP)
+if [ "$POD" = REPLACE_ME ]; then
+  echo "set POD first"
+else
+  kubectl exec "${POD}" -- cat /etc/resolv.conf
+fi
 
-# Fix 4: CoreDNS resource exhaustion — increase replicas
-kubectl scale deployment coredns --replicas=3 -n kube-system
-
-# Check cluster DNS service IP
+# Cluster DNS service IP
 kubectl get svc -n kube-system kube-dns
+```
+
+Then choose ONE fix that matches what you found.
+
+Fix 1: CoreDNS pods are crashing, or you changed the `coredns-custom` ConfigMap. k3s owns the
+`coredns` ConfigMap and rewrites it from `/var/lib/rancher/k3s/server/manifests/coredns.yaml`
+when k3s restarts, so edits to it are lost. Put custom settings in the `coredns-custom` ConfigMap
+instead (keys ending in `.server` or `.override`), then restart CoreDNS:
+
+```bash
+kubectl -n kube-system rollout restart deployment/coredns
+kubectl -n kube-system rollout status deployment/coredns --timeout=120s
+```
+
+Fix 2: CoreDNS is overloaded. Add replicas (multi-node clusters; on the single 4 GB course node
+every extra replica costs memory):
+
+```bash
+kubectl scale deployment coredns --replicas=3 -n kube-system
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -515,7 +597,12 @@ kubectl get svc -n kube-system kube-dns
 ### PVC Stuck in Pending
 
 ```bash
-kubectl describe pvc <name> -n <namespace>
+# Set these to your own values first (or export them once in your shell):
+NAME="${NAME:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+[ "$NAME" != REPLACE_ME ] && [ "$NS" != REPLACE_ME ] || echo "set NAME NS first"
+
+kubectl describe pvc "${NAME}" -n "${NS}"
 # "waiting for first consumer to be created before binding"
 # → StorageClass has volumeBindingMode: WaitForFirstConsumer (expected)
 # → PVC will bind when a pod is scheduled
@@ -530,29 +617,40 @@ kubectl get pv
 ### PV in Released or Failed State
 
 ```bash
-# A PV in Released state was bound to a deleted PVC
-# It will NOT rebind automatically (for data safety)
-kubectl get pv
+# Set these to your own values first (or export them once in your shell):
+PV="${PV:-REPLACE_ME}"
+if [ "$PV" = REPLACE_ME ]; then
+  echo "set PV first"
+else
+  # A PV in Released state was bound to a deleted PVC
+  # It will NOT rebind automatically (for data safety)
+  kubectl get pv
 
-# Fix: patch the PV to remove the claimRef (allows rebinding)
-kubectl patch pv <pv-name> -p '{"spec":{"claimRef": null}}'
+  # Fix: patch the PV to remove the claimRef (allows rebinding)
+  kubectl patch pv "${PV}" -p '{"spec":{"claimRef": null}}'
+fi
 ```
 
 ### Volume Mount Failures
 
 ```bash
-kubectl describe pod <pod-name>
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+PVC="${PVC:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] && [ "$PVC" != REPLACE_ME ] || echo "set POD PVC first"
+
+kubectl describe pod "${POD}"
 # Events:
 # Warning  FailedMount  Unable to attach or mount volumes:
 #   MountVolume.SetUp failed: ...
 
 # Fix: check if another pod is holding the ReadWriteOnce volume
-kubectl get pvc <pvc-name>
+kubectl get pvc "${PVC}"
 # ACCESSMODE: RWO (ReadWriteOnce) — only one pod can mount at a time
 
 # Find which pod has the volume mounted
 kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.volumes[*].persistentVolumeClaim.claimName}{"\n"}{end}' \
-  | grep <pvc-name>
+  | grep "${PVC}"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -572,6 +670,11 @@ in API group "" in the namespace "my-app"
 ### Diagnosis
 
 ```bash
+# Set these to your own values first (or export them once in your shell):
+ROLE_NAME="${ROLE_NAME:-REPLACE_ME}"
+CLUSTERROLE_NAME="${CLUSTERROLE_NAME:-REPLACE_ME}"
+[ "$ROLE_NAME" != REPLACE_ME ] && [ "$CLUSTERROLE_NAME" != REPLACE_ME ] || echo "set ROLE_NAME CLUSTERROLE_NAME first"
+
 # Check what permissions a service account has
 kubectl auth can-i list pods \
   --namespace my-app \
@@ -581,8 +684,8 @@ kubectl auth can-i list pods \
 kubectl get rolebindings,clusterrolebindings -n my-app -o wide
 
 # Describe the role to see its rules
-kubectl describe role <role-name> -n my-app
-kubectl describe clusterrole <clusterrole-name>
+kubectl describe role "${ROLE_NAME}" -n my-app
+kubectl describe clusterrole "${CLUSTERROLE_NAME}"
 
 # Check if the service account exists
 kubectl get serviceaccount -n my-app

@@ -99,8 +99,10 @@ flowchart TD
 Cordoning a node marks it as `SchedulingDisabled`. The scheduler will not place **new** pods on the node, but existing pods continue to run.
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # Cordon a node
-kubectl cordon <node-name>
+kubectl cordon "${NODE}"
 
 # Verify
 kubectl get nodes
@@ -108,7 +110,7 @@ kubectl get nodes
 # worker-1   Ready,SchedulingDisabled   <none>  5d
 
 # Uncordon (re-enable scheduling)
-kubectl uncordon <node-name>
+kubectl uncordon "${NODE}"
 ```
 
 **When to cordon without draining:**
@@ -127,23 +129,35 @@ Draining a node:
 2. Evicts all pods using the Eviction API (respects PodDisruptionBudgets)
 3. Waits for pods to terminate gracefully
 
-```bash
-# Standard drain
-kubectl drain <node-name> \
-  --ignore-daemonsets \
-  --delete-emptydir-data
+Preview first. A dry run changes nothing, so it is safe on any cluster:
 
-# With explicit timeout (default: infinite wait)
-kubectl drain <node-name> \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --timeout=120s
+```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
 
 # Dry-run first — preview what will be evicted
-kubectl drain <node-name> \
+kubectl drain "${NODE}" \
   --ignore-daemonsets \
   --delete-emptydir-data \
   --dry-run=client
+```
+
+> **Multi-node clusters only.** On the single-node course cluster a real drain evicts every
+> workload, and the pods stay `Pending` until you run `kubectl uncordon`. The block below needs
+> `NODE` set to a real node name and refuses to run on a one-node cluster.
+
+```bash
+NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: a drain would leave every pod Pending; skipped"
+else
+  # Drain with an explicit timeout (the default is to wait forever)
+  kubectl drain "${NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --timeout=120s
+fi
 ```
 
 ### Drain Flags Explained
@@ -270,15 +284,24 @@ kubectl get events -n my-app --sort-by=.lastTimestamp | grep -i disrupt
 
 A PDB with `minAvailable: 3` on a deployment with 3 replicas will **permanently block all drains**. You can never drain any node because evicting any pod would drop below `minAvailable`. Scale up before draining:
 
+Multi-node clusters only (see the [drain warning](#node-drain--evict-pods-safely)):
+
 ```bash
-# Scale up temporarily to create room for the PDB
-kubectl scale deployment my-api -n my-app --replicas=4
+NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: a drain would leave every pod Pending; skipped"
+else
+  # Scale up temporarily to create room for the PDB
+  kubectl scale deployment my-api -n my-app --replicas=4
 
-# Now drain succeeds (4 running, PDB needs 3, 1 can be disrupted)
-kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
+  # Now drain succeeds (4 running, PDB needs 3, 1 can be disrupted)
+  kubectl drain "${NODE}" --ignore-daemonsets --delete-emptydir-data
 
-# Scale back down after maintenance
-kubectl scale deployment my-api -n my-app --replicas=3
+  # Scale back down after maintenance
+  kubectl scale deployment my-api -n my-app --replicas=3
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -321,12 +344,18 @@ If a DaemonSet pod itself is the reason for the maintenance (e.g., updating the 
 2. Do a rolling update on the DaemonSet (handles this automatically across all nodes)
 
 ```bash
-# Force restart a specific DaemonSet pod (for debugging)
-kubectl delete pod <daemonset-pod-name> -n kube-system
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ]; then
+  echo "set POD first"
+else
+  # Force restart a specific DaemonSet pod (for debugging)
+  kubectl delete pod "${POD}" -n kube-system
 
-# Rolling update of a DaemonSet
-kubectl rollout restart daemonset/node-exporter -n monitoring
-kubectl rollout status daemonset/node-exporter -n monitoring
+  # Rolling update of a DaemonSet
+  kubectl rollout restart daemonset/node-exporter -n monitoring
+  kubectl rollout status daemonset/node-exporter -n monitoring
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -462,58 +491,118 @@ Sometimes a drain gets stuck. Here is how to diagnose and resolve each case.
 ### Case 1 — PDB is too restrictive
 
 ```bash
-# Drain is stuck? Check what is blocking it
-kubectl get pdb -A
-kubectl describe pdb <name> -n <namespace>
+# Set these to your own values first (or export them once in your shell):
+NAME="${NAME:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+if [ "$NAME" = REPLACE_ME ] || [ "$NS" = REPLACE_ME ]; then
+  echo "set NAME NS first"
+else
+  # Drain is stuck? Check what is blocking it
+  kubectl get pdb -A
+  kubectl describe pdb "${NAME}" -n "${NS}"
+fi
+```
 
-# If the PDB is blocking and you accept the risk:
-# Option A: Temporarily delete the PDB, drain, then re-apply it
-kubectl delete pdb <name> -n <namespace>
-kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
-kubectl apply -f my-pdb.yaml
+If the PDB is blocking and you accept the risk, choose ONE of the two options below. Both are
+multi-node only (see the [drain warning](#node-drain--evict-pods-safely)).
 
-# Option B (k8s 1.26+): use --disable-eviction to bypass PDBs
-kubectl drain <node-name> \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --disable-eviction=true
+Option A: temporarily delete the PDB, drain, then re-apply it. Save the PDB first so you can
+restore it:
+
+```bash
+NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
+NAME="${NAME:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+if [ "$NODE" = REPLACE_ME ] || [ "$NAME" = REPLACE_ME ] || [ "$NS" = REPLACE_ME ]; then
+  echo "set NODE NAME NS first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: a drain would leave every pod Pending; skipped"
+else
+  kubectl get pdb "${NAME}" -n "${NS}" -o yaml > my-pdb.yaml &&
+  kubectl delete pdb "${NAME}" -n "${NS}" &&
+  kubectl drain "${NODE}" --ignore-daemonsets --delete-emptydir-data
+  kubectl apply -f my-pdb.yaml
+fi
+```
+
+Option B (k8s 1.26+): use `--disable-eviction` to bypass PDBs:
+
+```bash
+NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: a drain would leave every pod Pending; skipped"
+else
+  kubectl drain "${NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --disable-eviction=true
+fi
 ```
 
 ### Case 2 — Pod ignores SIGTERM / long termination grace period
 
 ```bash
-# Check the pod's terminationGracePeriodSeconds
-kubectl get pod <pod-name> -o jsonpath='{.spec.terminationGracePeriodSeconds}'
+NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+if [ "$NODE" = REPLACE_ME ] || [ "$POD" = REPLACE_ME ]; then
+  echo "set NODE POD first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: a drain would leave every pod Pending; skipped"
+else
+  # Check the pod's terminationGracePeriodSeconds
+  kubectl get pod "${POD}" -o jsonpath='{.spec.terminationGracePeriodSeconds}'; echo
 
-# Force-shorten the grace period for the drain
-kubectl drain <node-name> \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --grace-period=30
+  # Force-shorten the grace period for the drain
+  kubectl drain "${NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --grace-period=30
+fi
 ```
 
 ### Case 3 — Orphaned pods (not managed by a controller)
 
-```bash
-# Drain will refuse to delete unmanaged pods without --force
-kubectl drain <node-name> \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --force
+Identify unmanaged pods before forcing. `--force` deletes them for good; nothing recreates them:
 
-# Identify unmanaged pods before forcing:
+```bash
 kubectl get pods -A \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind' \
   | grep '<none>'
 ```
 
+Drain refuses to delete unmanaged pods without `--force` (multi-node only):
+
+```bash
+NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: a drain would leave every pod Pending; skipped"
+else
+  kubectl drain "${NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --force
+fi
+```
+
 ### Case 4 — Timeout exceeded
 
 ```bash
-# A pod is stuck in Terminating — force-delete it
-kubectl delete pod <pod-name> -n <namespace> --grace-period=0 --force
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+if [ "$POD" = REPLACE_ME ] || [ "$NS" = REPLACE_ME ]; then
+  echo "set POD NS first"
+else
+  # A pod is stuck in Terminating — force-delete it
+  kubectl delete pod "${POD}" -n "${NS}" --grace-period=0 --force
 
-# Note: This bypasses the graceful shutdown hook. Use only as a last resort.
+  # Note: This bypasses the graceful shutdown hook. Use only as a last resort.
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -525,15 +614,17 @@ kubectl delete pod <pod-name> -n <namespace> --grace-period=0 --force
 After maintenance is complete and you have verified the node is healthy:
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # Uncordon the node — re-enable scheduling
-kubectl uncordon <node-name>
+kubectl uncordon "${NODE}"
 
 # Verify
 kubectl get nodes
 
 # Pods will gradually be scheduled onto the uncordoned node
 # (existing pods on other nodes are NOT automatically moved back)
-kubectl get pods -A -o wide | grep <node-name>
+kubectl get pods -A -o wide | grep "${NODE}"
 ```
 
 > **Note:** Uncordoning does not force existing pods to migrate back to the returned node. Pods stay on whatever node they were rescheduled to during the drain. Only new pods (from new deployments, scaling events, pod restarts) will be eligible to land on the uncordoned node. If you need pods re-balanced, you can restart deployments manually or use a cluster re-balancer like Descheduler.
@@ -593,10 +684,12 @@ kubectl get nodes
 kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 
 # 3. Back up the datastore (on a server node)
-# Embedded etcd:
-sudo k3s etcd-snapshot save --name "pre-maint-$(date +%Y%m%d-%H%M)"
-# Single-server SQLite install: etcd-snapshot does not work; use the SQLite
-# backup from Module 13, Lesson 01 instead
+# Single-server SQLite install (the course cluster): stop k3s, copy the db dir
+sudo systemctl stop k3s
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-maint-$(date +%Y%m%d-%H%M)"
+sudo systemctl start k3s
+# etcd (HA) only, instead: (sudo needs the full path, secure_path omits /usr/local/bin)
+#   sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-maint-$(date +%Y%m%d-%H%M)"
 
 # 4. Dry-run drain to preview
 kubectl drain ${NODE} \
@@ -641,8 +734,9 @@ kubectl uncordon ${NODE}
 # 13. Verify node is Ready
 kubectl get node ${NODE}
 
-# 14. Watch pods reschedule and stabilise
-watch kubectl get pods -A -o wide
+# 14. Check pods rescheduled and stabilised
+kubectl wait --for=condition=Ready pods --all -A --field-selector=status.phase=Running --timeout=300s
+kubectl get pods -A -o wide
 
 # 15. Run smoke tests specific to your application
 # (e.g., curl the health endpoint of your service)
@@ -653,13 +747,15 @@ watch kubectl get pods -A -o wide
 ### Maintenance scheduling tips
 
 ```bash
+NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
+
 # Check when pods were last restarted (identify long-running pods at risk)
 kubectl get pods -A \
   --sort-by='.status.startTime' \
   -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,STARTED:.status.startTime'
 
 # Check node conditions before maintenance
-kubectl describe node <node-name> | grep -A10 Conditions
+kubectl describe node "${NODE}" | grep -A10 Conditions
 
 # Verify no critical jobs are running
 kubectl get jobs -A | grep -v Complete
@@ -675,30 +771,53 @@ Sometimes a node must be permanently removed from the cluster — hardware failu
 
 ### Procedure for permanent node removal
 
+> **Multi-node clusters only.** Never remove the only node: on the single-node course cluster there is nothing to replace it with. `worker-1` is an example name; set `OLD_NODE` to the real node name from `kubectl get nodes`.
+
+Steps 1-3 run from the server (or your workstation):
+
 ```bash
 OLD_NODE="worker-1"
 
-# Step 1: Cordon the node to prevent new pods
-kubectl cordon ${OLD_NODE}
+# Stop if the node does not exist, or if it is the only node
+if kubectl get node "${OLD_NODE}" >/dev/null && \
+   [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ]; then
+  # Step 1: Cordon the node to prevent new pods
+  kubectl cordon "${OLD_NODE}"
 
-# Step 2: Drain the node (evict all workloads)
-kubectl drain ${OLD_NODE} \
-  --ignore-daemonsets \
-  --delete-emptydir-data \
-  --timeout=300s \
-  --force    # needed if orphaned pods exist
+  # Step 2: Drain the node (evict all workloads)
+  kubectl drain "${OLD_NODE}" \
+    --ignore-daemonsets \
+    --delete-emptydir-data \
+    --timeout=300s \
+    --force    # needed if orphaned pods exist
 
-# Step 3: Verify the node is empty
-kubectl get pods -A -o wide | grep "${OLD_NODE}"
+  # Step 3: Verify the node is empty
+  kubectl get pods -A -o wide | grep "${OLD_NODE}"
+else
+  echo "STOP: wrong node name or single-node cluster"
+fi
+```
 
-# Step 4: On the node being removed (if accessible), uninstall k3s FIRST.
-# While k3s still runs there, the kubelet re-registers a deleted node.
-# For server nodes:
-sudo /usr/local/bin/k3s-uninstall.sh
-# For agent nodes:
-sudo /usr/local/bin/k3s-agent-uninstall.sh
+Step 4 uninstalls k3s **on the node being removed** (if it is still accessible). Uninstall it first: while k3s still runs there, the kubelet re-registers a deleted node.
 
+> **Warning — destroys k3s and all its data on the machine where you run it.** Run this block ON THE REMOVED NODE only, never on a server you keep. The guard stops it if the hostname does not match `OLD_NODE`.
+
+```bash
+# Step 4: ON THE REMOVED NODE ONLY
+( OLD_NODE="worker-1"
+  [ "$(hostname)" = "$OLD_NODE" ] || { echo "wrong host: this is $(hostname), not $OLD_NODE"; exit 1; }
+  if [ -x /usr/local/bin/k3s-agent-uninstall.sh ]; then
+    sudo /usr/local/bin/k3s-agent-uninstall.sh      # agent node
+  else
+    sudo /usr/local/bin/k3s-uninstall.sh            # server node
+  fi )
+```
+
+Back on the server, remove the node object:
+
+```bash
 # Step 5: Delete the node from the cluster
+OLD_NODE="worker-1"
 kubectl delete node "${OLD_NODE}"
 ```
 
@@ -707,20 +826,35 @@ kubectl delete node "${OLD_NODE}"
 If the removed node had locally provisioned PersistentVolumes (from local-path-provisioner), those volumes are backed by local node storage. After node removal they become orphaned:
 
 ```bash
+command -v jq >/dev/null || sudo dnf install -y jq   # jq is used below
+OLD_NODE="${OLD_NODE:-worker-1}"   # the removed node, as in the steps above
+
 # Find PVs pinned to the removed node (the node name is only in
 # spec.nodeAffinity, not in the `kubectl get pv` columns)
 kubectl get pv -o json | jq -r --arg n "${OLD_NODE}" '
   .items[]
   | select(any(.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]?; .values[]? == $n))
   | "\(.metadata.name)  \(.spec.persistentVolumeReclaimPolicy)  \(.spec.claimRef.namespace)/\(.spec.claimRef.name)"'
+```
 
-# Delete the bound PVC. Pods that use it stay Pending until the PVC is gone
-# and recreated (local-path then provisions a new volume on a live node)
-kubectl delete pvc <pvc-name> -n <namespace>
+Then delete what the list showed. **This deletes the claim and its volume object for good.**
 
-# For PVs with Retain policy (won't auto-delete), manually reclaim:
-kubectl delete pv <pv-name>
-# Note: the actual data on the node's disk is already gone with the node
+```bash
+# Set these from the list above first (or export them once in your shell):
+PVC="${PVC:-REPLACE_ME}"
+NS="${NS:-REPLACE_ME}"
+PV="${PV:-REPLACE_ME}"
+if [ "$PVC" = REPLACE_ME ] || [ "$NS" = REPLACE_ME ] || [ "$PV" = REPLACE_ME ]; then
+  echo "set PVC NS PV first"
+else
+  # Delete the bound PVC. Pods that use it stay Pending until the PVC is gone
+  # and recreated (local-path then provisions a new volume on a live node)
+  kubectl delete pvc "${PVC}" -n "${NS}"
+
+  # For PVs with Retain policy (won't auto-delete), manually reclaim:
+  kubectl delete pv "${PV}"
+  # Note: the actual data on the node's disk is already gone with the node
+fi
 ```
 
 ### RBAC and label cleanup
@@ -744,13 +878,25 @@ If you are replacing a node with a new one using the same hostname:
 # 1. Delete the old node entry first
 kubectl delete node ${OLD_NODE}
 
-# 2. On the new node, install k3s with the same node token
-# The new node will re-register with the same name
-curl -sfL https://get.k3s.io | \
-  K3S_URL="https://<server-ip>:6443" \
-  K3S_TOKEN="<your-node-token>" \
-  sh -
+```
 
+On the **new node** (not on a server), install k3s as an agent with the cluster's node token. It re-registers with the same name.
+
+```bash
+# 2. ON THE NEW NODE
+( SERVER_IP="REPLACE_ME"     # IP of a server node
+  NODE_TOKEN="REPLACE_ME"    # sudo cat /var/lib/rancher/k3s/server/node-token (on a server)
+  [ "$SERVER_IP" != REPLACE_ME ] && [ "$NODE_TOKEN" != REPLACE_ME ] || { echo "set SERVER_IP and NODE_TOKEN first"; exit 1; }
+  ! systemctl is-active --quiet k3s || { echo "wrong host: k3s server runs here"; exit 1; }
+  curl -sfL https://get.k3s.io | \
+    K3S_URL="https://${SERVER_IP}:6443" \
+    K3S_TOKEN="${NODE_TOKEN}" \
+    sh - )
+```
+
+Back on the server:
+
+```bash
 # 3. Verify the new node registered
 kubectl get node ${OLD_NODE}
 ```

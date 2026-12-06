@@ -8,6 +8,7 @@
 ## Table of Contents
 
 - [Prerequisites](#prerequisites)
+  - [Firewall and kernel modules (before the first install)](#firewall-and-kernel-modules-before-the-first-install)
   - [Supported Operating Systems](#supported-operating-systems)
   - [Installation decision tree](#installation-decision-tree)
 - [Installation Methods](#installation-methods)
@@ -65,6 +66,34 @@ sudo swapoff -a
 sudo sed -i '/ swap / s/^\(.*\)$/#\1/' /etc/fstab
 ```
 
+### Firewall and kernel modules (before the first install)
+
+Do this **before** you run the installer. If a host firewall is on, pods cannot reach the API server (`10.43.0.1` is translated to the node's port 6443) or each other, and CoreDNS and metrics-server stay at `0/1` Ready. These are the rules from the [k3s requirements page](https://docs.k3s.io/installation/requirements#operating-systems).
+
+**RHEL / Rocky / AlmaLinux 10 with firewalld** (keeps firewalld on):
+
+```bash
+# RHEL 10 needs extra kernel modules for k3s networking
+sudo dnf install -y kernel-modules-extra
+
+# API server port, plus pod (10.42.0.0/16) and service (10.43.0.0/16) networks as trusted
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone=trusted --list-sources   # expect: 10.42.0.0/16 10.43.0.0/16
+```
+
+**Ubuntu / Debian with ufw active** (skip if `sudo ufw status` says inactive):
+
+```bash
+sudo ufw allow 6443/tcp
+sudo ufw allow from 10.42.0.0/16 to any
+sudo ufw allow from 10.43.0.0/16 to any
+```
+
+> If you change `--cluster-cidr` or `--service-cidr`, change these rules to match. To reach NodePort services (30000-32767/tcp) from other machines, also open that range (`sudo firewall-cmd --permanent --add-port=30000-32767/tcp && sudo firewall-cmd --reload`). Multi-node ports are covered in [Module 06](../06_multi_node_cluster/01_adding_agent_nodes.md).
+
 ### Supported Operating Systems
 
 | OS | Versions | Notes |
@@ -119,17 +148,32 @@ k3s can be installed several ways:
 
 ## Method 1: Official Installer Script
 
-The official installer script downloads the binary, creates the systemd service, and starts k3s in one step:
+The official installer script downloads the binary, creates the systemd service, and starts k3s in one step.
+
+The three blocks below are **alternatives. Choose ONE and run it once.** Running a second one reinstalls the cluster with different settings. For this course, use **Option A**: later lessons expect the defaults (Traefik on, the node named after the host).
+
+**Option A (recommended for this course): latest stable, defaults**
 
 ```bash
-# Install latest stable k3s
 curl -sfL https://get.k3s.io | sh -
+```
 
-# Install specific version
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="YOUR_K3S_VERSION" sh -
-# Example: INSTALL_K3S_VERSION="v1.37.3+k3s1"
+**Option B: a specific version** (choose ONE)
 
-# Install with custom options
+```bash
+K3S_VERSION="REPLACE_ME"   # e.g. v1.37.3+k3s1, from https://github.com/k3s-io/k3s/releases
+if [ "$K3S_VERSION" = REPLACE_ME ]; then
+  echo "Set K3S_VERSION first"
+else
+  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" sh -
+fi
+```
+
+**Option C: custom options** (choose ONE; shown as an example of passing flags, not for this course)
+
+```bash
+# Disables Traefik, renames the node and makes the kubeconfig world-readable.
+# Later lessons assume Traefik is installed, so don't use this on your course VM.
 curl -sfL https://get.k3s.io | sh -s - \
   --write-kubeconfig-mode 644 \
   --disable traefik \
@@ -139,8 +183,8 @@ curl -sfL https://get.k3s.io | sh -s - \
 ### Watch the install happen
 
 ```bash
-# In a second terminal, watch the service come up
-journalctl -u k3s -f
+# In a second terminal, watch the service come up (Ctrl-C to stop watching)
+sudo journalctl -u k3s -f
 ```
 
 Expected output:
@@ -226,19 +270,33 @@ k3s watches `/var/lib/rancher/k3s/server/manifests/` and applies YAML files auto
 
 ## Method 2: Manual Binary Install
 
-Use this when you need full control over the install or are doing an air-gap setup:
+Use this when you need full control over the install or are doing an air-gap setup.
+
+> **Warning: Method 2 is an alternative to Method 1, for a fresh host only.** If you already installed k3s with Method 1, do not run this block: it replaces `/usr/local/bin/k3s` and overwrites the installer's `k3s.service`. The block stops by itself if k3s is already installed.
 
 ```bash
-# 1. Download the binary
-K3S_VERSION="YOUR_K3S_VERSION"
-curl -LO "https://github.com/k3s-io/k3s/releases/download/${K3S_VERSION}/k3s"
+(
+set -euo pipefail
+# 0. Refuse to run on a host that already has k3s
+if [ -e /usr/local/bin/k3s ] || [ -e /etc/systemd/system/k3s.service ]; then
+  echo "k3s is already installed here: Method 2 is for a fresh host only"; exit 1
+fi
+
+# 1. Download the binary and its checksum (-f makes curl fail on a 404)
+K3S_VERSION="REPLACE_ME"   # e.g. v1.37.3+k3s1
+[ "$K3S_VERSION" != REPLACE_ME ] || { echo "Set K3S_VERSION first"; exit 1; }
+BASE="https://github.com/k3s-io/k3s/releases/download/${K3S_VERSION}"
+curl -fLO "${BASE}/k3s"
+curl -fLO "${BASE}/sha256sum-amd64.txt"
+grep ' k3s$' sha256sum-amd64.txt | sha256sum -c -
 
 # 2. Make it executable and move to PATH
 chmod +x k3s
 sudo mv k3s /usr/local/bin/k3s
+sudo restorecon -v /usr/local/bin/k3s 2>/dev/null || true   # SELinux label on RHEL
 
 # 3. Verify binary
-k3s --version
+/usr/local/bin/k3s --version
 
 # 4. Create the systemd unit file
 sudo tee /etc/systemd/system/k3s.service <<'EOF'
@@ -278,7 +336,10 @@ sudo systemctl start k3s
 for cmd in kubectl crictl ctr; do
   sudo ln -sf /usr/local/bin/k3s "/usr/local/bin/${cmd}"
 done
+)
 ```
+
+The block runs in a subshell `( ... )` with `set -e`, so a failed download stops it without closing your terminal. The checksum file shown is for amd64; on arm64 use `sha256sum-arm64.txt`.
 
 > **Note:** The manual method does not create `/usr/local/bin/k3s-uninstall.sh`. If you want the uninstall script and the links without downloading again, run the installer against the binary you placed: `curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true sh -`. The installer rewrites `/etc/systemd/system/k3s.service` and its env file, so move any flags from your hand-written unit into `/etc/rancher/k3s/config.yaml` first.
 
@@ -288,28 +349,31 @@ done
 
 ## Configure kubectl Access
 
-By default, the kubeconfig requires root. Configure user access:
+By default, the kubeconfig requires root. The options below are **alternatives: choose ONE**. Option C is the one this course uses.
+
+**Option A: use sudo** (k3s.yaml is root:root, mode 600)
 
 ```bash
-# Option A: Use sudo (k3s.yaml is root:root, mode 600)
-sudo k3s kubectl get nodes
 # On RHEL-family systems sudo's secure_path leaves out /usr/local/bin, so
-# "sudo k3s" says "command not found". Use the full path there:
+# "sudo k3s" says "command not found". Always use the full path with sudo:
 sudo /usr/local/bin/k3s kubectl get nodes
+```
 
-# Option B: Make kubeconfig world-readable (not recommended for shared systems)
+**Option B: make the kubeconfig world-readable** (not recommended: every local user becomes cluster-admin)
+
+```bash
 sudo chmod 644 /etc/rancher/k3s/k3s.yaml
+```
 
-# Option C: Copy kubeconfig to your home directory (recommended for single-user)
+**Option C (recommended): copy the kubeconfig to your home directory**
+
+```bash
 mkdir -p ~/.kube
-sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-sudo chown $(id -u):$(id -g) ~/.kube/config
-# Edit the server URL if accessing from another machine:
-# sed -i 's/127.0.0.1/<SERVER_IP>/' ~/.kube/config
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
 
-# Add to your shell profile for persistence
-echo 'export KUBECONFIG=~/.kube/config' >> ~/.bashrc
-source ~/.bashrc
+# Add to your shell profile for persistence (only once, safe to re-run)
+grep -qxF 'export KUBECONFIG=~/.kube/config' ~/.bashrc || echo 'export KUBECONFIG=~/.kube/config' >> ~/.bashrc
+export KUBECONFIG=~/.kube/config
 
 # Verify
 kubectl get nodes
@@ -323,29 +387,44 @@ kubectl get nodes
 
 By default, the k3s API server listens on **all interfaces** on port 6443, but the generated kubeconfig points at `https://127.0.0.1:6443`. To access the cluster from a remote machine, copy the kubeconfig and change the server address to the server's IP. Because the API is reachable from the network, keep port 6443 firewalled to trusted hosts.
 
-```bash
-# On the k3s server — make a copy your user can read (k3s.yaml is root-only)
-sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/k3s-config
+**Run ON THE k3s SERVER:** make a copy your user can read (k3s.yaml is root-only).
 
-# On your local machine — copy it, then replace 127.0.0.1 with the server's IP:
-scp user@server:~/k3s-config ~/.kube/k3s-config
-ssh user@server 'rm ~/k3s-config'
-sed -i 's/127.0.0.1/<SERVER_PUBLIC_IP>/' ~/.kube/k3s-config
-export KUBECONFIG=~/.kube/k3s-config
-kubectl get nodes
+```bash
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/k3s-config
+```
+
+**Run ON YOUR OTHER (local) MACHINE, not on the server:** copy it, then replace 127.0.0.1 with the server's IP.
+
+```bash
+SERVER_IP="REPLACE_ME"      # the server's IP address
+SERVER_USER="REPLACE_ME"    # your login on the server
+if [ "$SERVER_IP" = REPLACE_ME ] || [ "$SERVER_USER" = REPLACE_ME ]; then
+  echo "Set SERVER_IP and SERVER_USER first"
+else
+  mkdir -p ~/.kube
+  scp "${SERVER_USER}@${SERVER_IP}:k3s-config" ~/.kube/k3s-config
+  ssh "${SERVER_USER}@${SERVER_IP}" 'rm ~/k3s-config'
+  sed -i "s/127.0.0.1/${SERVER_IP}/" ~/.kube/k3s-config
+  KUBECONFIG=~/.kube/k3s-config kubectl get nodes
+fi
 ```
 
 > **TLS certificate requirement:** Remote access requires the server's IP or hostname to be included in the API server's TLS certificate SAN list. If you get a TLS error, you need to add the IP as a TLS SAN when installing k3s:
 > ```bash
-> curl -sfL https://get.k3s.io | sh -s - --tls-san <SERVER_PUBLIC_IP>
+> SERVER_PUBLIC_IP="REPLACE_ME"
+> if [ "$SERVER_PUBLIC_IP" = REPLACE_ME ]; then
+>   echo "set SERVER_PUBLIC_IP first"
+> else
+>   curl -sfL https://get.k3s.io | sh -s - --tls-san "$SERVER_PUBLIC_IP"
+> fi
 > ```
 > Or if already installed, add it to `/etc/rancher/k3s/config.yaml` and rotate certificates:
 > ```bash
-> # Add to config.yaml:
+> # Add to config.yaml first (edit with: sudo vi /etc/rancher/k3s/config.yaml):
 > # tls-san:
-> #   - <SERVER_PUBLIC_IP>
+> #   - 203.0.113.10        # your server's address
 > sudo systemctl stop k3s        # rotate requires the service stopped
-> sudo k3s certificate rotate
+> sudo /usr/local/bin/k3s certificate rotate
 > sudo systemctl start k3s
 > ```
 
@@ -406,7 +485,7 @@ flowchart TD
 
 ```bash
 # 1. Check service status
-systemctl status k3s
+systemctl status k3s --no-pager
 # Expected: Active: active (running)
 
 # 2. Check k3s version
@@ -440,6 +519,7 @@ kubectl top nodes
 
 # 8. Verify DNS works
 kubectl run dns-test --image=busybox:1.38 --restart=Never -- nslookup kubernetes.default
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/dns-test --timeout=120s
 kubectl logs dns-test
 # Expected: kubernetes.default resolved successfully
 kubectl delete pod dns-test
@@ -484,7 +564,7 @@ After installation, k3s runs several components by default. Understanding what r
 k3s watches `/var/lib/rancher/k3s/server/manifests/` and applies any YAML files there automatically. Built-in components are loaded from here:
 
 ```bash
-ls /var/lib/rancher/k3s/server/manifests/
+sudo ls /var/lib/rancher/k3s/server/manifests/
 # ccm.yaml          (cloud controller manager)
 # coredns.yaml      (CoreDNS)
 # local-storage.yaml (local-path-provisioner)
@@ -578,8 +658,9 @@ kubectl create deployment nginx --image=nginx:1.30-alpine
 # Expose it
 kubectl expose deployment nginx --port=80 --type=NodePort
 
-# Watch pods come up
-kubectl get pods -w
+# Wait for the pod to come up
+kubectl rollout status deployment/nginx --timeout=120s
+kubectl get pods
 # NAME                     READY   STATUS    RESTARTS   AGE
 # nginx-7d96c7c456-abc12   1/1     Running   0          30s
 
@@ -588,8 +669,9 @@ kubectl get svc nginx
 # NAME    TYPE       CLUSTER-IP    EXTERNAL-IP   PORT(S)        AGE
 # nginx   NodePort   10.43.0.123   <none>        80:31234/TCP   10s
 
-# Test it (use the NodePort shown above)
-curl http://localhost:31234
+# Test it on the NodePort k3s picked
+NODE_PORT=$(kubectl get svc nginx -o jsonpath='{.spec.ports[0].nodePort}')
+curl -s "http://localhost:${NODE_PORT}" | head -5
 # Expected: nginx welcome page HTML
 
 # Clean up
@@ -603,19 +685,16 @@ kubectl delete svc nginx
 
 ## Uninstalling k3s
 
-k3s ships with uninstall scripts for quick removal:
+k3s ships with uninstall scripts for quick removal.
 
-```bash
-# Uninstall server node
-sudo /usr/local/bin/k3s-uninstall.sh
+> **Warning: do NOT run this now.** You need this cluster for the rest of the course. Uninstall deletes the cluster, its datastore, certificates and images from the host, with no undo. This is reference only; the full procedure is in [Uninstall & Cleanup](04_uninstall_and_cleanup.md).
 
-# Uninstall agent node
-sudo /usr/local/bin/k3s-agent-uninstall.sh
-```
+| Node type | Uninstall script (reference only) |
+|-----------|-----------------------------------|
+| Server | `sudo /usr/local/bin/k3s-uninstall.sh` |
+| Agent | `sudo /usr/local/bin/k3s-agent-uninstall.sh` |
 
 For full uninstall guidance (pre-flight backups, multi-node tear-down order, manual cleanup fallback, and post-uninstall audit), see [Uninstall & Cleanup](04_uninstall_and_cleanup.md).
-
-> **Warning:** Uninstall removes local k3s state, certs, and images from the host.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -626,13 +705,13 @@ For full uninstall guidance (pre-flight backups, multi-node tear-down order, man
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
 | Swap configuration mismatch | `kubelet` startup errors on older versions | Disable swap with `sudo swapoff -a` or configure kubelet swap behavior for your k3s version |
-| Firewall blocking 6443 | `kubectl` connection refused | Open TCP 6443: `sudo ufw allow 6443/tcp` |
+| Firewall blocking 6443 or pod traffic | `kubectl` connection refused from remote; CoreDNS/metrics-server stuck at `0/1` | Apply the [firewall rules](#firewall-and-kernel-modules-before-the-first-install): 6443/tcp plus 10.42.0.0/16 and 10.43.0.0/16 in the trusted zone (firewalld) or `ufw allow from` (ufw) |
 | SELinux enforcing without policy | Pods crash, permission denied in logs | Install the `k3s-selinux` policy package (the installer does this on RHEL-family hosts); keep SELinux enforcing |
 | cgroup v1 host | kubelet refuses to start (k3s v1.35+ needs cgroup v2) | Boot with cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) or use a newer distro |
 | Low disk space | Pods fail to pull images, API errors | Ensure 5 GB free on the partition with `/var/lib/rancher` |
 | Kubeconfig permissions | `kubectl` permission denied | `sudo chmod 644 /etc/rancher/k3s/k3s.yaml` or copy to `~/.kube/config` |
 | Wrong server IP in kubeconfig | `kubectl` times out from remote | Edit kubeconfig: replace `127.0.0.1` with the server's real IP |
-| Missing TLS SAN for remote access | x509 certificate error | Add `--tls-san <IP>` and rotate certs |
+| Missing TLS SAN for remote access | x509 certificate error | Add the IP to `tls-san` and rotate certs |
 | Hostname or load-balancer address not in TLS certificate | x509 error when you connect by DNS name or through a load balancer | Add every name and address clients use to `--tls-san` before remote access |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

@@ -265,7 +265,10 @@ jobs:
     runs-on: k3s-runner   # the scale set's release name is the runner label
 ```
 
-The runner pod already has in-cluster access to the k3s API server — no KUBECONFIG secret needed. Use a properly scoped ServiceAccount instead (see the RBAC section in Lesson 01).
+The runner pod can reach the k3s API server from inside the cluster, so it needs no network exposure. It does **not** get deploy rights or tools for free:
+
+- By default the runner pod runs as the namespace's `default` ServiceAccount, which has no RBAC permissions. Either give the runner a ServiceAccount bound to the `ci-deployer` Role (set `template.spec.serviceAccountName` in the scale set values), or keep using a `KUBECONFIG_BASE64` secret as below.
+- The default runner image has no `kubectl` or `helm`. Keep the `azure/setup-kubectl` and `azure/setup-helm` steps in the workflow.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -589,54 +592,139 @@ Key points:
 
 ## Lab
 
-```bash
-# Prerequisites:
-# - A GitHub repository with your application code
-# - k3s running and reachable from the GitHub runners (public API address, VPN, or a self-hosted runner;
-#   do not expose the API server through a public tunnel such as ngrok)
-# - Helm chart in ./charts/my-app
+> **What can run from a lab VM on a private network.** The lab workflow's jobs run on GitHub-hosted runners (`ubuntu-latest`) on the internet. They cannot reach a k3s API server on a private `192.168.x.x` address, so on a typical lab VM the **test** and **build** jobs work, and the **deploy** job fails at "Verify cluster connectivity". To make the deploy job work you need one of: a self-hosted runner on the same network ([ARC](#installing-a-self-hosted-runner-on-k3s), then change `runs-on:`), a VPN such as Tailscale/WireGuard between the runner and the node, or a public API address restricted by firewall. Don't expose the API server through a public tunnel such as ngrok. [Lesson 03](03_gitea_act_runner_onprem.md) shows a fully on-prem pipeline instead.
 
-# 1. Create the CI ServiceAccount and token
-kubectl apply -f - <<'EOF'
+Prerequisites: a GitHub repository with your application code and a Helm chart in `./charts/my-app`, and the `gh` CLI or the GitHub web UI.
+
+**Step 1: RBAC for both environments.** The workflow deploys to `staging` by default and to `production` on manual dispatch, so each gets its own Namespace, ServiceAccount, token, Role and RoleBinding (the Role is the one from [Lesson 01](01_cicd_patterns_for_k3s.md)):
+
+```bash
+for NS in staging production; do
+kubectl apply -f - <<EOF
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: production
+  name: ${NS}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: ci-deployer
-  namespace: production
+  namespace: ${NS}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
   name: ci-deployer-token
-  namespace: production
+  namespace: ${NS}
   annotations:
     kubernetes.io/service-account.name: ci-deployer
 type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ci-deployer
+  namespace: ${NS}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps", "serviceaccounts", "secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ci-deployer
+  namespace: ${NS}
+subjects:
+  - kind: ServiceAccount
+    name: ci-deployer
+    namespace: ${NS}
+roleRef:
+  kind: Role
+  name: ci-deployer
+  apiGroup: rbac.authorization.k8s.io
 EOF
-
-# 2. Apply the Role and RoleBinding from Lesson 01 (section "RBAC for CI Service Accounts"),
-#    set to namespace production
-
-# 3. Build and store kubeconfig
-# (see "Setting Up the KUBECONFIG Secret" section above)
-
-# 4. Copy labs/github-actions-deploy.yml to your repo
-mkdir -p .github/workflows
-cp labs/github-actions-deploy.yml .github/workflows/deploy.yml
-
-# 5. Commit and push to trigger the workflow
-git add .github/workflows/deploy.yml
-git commit -m "ci: add GitHub Actions deploy workflow"
-git push origin main
-
-# 6. Watch the workflow run at:
-# https://github.com/YOUR_ORG/YOUR_REPO/actions
+kubectl wait secret ci-deployer-token -n "$NS" --for=jsonpath='{.data.token}' --timeout=30s
+done
 ```
+
+**Step 2: one kubeconfig per environment.** Set `K3S_SERVER` to the API address the runner will use (see the note at the top of the lab). The files are written to your home directory with mode 600, because they hold tokens; don't commit them.
+
+```bash
+K3S_SERVER="REPLACE_ME"    # e.g. https://100.64.0.10:6443 (VPN) or your public API address
+if [ "$K3S_SERVER" = REPLACE_ME ]; then
+  echo "set K3S_SERVER first"
+else
+  for NS in staging production; do
+    K3S_CA=$(kubectl get secret ci-deployer-token -n "$NS" -o jsonpath='{.data.ca\.crt}')
+    CI_TOKEN=$(kubectl get secret ci-deployer-token -n "$NS" -o jsonpath='{.data.token}' | base64 -d)
+    ( umask 077; cat > ~/ci-kubeconfig-"$NS".yaml <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - cluster:
+      certificate-authority-data: ${K3S_CA}
+      server: ${K3S_SERVER}
+    name: k3s
+contexts:
+  - context:
+      cluster: k3s
+      user: ci-deployer
+      namespace: ${NS}
+    name: ci-context
+current-context: ci-context
+users:
+  - name: ci-deployer
+    user:
+      token: ${CI_TOKEN}
+EOF
+    )
+  done
+  ls -l ~/ci-kubeconfig-*.yaml
+fi
+```
+
+**Step 3: GitHub Environments and secrets.** Create the `staging` and `production` Environments (Repository → Settings → Environments → New environment; give `production` required reviewers), then store each kubeconfig as that Environment's `KUBECONFIG_BASE64` secret. With the `gh` CLI, from inside a clone of your repository:
+
+```bash
+for NS in staging production; do
+  gh api -X PUT "repos/{owner}/{repo}/environments/$NS" >/dev/null
+  base64 -w 0 ~/ci-kubeconfig-"$NS".yaml | gh secret set KUBECONFIG_BASE64 --env "$NS"
+done
+# SLACK_WEBHOOK_URL is optional; without it the Slack step is skipped.
+```
+
+**Step 4: add the workflow and push.** Run this inside a clone of your application repository; set `COURSE_DIR` to where this course is checked out.
+
+```bash
+COURSE_DIR="REPLACE_ME"     # e.g. ~/course_k3s
+if [ "$COURSE_DIR" = REPLACE_ME ]; then
+  echo "set COURSE_DIR first"
+else
+  mkdir -p .github/workflows
+  cp "$COURSE_DIR"/12_cicd/labs/github-actions-deploy.yml .github/workflows/deploy.yml
+  git add .github/workflows/deploy.yml
+  git commit -m "ci: add GitHub Actions deploy workflow"
+  git push origin main
+fi
+```
+
+Watch the run under the repository's **Actions** tab, or with `gh run watch`.
+
+Clean up the local kubeconfigs when you are done: `rm -f ~/ci-kubeconfig-*.yaml`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

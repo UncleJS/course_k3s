@@ -5,6 +5,14 @@
 # Node.js web app + PostgreSQL + Redis stack.
 # Lesson 02 translates this file into Kubernetes manifests.
 # See compose-to-k3s.yaml for the AFTER state.
+#
+# Run it with a fixed project name, so the volumes are called
+# taskr_pgdata / taskr_redisdata (Lesson 04 backs them up by those names):
+#   podman-compose -p taskr -f labs/podman-compose-example.yml up -d
+#
+# The "web" service uses the public podinfo demo image as a stand-in for
+# the Taskr Node.js app, so the stack starts without a private registry.
+# Swap in your own image when you migrate a real app.
 
 # (No top-level "version:" key - it is obsolete in the Compose specification.)
 
@@ -74,7 +82,7 @@ services:
 
   # ─── Node.js web application ────────────────
   web:
-    image: myorg/taskr-web:2.1.0         # custom image — needs registry push
+    image: ghcr.io/stefanprodan/podinfo:6.17.0   # stand-in for your own taskr-web image
     container_name: taskr-web
     restart: unless-stopped
     networks:
@@ -84,6 +92,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      PODINFO_PORT: "3000"                # makes the podinfo stand-in listen on 3000
       DATABASE_URL: postgres://taskr:secretpassword@db:5432/taskr
       REDIS_URL: redis://cache:6379
       SESSION_SECRET: my-super-secret
@@ -114,9 +123,11 @@ services:
     restart: unless-stopped
     networks:
       - taskr-net
+    # Rootless Podman cannot bind ports below 1024, and k3s's Traefik
+    # already holds 80/443 on the course node, so use 8080/8443.
     ports:
-      - "80:80"
-      - "443:443"
+      - "8080:80"
+      - "8443:443"
     volumes:
       - caddy_data:/data
       - caddy_config:/config

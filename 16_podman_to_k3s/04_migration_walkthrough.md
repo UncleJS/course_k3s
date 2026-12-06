@@ -68,7 +68,7 @@ Throughout this lesson we migrate **"Taskr"** — a task-management web app with
 | Component | Technology | Podman setup |
 |---|---|---|
 | Reverse proxy | Caddy 2 | `podman run` on port 443 |
-| Data volume | `taskr_pgdata` / `taskr_redis` | Podman named volumes |
+| Data volume | `taskr_pgdata` / `taskr_redisdata` | Podman named volumes |
 
 
 ## Pre-Migration Checklist
@@ -111,28 +111,35 @@ done
 ### 1.2 List and Back Up Named Volumes
 
 ```bash
-# List all named volumes
+# List all named volumes. With the Lesson 02 lab started as
+# `podman-compose -p taskr ...`, they are taskr_pgdata and taskr_redisdata.
+# For your own app, use the names this command shows.
 podman volume ls
 
 # Inspect a volume to find its mount point
 podman volume inspect taskr_pgdata
 # Output includes "Mountpoint": "/home/user/.local/share/containers/storage/volumes/taskr_pgdata/_data"
 
-# Back up each volume
-podman run --rm \
-  -v taskr_pgdata:/data:ro \
-  -v /backup:/backup \
-  docker.io/library/alpine:3.25 \
-  tar czf /backup/taskr_pgdata_$(date +%Y%m%d).tar.gz -C /data .
+# Back up each volume into ~/backup.
+# Check that each volume exists first: `podman run -v NAME:...` silently
+# creates an EMPTY volume when NAME is wrong, and you would back up nothing.
+# :Z relabels the backup dir for SELinux (Rocky/RHEL enforce it).
+mkdir -p "$HOME/backup"
+for vol in taskr_pgdata taskr_redisdata; do
+  if ! podman volume exists "$vol"; then
+    echo "Volume $vol not found - check 'podman volume ls'"; continue
+  fi
+  podman run --rm \
+    -v "$vol":/data:ro \
+    -v "$HOME/backup":/backup:Z \
+    docker.io/library/alpine:3.25 \
+    tar czf "/backup/${vol}_$(date +%Y%m%d).tar.gz" -C /data .
+done
 
-podman run --rm \
-  -v taskr_redis:/data:ro \
-  -v /backup:/backup \
-  docker.io/library/alpine:3.25 \
-  tar czf /backup/taskr_redis_$(date +%Y%m%d).tar.gz -C /data .
-
-ls -lh /backup/
+ls -lh "$HOME/backup/"
 ```
+
+> For PostgreSQL, a file-level tar of a running database is only crash-consistent. Stop the `db` service first, or rely on the `pg_dump` in Phase 4 as your real data backup.
 
 ### 1.3 Capture Environment Variables
 
@@ -183,7 +190,7 @@ CONTAINERS:
   taskr-redis
     image: docker.io/library/redis:8-alpine  (PUBLIC)
     ports: 6379/tcp (internal only)
-    volumes: taskr_redis -> /data
+    volumes: taskr_redisdata -> /data
 
   caddy
     image: docker.io/library/caddy:2  (PUBLIC — REPLACING with Traefik IngressRoute)
@@ -191,7 +198,7 @@ CONTAINERS:
 
 VOLUMES:
   taskr_pgdata   → will become a PVC (10 Gi)
-  taskr_redis    → will become a PVC (1 Gi)
+  taskr_redisdata → will become a PVC (1 Gi)
 
 NETWORKS:
   taskr-net (bridge, 10.89.0.0/24) → replaced by k8s cluster DNS
@@ -753,7 +760,7 @@ kubectl wait job/taskr-schema-init \
 
 # 3. Only then deploy the app
 kubectl apply -f k8s/web-deployment.yaml
-kubectl rollout status deployment/web -n taskr
+kubectl rollout status deployment/web -n taskr --timeout=180s
 ```
 
 **Migration Job with versioned naming** (prevents re-running old migrations):
@@ -962,11 +969,12 @@ spec:
 Plain Kubernetes `Secret` objects are base64-encoded, not encrypted — committing them to git is insecure. **SealedSecrets** encrypts secrets with the cluster's public key so only that cluster can decrypt them.
 
 ```bash
-# ── Install the SealedSecrets controller ─────────────────────────────────
-kubectl apply -f https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/controller.yaml
-
-# Wait for controller
-kubectl rollout status deployment/sealed-secrets-controller -n kube-system
+# ── SealedSecrets controller ─────────────────────────────────────────────
+# Already installed with Helm in Module 09. Do NOT apply the upstream
+# controller.yaml on top: it clashes with the Helm release (immutable
+# Deployment selector, broken Helm ownership). Just verify it:
+kubectl -n kube-system get deploy sealed-secrets-controller
+kubectl rollout status deployment/sealed-secrets-controller -n kube-system --timeout=120s
 
 # ── Install kubeseal CLI ──────────────────────────────────────────────────
 curl -fsSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz \
@@ -989,8 +997,12 @@ stringData:
   redis-url: "redis://redis:6379"
 EOF
 
-# Seal it (uses the cluster's public key)
+# Seal it (uses the cluster's public key). k8s/ is your manifests folder
+# in the app's git repo; create both if you don't have them yet.
+mkdir -p k8s
+git rev-parse --git-dir >/dev/null 2>&1 || git init
 kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/taskr-secrets-sealed.yaml
+rm -f /tmp/taskr-secrets-plain.yaml   # don't leave the plaintext behind
 
 # ✅ SAFE to commit to git
 git add k8s/taskr-secrets-sealed.yaml
@@ -1056,13 +1068,17 @@ for f in secrets.yaml postgres-pvc.yaml redis-pvc.yaml \
   sed 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' "$f" | kubectl apply -f -
 done
 
-# 4. Watch everything come up
-kubectl get pods -n taskr-staging -w
+# 4. Wait for everything to come up
+kubectl rollout status statefulset/postgres -n taskr-staging --timeout=180s
+kubectl wait --for=condition=Available deployment --all -n taskr-staging --timeout=180s
 
-# 5. Run smoke tests
+# 5. Run smoke tests (background port-forward, stopped right after)
 kubectl port-forward svc/web 8080:80 -n taskr-staging &
+PF_PID=$!
+sleep 3
 curl -s http://localhost:8080/healthz
 curl -s http://localhost:8080/api/tasks
+kill "$PF_PID"
 
 # 6. Check logs for errors
 kubectl logs deployment/web -n taskr-staging --tail=50
@@ -1109,16 +1125,19 @@ k8s/
 ```bash
 # Deploy to staging
 kubectl apply -k k8s/overlays/staging
-kubectl rollout status deployment/web -n taskr-staging
+kubectl rollout status deployment/web -n taskr-staging --timeout=180s
 
-# Run smoke tests
+# Run smoke tests (background port-forward, stopped right after)
 kubectl port-forward svc/web 8080:80 -n taskr-staging &
+PF_PID=$!
+sleep 3
 curl -sf http://localhost:8080/healthz
+kill "$PF_PID"
 
 # Promote to production (same manifests, production overlay)
 kubectl diff -k k8s/overlays/production   # preview changes
 kubectl apply -k k8s/overlays/production
-kubectl rollout status deployment/web -n taskr
+kubectl rollout status deployment/web -n taskr --timeout=180s
 ```
 
 **Image tag promotion:** Update the image tag in the base or overlay for each environment, then promote the same tested tag:
@@ -1142,8 +1161,14 @@ This is the most critical phase. We must move the live data from Podman volumes 
 
 ```bash
 # --- Step 1: Stop the Podman app (maintenance window begins) ---
-systemctl --user stop taskr-web.service
-systemctl --user stop taskr-caddy.service
+# The lab stack runs under podman-compose (Lesson 02, project "taskr").
+# Stop every writer (web) and the proxy; keep db and cache running for the dump.
+# (If you run your own app from Quadlet/systemd units instead, stop those units.)
+podman-compose -p taskr -f labs/podman-compose-example.yml stop web proxy
+# Confirm nothing can still write to the database before you dump it
+if podman ps --format '{{.Names}}' | grep -qx taskr-web; then
+  echo "taskr-web is still running - stop it before dumping, or you lose writes"
+fi
 
 # --- Step 2: Dump PostgreSQL data ---
 podman exec taskr-postgres \
@@ -1161,11 +1186,16 @@ podman cp taskr-redis:/data/dump.rdb /tmp/taskr-redis.rdb
 
 # --- Step 4: Apply manifests to production namespace ---
 kubectl create namespace taskr
-kubectl create secret docker-registry ghcr-creds \
-  --docker-server=ghcr.io \
-  --docker-username=myorg \
-  --docker-password=$GITHUB_PAT \
-  -n taskr
+# GITHUB_USER / GITHUB_PAT must be set for a private registry image
+if [ -z "${GITHUB_USER:-}" ] || [ -z "${GITHUB_PAT:-}" ]; then
+  echo "set GITHUB_USER and GITHUB_PAT first: ghcr-creds NOT created (private images will not pull)"
+else
+  kubectl create secret docker-registry ghcr-creds \
+    --docker-server=ghcr.io \
+    --docker-username="$GITHUB_USER" \
+    --docker-password="$GITHUB_PAT" \
+    -n taskr
+fi
 
 kubectl apply -f namespace.yaml
 kubectl apply -f secrets.yaml
@@ -1281,13 +1311,21 @@ podman exec taskr-postgres pg_dump -U taskr -d taskr \
 # Change taskr.example.com A record from 192.168.1.10 → k3s node IP
 # Or update your load balancer / reverse proxy upstream
 
-# 4. Verify the new stack is serving traffic
-watch -n 2 curl -s https://taskr.example.com/healthz
+# 4. Verify the new stack is serving traffic (10 checks, 2 s apart)
+for i in $(seq 1 10); do curl -s -o /dev/null -w '%{http_code}\n' https://taskr.example.com/healthz; sleep 2; done
 
-# 5. Monitor for errors in k3s logs
-kubectl logs deployment/web -n taskr --follow &
+# 5. Check pod health and recent errors
+kubectl get pods -n taskr
+kubectl logs deployment/web -n taskr --tail=50
+```
 
-# 6. Monitor pod health
+To keep watching after cutover, run these one at a time, each in its own terminal (Ctrl-C to stop):
+
+```bash
+kubectl logs deployment/web -n taskr --follow
+```
+
+```bash
 watch kubectl get pods -n taskr
 ```
 
@@ -1298,6 +1336,8 @@ watch kubectl get pods -n taskr
 ## Canary Deployment Pattern
 
 Instead of a big-bang cutover, route a small percentage of traffic to the new k3s version while the Podman stack serves the majority. Increase traffic incrementally.
+
+> **Illustrative only. Do not paste this section into the lab.** It needs pieces the lab never creates: `web-stable` and `web-canary` Deployments and Services, and a `canary-deployment.yaml`. More important, both sides of the split must use **one shared database**. If the Podman stack and k3s each run their own PostgreSQL (as in this walkthrough), a weighted split sends some users' writes to one database and some to the other, and the two copies drift apart with no way to merge them. Use this pattern only for stateless services, or once the database lives in one place both stacks reach.
 
 ```mermaid
 flowchart TD
@@ -1339,7 +1379,7 @@ spec:
 kubectl apply -f canary-deployment.yaml   # image: ghcr.io/myorg/taskr-web:2.2.0
 
 # 2. Verify canary health
-kubectl rollout status deployment/web-canary -n taskr
+kubectl rollout status deployment/web-canary -n taskr --timeout=180s
 kubectl logs deployment/web-canary -n taskr --tail=50
 
 # 3. Monitor error rates for 30 min — then increase traffic
@@ -1347,7 +1387,7 @@ kubectl logs deployment/web-canary -n taskr --tail=50
 
 # 4. Promote: remove canary Service from IngressRoute and point fully to web-stable
 kubectl set image deployment/web-stable web=ghcr.io/myorg/taskr-web:2.2.0 -n taskr
-kubectl rollout status deployment/web-stable -n taskr
+kubectl rollout status deployment/web-stable -n taskr --timeout=180s
 
 # 5. Delete canary after promotion
 kubectl delete deployment web-canary -n taskr
@@ -1391,8 +1431,9 @@ kubectl describe pod -n taskr -l app=web | grep -A 5 "Limits\|Requests"
 kubectl get events -n taskr --sort-by='.lastTimestamp' | tail -20
 
 # --- Decommission Podman stack (after 24–48h soak) ---
-systemctl --user stop taskr-postgres.service taskr-redis.service
-systemctl --user disable taskr-postgres.service taskr-redis.service
+# `down` without -v removes the containers but KEEPS the taskr_* volumes,
+# so the old data stays available for the 30-day retention period.
+podman-compose -p taskr -f labs/podman-compose-example.yml down
 ```
 
 ### Post-Migration Checklist
@@ -1439,7 +1480,7 @@ curl -sf https://taskr.example.com/healthz
 
 
 ## Deploy New Version
-1. Push image: podman push ghcr.io/myorg/taskr-web:<new-tag>
+1. Push image: podman push ghcr.io/myorg/taskr-web:NEW_TAG
 2. Update image tag in overlays/production/kustomization.yaml
 3. kubectl apply -k k8s/overlays/production
 4. kubectl rollout status deployment/web -n taskr
@@ -1471,7 +1512,7 @@ kubectl scale deployment/web --replicas=3 -n taskr
 
 ## Backup Database
 kubectl exec -n taskr statefulset/postgres -- \
-  pg_dump -U taskr -d taskr -F c > /backup/taskr-$(date +%Y%m%d).pgdump
+  pg_dump -U taskr -d taskr -F c > "$HOME/backup/taskr-$(date +%Y%m%d).pgdump"
 
 
 ## Secret Rotation
@@ -1491,36 +1532,49 @@ kubectl apply -f k8s/overlays/production/sealed-secret-prod.yaml
 
 ## Rollback Plan
 
-Document and test your rollback BEFORE cutting over. A rollback is fast because the Podman stack remains running during the migration window.
+Document and test your rollback BEFORE cutting over. The Podman stack (containers and volumes) stays in place during the migration window, so you can bring it back quickly.
+
+> **Warning: a rollback after cutover loses every write made on k3s, unless you copy it back.** Once users have written to the k3s database, the Podman database is out of date. Steps 1 and 2 below stop writers on k3s and dump the k3s database; step 4 restores that dump into the Podman PostgreSQL. Skip step 4 only if you have confirmed k3s never took a write.
 
 ```bash
 # --- ROLLBACK PROCEDURE ---
 
-# 1. Switch DNS back to Podman IP
-# Change taskr.example.com A record back to 192.168.1.10
-
-# 2. Restart Podman services (if stopped)
-systemctl --user start taskr-postgres.service
-systemctl --user start taskr-redis.service
-systemctl --user start taskr-web.service
-systemctl --user start taskr-caddy.service
-
-# 3. Verify Podman stack is healthy
-podman ps
-curl -s https://taskr.example.com/healthz
-
-# 4. Archive the k3s namespace for post-mortem
-kubectl get all,pvc,secrets,configmaps -n taskr -o yaml \
-  > /tmp/taskr-k3s-state-$(date +%Y%m%d-%H%M).yaml
-
-# 5. Scale down (but don't delete) the k3s workloads
+# 1. Stop writers on k3s (scale down, don't delete)
 kubectl scale deployment/web --replicas=0 -n taskr
+kubectl wait pod -n taskr -l app=web --for=delete --timeout=120s
+
+# 2. Reverse dump: copy the k3s data out before you switch back
+mkdir -p "$HOME/backup"
+kubectl exec -n taskr statefulset/postgres -- \
+  pg_dump -U taskr -d taskr -F c > "$HOME/backup/taskr-from-k3s.pgdump"
+ls -lh "$HOME/backup/taskr-from-k3s.pgdump"   # must not be 0 bytes
+
+# 3. Start only the Podman database and cache
+podman-compose -p taskr -f labs/podman-compose-example.yml up -d db cache
+until podman exec taskr-postgres pg_isready -U taskr -d taskr; do sleep 2; done
+
+# 4. Restore the k3s writes into the Podman database
+podman cp "$HOME/backup/taskr-from-k3s.pgdump" taskr-postgres:/tmp/taskr-from-k3s.pgdump
+podman exec taskr-postgres \
+  pg_restore -U taskr -d taskr --clean --if-exists /tmp/taskr-from-k3s.pgdump
+
+# 5. Start the Podman web and proxy, and check them
+podman-compose -p taskr -f labs/podman-compose-example.yml up -d
+podman ps
+curl -s http://localhost:8080/healthz
+
+# 6. Switch DNS back to the Podman host
+# Change the taskr.example.com A record back to the Podman host's IP
+
+# 7. Archive the k3s namespace for post-mortem, then scale down the rest
+kubectl get all,pvc,configmaps -n taskr -o yaml \
+  > "$HOME/backup/taskr-k3s-state-$(date +%Y%m%d-%H%M).yaml"
 kubectl scale deployment/redis --replicas=0 -n taskr
 
-# 6. Document what went wrong and re-attempt after fixing
+# 8. Document what went wrong and re-attempt after fixing
 ```
 
-> **Rule:** Keep the Podman stack intact for **at least 48 hours** after a successful cutover. This gives you a safe rollback window without needing to restore from backup.
+> **Rule:** Keep the Podman stack intact for **at least 48 hours** after a successful cutover. This keeps the rollback above possible: the old containers and volumes are still there, and only the writes made since cutover need to be copied back.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -1688,7 +1742,7 @@ EOF
 # PART 4: Validate the k3s workload
 # ============================================================
 
-kubectl rollout status deployment/web -n lab-migration
+kubectl rollout status deployment/web -n lab-migration --timeout=180s
 
 K3S_PORT=$(kubectl get svc web -n lab-migration \
   -o jsonpath='{.spec.ports[0].nodePort}')

@@ -441,9 +441,11 @@ CRDs from add-ons (cert-manager, Prometheus Operator, etc.) must be re-installed
 
 ### Migration Checklist
 
+> **Reference only.** This checklist is for a real migration from an existing cluster. It reads files (`namespaces.yaml` and so on) that you would create from your own export; don't paste it on your course VM. The export contains every Secret in plain base64, so keep it private (`umask 077`) and delete it when you are done.
+
 ```bash
-# 1. Export all workloads from source cluster
-kubectl get all,cm,secret,pvc,ingress -A -o yaml > full-backup.yaml
+# 1. Export all workloads from source cluster (contains Secrets: keep it private)
+( umask 077; kubectl get all,cm,secret,pvc,ingress -A -o yaml > full-backup.yaml )
 
 # 2. Filter out cluster-managed fields before applying
 # (resourceVersion, uid, creationTimestamp, etc.)
@@ -466,8 +468,8 @@ kubectl apply -f statefulsets.yaml
 kubectl apply -f services.yaml
 kubectl apply -f ingresses.yaml
 
-# 8. Verify all pods reach Running state
-kubectl get pods -A -w
+# 8. Wait for all pods to become Ready
+kubectl wait --for=condition=Ready pods --all -A --field-selector=status.phase!=Succeeded --timeout=300s
 ```
 
 ### Gotchas

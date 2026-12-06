@@ -392,14 +392,15 @@ Use `sudo` only for system-level operations. Run `kubectl` as your regular user 
 # Check service started
 systemctl status k3s
 
-# Wait for node to be Ready (images load takes 30-60s)
-kubectl get nodes -w
+# Wait for the node to register, then to be Ready (images load takes 30-60s)
+timeout 180 sh -c 'until kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
+kubectl wait --for=condition=Ready node --all --timeout=180s
 
 # Verify all system pods are Running
 kubectl get pods -n kube-system
 
 # Confirm no external image pulls happened (all from local cache)
-sudo k3s crictl images
+sudo /usr/local/bin/k3s crictl images
 # All system images should be present with recent import timestamps
 
 # Check for any ImagePullBackOff (indicates missing images)
@@ -425,10 +426,10 @@ podman pull docker.io/library/nginx:1.30-alpine
 podman save --format docker-archive -o nginx-alpine.tar docker.io/library/nginx:1.30-alpine
 
 # Transfer to air-gapped host, then import
-sudo k3s ctr images import nginx-alpine.tar
+sudo /usr/local/bin/k3s ctr images import nginx-alpine.tar
 
 # Verify
-sudo k3s crictl images | grep nginx
+sudo /usr/local/bin/k3s crictl images | grep nginx
 # docker.io/library/nginx   1.30-alpine   sha256:...   17.5MB
 ```
 
@@ -451,7 +452,7 @@ A private registry running inside the air-gapped zone provides a scalable, manag
 
 # Load the registry image (must be pre-loaded in the air-gap bundle,
 # e.g. podman save --format docker-archive -o registry-3.tar docker.io/library/registry:3)
-sudo k3s ctr images import registry-3.tar
+sudo /usr/local/bin/k3s ctr images import registry-3.tar
 
 # Create a registry PVC, Deployment and Service
 kubectl apply -f - <<'EOF'
@@ -587,8 +588,8 @@ k3s always adds the upstream registry as the last endpoint. To stop that fallbac
 sudo systemctl restart k3s
 
 # Verify the configuration was loaded (check containerd config)
-sudo k3s ctr namespaces ls
-sudo k3s crictl info | python3 -m json.tool | grep -A5 registry
+sudo /usr/local/bin/k3s ctr namespaces ls
+sudo /usr/local/bin/k3s crictl info | python3 -m json.tool | grep -A5 registry
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -651,7 +652,7 @@ k3s --version
 ### Update Considerations
 
 **Before updating:**
-- Back up the datastore. Embedded etcd: `sudo k3s etcd-snapshot save --name pre-update-$(date +%F)`. SQLite (single server without `--cluster-init`): `etcd-snapshot` fails there, so stop k3s and copy `/var/lib/rancher/k3s/server/db/` instead
+- Back up the datastore. Embedded etcd: `sudo /usr/local/bin/k3s etcd-snapshot save --name pre-update-$(date +%F)`. SQLite (single server without `--cluster-init`): `etcd-snapshot` fails there, so stop k3s and copy `/var/lib/rancher/k3s/server/db/` instead
 - Review the k3s changelog for breaking changes
 - Test on a non-production cluster first if possible
 - For multi-node clusters, update one server at a time

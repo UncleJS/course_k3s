@@ -155,8 +155,10 @@ helm repo update
 
 ### Step 2 — Create a namespace
 
+The steps below are the same ones the [Lab](#lab) runs. They are written so that running both is safe: the namespace and Secret are only created if missing, and `helm upgrade --install` installs once and upgrades after that. Run them from the `10_monitoring` folder of the course repo, because the values file path is relative.
+
 ```bash
-kubectl create namespace monitoring
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 ### Step 3 — Create the Grafana admin Secret and install
@@ -164,18 +166,19 @@ kubectl create namespace monitoring
 The lab values file reads the Grafana admin credentials from an existing Secret (`grafana.admin.existingSecret`), so no password is stored in Git or in the values file. Create the Secret first:
 
 ```bash
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 ```
 
 Then install the chart:
 
 ```bash
-helm install kube-prometheus-stack \
+helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
-  --values 10_monitoring/labs/prometheus-values.yaml \
+  --values labs/prometheus-values.yaml \
   --version 94.5.0   # pin to a known good version (Prometheus Operator v0.95.2)
 ```
 
@@ -210,7 +213,7 @@ kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
 helm upgrade kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
-  --values 10_monitoring/labs/prometheus-values.yaml \
+  --values labs/prometheus-values.yaml \
   --version 94.5.0
 ```
 
@@ -550,14 +553,15 @@ Use the values file at `labs/prometheus-values.yaml` to install kube-prometheus-
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
 
-# 2. Create namespace and the Grafana admin Secret
-kubectl create namespace monitoring
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+# 2. Create namespace and the Grafana admin Secret (skipped if they exist)
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 
-# 3. Install
-helm install kube-prometheus-stack \
+# 3. Install (run from the 10_monitoring folder; upgrade --install is safe to repeat)
+helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --version 94.5.0 \
   --namespace monitoring \

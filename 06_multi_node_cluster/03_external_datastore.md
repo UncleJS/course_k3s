@@ -149,17 +149,19 @@ FLUSH PRIVILEGES;
 Verify connectivity from your k3s server nodes before installing:
 
 ```bash
-# Install mysql client
-sudo apt-get install -y mysql-client   # Ubuntu/Debian
-sudo dnf install -y mysql              # RHEL/Fedora
+# Install the MariaDB client (RHEL/Rocky; Ubuntu/Debian: sudo apt-get install -y mariadb-client)
+sudo dnf install -y mariadb
 
-# Test connection
-mysql -h <DB_HOST> -u k3s -pStrongPassword123! k3s -e "SELECT 1"
-# Expected: 1
-
-# Test that k3s user can create tables
-mysql -h <DB_HOST> -u k3s -pStrongPassword123! k3s \
-  -e "CREATE TABLE test (id INT); DROP TABLE test;"
+DB_HOST="REPLACE_ME"   # the database server's IP or DNS name
+if [ "$DB_HOST" = REPLACE_ME ]; then
+  echo "Set DB_HOST first"
+else
+  # Test connection (expected: 1)
+  mysql -h "$DB_HOST" -u k3s -p'StrongPassword123!' k3s -e "SELECT 1"
+  # Test that k3s user can create tables
+  mysql -h "$DB_HOST" -u k3s -p'StrongPassword123!' k3s \
+    -e "CREATE TABLE test (id INT); DROP TABLE test;"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -182,13 +184,18 @@ GRANT ALL ON SCHEMA public TO k3s;
 Verify connectivity:
 
 ```bash
-# Test connection
-psql "postgres://k3s:StrongPassword123!@<DB_HOST>:5432/k3s" -c "SELECT 1"
-# Expected: 1
+sudo dnf install -y postgresql   # PostgreSQL client
 
-# Test from the k3s server node (ensure pg client is installed)
-psql "postgres://k3s:StrongPassword123!@<DB_HOST>:5432/k3s" \
-  -c "CREATE TABLE test (id INT); DROP TABLE test;"
+DB_HOST="REPLACE_ME"   # the database server's IP or DNS name
+if [ "$DB_HOST" = REPLACE_ME ]; then
+  echo "Set DB_HOST first"
+else
+  # Test connection (expected: 1)
+  psql 'postgres://k3s:StrongPassword123!@'"${DB_HOST}"':5432/k3s' -c "SELECT 1"
+  # Test that k3s user can create tables
+  psql 'postgres://k3s:StrongPassword123!@'"${DB_HOST}"':5432/k3s' \
+    -c "CREATE TABLE test (id INT); DROP TABLE test;"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -214,14 +221,19 @@ disable:
   - traefik      # if using another ingress or Gateway API controller
 ```
 
-```bash
-sudo chmod 600 /etc/rancher/k3s/config.yaml
+> **Fresh server VM only.** On a host where k3s already runs, a `datastore-endpoint` switches the cluster to the (empty) database. To move an existing cluster, use [Migrating from SQLite](#migrating-from-sqlite-to-external-datastore).
 
+```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+sudo test -s /etc/rancher/k3s/config.yaml || { echo "Write /etc/rancher/k3s/config.yaml first"; exit 1; }
+sudo chmod 600 /etc/rancher/k3s/config.yaml
 # Install k3s (reads config.yaml automatically)
 curl -sfL https://get.k3s.io | sh -
+)
 
 # Verify the kine table was created
-mysql -h 192.168.1.50 -u k3s -pStrongPassword123! k3s -e "SHOW TABLES;"
+mysql -h 192.168.1.50 -u k3s -p'StrongPassword123!' k3s -e "SHOW TABLES;"
 # +-------------------+
 # | Tables_in_k3s     |
 # +-------------------+
@@ -271,9 +283,13 @@ tls-san:
 ```
 
 ```bash
-# On server-02 and server-03
+# On server-02 and server-03 (fresh VMs)
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+sudo test -s /etc/rancher/k3s/config.yaml || { echo "Write /etc/rancher/k3s/config.yaml first"; exit 1; }
 sudo chmod 600 /etc/rancher/k3s/config.yaml
 curl -sfL https://get.k3s.io | sh -
+)
 
 # Verify all servers appear
 kubectl get nodes
@@ -343,7 +359,7 @@ flowchart LR
 
 Patroni manages automatic failover for PostgreSQL. Use HAProxy or a virtual IP to route k3s connections to the current primary:
 
-```bash
+```yaml
 # Connection string for Patroni-managed PostgreSQL
 datastore-endpoint: "postgres://k3s:pass@patroni-vip:5432/k3s?sslmode=disable"
 ```
@@ -366,10 +382,19 @@ datastore-endpoint: "mysql://k3s:pass@tcp(my-cluster.cluster-xyz.us-east-1.rds.a
 Agents don't need the datastore endpoint — they only talk to the server's API via the WebSocket tunnel:
 
 ```bash
+# On each WORKER VM (not on a server)
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+LB_IP="REPLACE_ME"
+NODE_TOKEN="REPLACE_ME"   # from a server: sudo cat /var/lib/rancher/k3s/server/node-token
+if [ "$LB_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
+  echo "Set LB_IP and NODE_TOKEN first"; exit 1
+fi
 curl -sfL https://get.k3s.io | \
-  K3S_URL=https://<LB_IP>:6443 \
-  K3S_TOKEN=<NODE_TOKEN> \
+  K3S_URL="https://${LB_IP}:6443" \
+  K3S_TOKEN="$NODE_TOKEN" \
   sh -
+)
 ```
 
 The `NODE_TOKEN` must be copied from one of the server nodes:
@@ -389,19 +414,30 @@ sudo cat /var/lib/rancher/k3s/server/node-token
 
 ```mermaid
 flowchart TD
-    BACKUP["Step 1: Backup all resources<br/>kubectl get all --all-namespaces -o yaml"] --> STOP["Step 2: Stop k3s<br/>systemctl stop k3s"]
-    STOP --> EXPORT["Step 3: Export SQLite (optional reference)<br/>sqlite3 state.db .dump > backup.sql"]
-    EXPORT --> CONFIG["Step 4: Add datastore-endpoint<br/>to /etc/rancher/k3s/config.yaml"]
-    CONFIG --> REMOVE["Step 5: Remove old SQLite state<br/>rm -rf /var/lib/rancher/k3s/server/db"]
-    REMOVE --> START["Step 6: Start k3s<br/>(creates fresh DB via kine)"]
-    START --> RESTORE["Step 7: Re-apply all workloads<br/>kubectl apply -f cluster-backup/"]
+    BACKUP["Step 1: Export workloads<br/>kubectl get -o json, filtered by jq"] --> SWITCH
+    subgraph SWITCH["Step 2: Switch the datastore (one block)"]
+        STOP["Stop k3s<br/>systemctl stop k3s"] --> EXPORT["SQLite dump (optional reference)<br/>sqlite3 state.db .dump"]
+        EXPORT --> CONFIG["Add datastore-endpoint<br/>to /etc/rancher/k3s/config.yaml"]
+        CONFIG --> REMOVE["Move old SQLite state aside<br/>mv server/db server/db.sqlite-DATE"]
+        REMOVE --> START["Start k3s<br/>(creates a fresh DB via kine)"]
+    end
+    SWITCH --> RESTORE["Step 3: Re-apply all workloads<br/>kubectl apply -f cluster-backup/"]
 ```
 
+> **Warning: this replaces the cluster's datastore.** Run it on the server, and only after the export in Step 1 has passed its checks. Steps 1 to 3 are each one block: paste them one at a time and read the output before you go on. Nothing is deleted: the old SQLite directory is moved aside, so you can go back to it (see "Roll back" below).
+
+Install the tools first (minimal RHEL has neither `jq` nor `sqlite`):
+
 ```bash
-# Step 1: Export your workloads, one file per kind (needs jq).
-# This drops kube-system (k3s recreates it), the per-namespace kube-root-ca.crt
-# ConfigMap, and the fields that kubectl refuses on create (resourceVersion,
-# uid, status, ...). It keeps PV data links by removing only the old claim uid.
+sudo dnf install -y jq sqlite   # Ubuntu/Debian: sudo apt-get install -y jq sqlite3
+```
+
+**Step 1: export your workloads**, one file per kind. This drops kube-system (k3s recreates it), the per-namespace kube-root-ca.crt ConfigMap, and the fields that kubectl refuses on create (resourceVersion, uid, status, ...). It keeps PV data links by removing only the old claim uid. The block stops if any export fails or comes out empty.
+
+```bash
+(
+set -euo pipefail
+command -v jq >/dev/null || { echo "jq is not installed: run the dnf line above"; exit 1; }
 mkdir -p cluster-backup
 FILTER='.items |= map(select(.metadata.namespace != "kube-system" and .metadata.name != "kube-root-ca.crt"))
   | del(.items[].metadata.resourceVersion, .items[].metadata.uid,
@@ -412,32 +448,51 @@ FILTER='.items |= map(select(.metadata.namespace != "kube-system" and .metadata.
 for kind in namespaces persistentvolumes persistentvolumeclaims configmaps secrets \
             serviceaccounts services deployments statefulsets daemonsets cronjobs ingresses; do
   kubectl get "$kind" --all-namespaces -o json | jq "$FILTER" > "cluster-backup/${kind}.json"
+  [ -s "cluster-backup/${kind}.json" ] || { echo "cluster-backup/${kind}.json is empty: stop here"; exit 1; }
 done
+chmod 600 cluster-backup/*.json   # the secrets export holds every Secret in clear text
+echo "Export OK: $(ls cluster-backup | wc -l) files in cluster-backup/"
+)
 # Not covered: CRDs and custom resources, RBAC, NetworkPolicies, HelmCharts, etc.
 # Add those kinds to the list if you use them, or use Velero (Module 13).
+```
 
-# Step 2: Stop k3s
+**Step 2: stop k3s, keep a SQLite dump, and point k3s at the new datastore.** Fill in `DATASTORE` first. The block refuses to run if Step 1 did not finish, and it adds the line to `config.yaml` instead of opening an editor.
+
+```bash
+(
+set -euo pipefail
+DATASTORE="REPLACE_ME"   # e.g. mysql://k3s:PASSWORD@tcp(DB_HOST:3306)/k3s
+[ "$DATASTORE" != REPLACE_ME ] || { echo "Set DATASTORE first"; exit 1; }
+[ -s cluster-backup/deployments.json ] || { echo "Run Step 1 first"; exit 1; }
+! sudo grep -q '^datastore-endpoint:' /etc/rancher/k3s/config.yaml 2>/dev/null || { echo "config.yaml already has a datastore-endpoint"; exit 1; }
 sudo systemctl stop k3s
-
-# Step 3: Export SQLite data (optional — for reference only)
+# SQLite dump for reference (optional)
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump > sqlite-dump.sql
-
-# Step 4: Update config.yaml with datastore-endpoint
-sudo vim /etc/rancher/k3s/config.yaml
-# Add: datastore-endpoint: "mysql://k3s:pass@tcp(192.168.1.50:3306)/k3s"
-
-# Step 5: Remove old SQLite state (k3s will error if both exist)
-sudo rm -rf /var/lib/rancher/k3s/server/db
-
-# Step 6: Start k3s (creates fresh kine table)
+chmod 600 sqlite-dump.sql
+sudo mkdir -p /etc/rancher/k3s
+# Append the key; add a newline first if config.yaml does not end with one
+{ sudo test -s /etc/rancher/k3s/config.yaml && [ -n "$(sudo tail -c1 /etc/rancher/k3s/config.yaml)" ] && echo
+  echo "datastore-endpoint: \"${DATASTORE}\""; } | sudo tee -a /etc/rancher/k3s/config.yaml >/dev/null
+sudo chmod 600 /etc/rancher/k3s/config.yaml
+# Move the old SQLite state aside (not deleted) so k3s starts clean
+sudo mv /var/lib/rancher/k3s/server/db "/var/lib/rancher/k3s/server/db.sqlite-$(date -u '+%Y%m%d%H%M%S')"
 sudo systemctl start k3s
-sudo systemctl status k3s
+)
+```
 
-# Step 7: Re-apply the exported resources (namespaces and PVs first)
+**Step 3: re-apply the exported resources** (namespaces and PVs first), once `kubectl get nodes` shows the node Ready again:
+
+```bash
+# The new datastore is empty: wait for the node to register, then to be Ready
+timeout 180 sh -c 'until kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
+kubectl wait --for=condition=Ready node --all --timeout=180s
 kubectl apply -f cluster-backup/namespaces.json
 kubectl apply -f cluster-backup/persistentvolumes.json
 kubectl apply -f cluster-backup/
 ```
+
+**Roll back** (only if the new datastore does not work): stop k3s, remove the `datastore-endpoint:` line from `/etc/rancher/k3s/config.yaml` (`sudo vi /etc/rancher/k3s/config.yaml`), move the newest `/var/lib/rancher/k3s/server/db.sqlite-*` directory back to `/var/lib/rancher/k3s/server/db`, and start k3s.
 
 > **Note:** User workloads stored in SQLite are **not** automatically migrated. They must be re-applied from backup. Internal k3s state (node certificates, etc.) is regenerated on first boot.
 
@@ -469,17 +524,31 @@ kubectl apply -f cluster-backup/
 ### Prerequisites
 
 - A MariaDB or MySQL server reachable from your k3s host (or run one locally)
-- k3s not yet installed (fresh install) OR use the migration procedure above
+- A **fresh VM where k3s is not installed yet**. On your existing cluster, use the migration procedure above instead.
+
+> **Warning: fresh VM only.** If k3s already runs on this host, the config below switches it to an empty MariaDB datastore: every workload seems to vanish, and the old config.yaml is overwritten. The first block below refuses to run where k3s is installed.
 
 ### Option A: Quick lab with local MariaDB container
 
+Install the tools first (minimal RHEL has neither podman nor the MariaDB client):
+
 ```bash
+sudo dnf install -y podman mariadb openssl
+```
+
+```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
+[ ! -e /etc/rancher/k3s/config.yaml ] || { echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1; }
+set -euo pipefail
 # 1. Run MariaDB locally (for testing only — use a real DB for production).
 #    Random passwords, port bound to localhost only, data in a named volume.
-#    Save DB_PASS somewhere safe: later steps (and new shells) need it.
+#    DB_PASS is saved to ~/.mariadb-k3s.pass (mode 600): later blocks read it.
+#    A re-run reuses the saved password, so it keeps matching the container.
 DB_ROOT_PASS="$(openssl rand -hex 16)"
-DB_PASS="$(openssl rand -hex 16)"
-podman run -d --name mariadb-k3s \
+[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 > ~/.mariadb-k3s.pass )
+DB_PASS="$(cat ~/.mariadb-k3s.pass)"
+podman container exists mariadb-k3s || podman run -d --name mariadb-k3s \
   -e MARIADB_ROOT_PASSWORD="$DB_ROOT_PASS" \
   -e MARIADB_DATABASE=k3s \
   -e MARIADB_USER=k3s \
@@ -489,7 +558,9 @@ podman run -d --name mariadb-k3s \
   docker.io/library/mariadb:11.8
 
 # 2. Wait for MariaDB to be ready (the first start initialises the data dir)
-until podman exec mariadb-k3s healthcheck.sh --connect >/dev/null 2>&1; do sleep 2; done
+for _ in $(seq 60); do
+  podman exec mariadb-k3s healthcheck.sh --connect >/dev/null 2>&1 && break; sleep 2
+done
 
 # 3. Verify connectivity
 mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "SELECT 1"
@@ -501,21 +572,29 @@ datastore-endpoint: "mysql://k3s:${DB_PASS}@tcp(127.0.0.1:3306)/k3s"
 EOF
 sudo chmod 600 /etc/rancher/k3s/config.yaml
 
-# 5. Install k3s (or restart if already installed — it will use new config)
+# 5. Install k3s on this fresh VM (reads config.yaml)
 curl -sfL https://get.k3s.io | sh -
+)
+```
 
-# 6. Verify cluster is using the database
-kubectl get nodes
+Verify that the cluster uses the database:
+
+```bash
+# Wait for the node to register, then to be Ready
+timeout 180 sh -c 'until sudo /usr/local/bin/k3s kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
+sudo /usr/local/bin/k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+DB_PASS="$(cat ~/.mariadb-k3s.pass)"
 mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "SELECT COUNT(*) AS row_count FROM kine;"
 # row_count should be > 100 (all the default k3s API objects)
 ```
 
-> This container does not restart after a reboot, and k3s cannot start without its datastore. For anything longer-lived than a quick test, run MariaDB as a Quadlet (systemd) unit or use a managed database.
+> **Warning: this lab cluster does not survive a reboot as is.** The MariaDB container is not managed by systemd, so it does not start at boot, and k3s cannot start without its datastore. After a reboot, run `podman start mariadb-k3s` and then `sudo systemctl restart k3s`. For anything longer-lived than a quick test, run MariaDB as a Quadlet (systemd) unit or use a managed database. To remove the lab: `sudo /usr/local/bin/k3s-uninstall.sh`, then `podman rm -f mariadb-k3s`, `podman volume rm mariadb-k3s-data` and `rm ~/.mariadb-k3s.pass`.
 
 ### Option B: Inspect the kine table
 
 ```bash
 # See what Kubernetes objects look like in the database
+DB_PASS="$(cat ~/.mariadb-k3s.pass)"
 mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "
 SELECT name, LENGTH(value) as size_bytes
 FROM kine

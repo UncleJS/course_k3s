@@ -240,8 +240,9 @@ configs:
 Put the same registries.yaml on **every** node that pulls images, then restart k3s on each one. On a multi-node cluster use the registry host's name or IP instead of `localhost`: `localhost` on an agent is the agent itself.
 
 ```bash
+# Run the line that matches the node (choose ONE per node)
 sudo systemctl restart k3s         # server nodes
-sudo systemctl restart k3s-agent   # agent nodes
+# sudo systemctl restart k3s-agent # agent nodes
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -262,10 +263,16 @@ sudo cat /etc/rancher/k3s/k3s.yaml
 > **Important:** The default k3s.yaml contains `server: https://127.0.0.1:6443`. Replace `127.0.0.1` with the actual public IP or hostname of your k3s server before storing as a CI secret.
 
 ```bash
-# Replace the server address
-sudo cat /etc/rancher/k3s/k3s.yaml \
-  | sed 's/127.0.0.1/YOUR_K3S_SERVER_IP/g' \
-  | base64 -w 0
+# Replace the server address with one the CI runner can reach
+K3S_SERVER_IP="REPLACE_ME"    # e.g. the node's IP: hostname -I | awk '{print $1}'
+if [ "$K3S_SERVER_IP" = REPLACE_ME ]; then
+  echo "set K3S_SERVER_IP first"
+else
+  sudo cat /etc/rancher/k3s/k3s.yaml \
+    | sed "s/127.0.0.1/${K3S_SERVER_IP}/g" \
+    | base64 -w 0
+  echo
+fi
 # Copy the base64 output into your CI secret
 ```
 

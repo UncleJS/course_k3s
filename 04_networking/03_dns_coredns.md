@@ -267,10 +267,32 @@ Each `kubectl apply` of `coredns-custom` replaces the whole `data` section, so k
 
 The default `forward . /etc/resolv.conf` sends external queries to the nameservers in the resolv.conf that the kubelet passes to CoreDNS. To change the upstream servers for everything, point k3s at a different resolv.conf instead of editing the Corefile:
 
+> **Optional, and only with real DNS servers.** You do not need this for the course: the default already uses the node's resolvers. If the addresses you put here are not working DNS servers, every external name lookup from every pod fails until you undo it. The block first tests each server from the node and stops if one does not answer.
+
 ```bash
-printf 'nameserver 192.168.1.1\nnameserver 192.168.1.2\n' | sudo tee /etc/rancher/k3s/resolv.conf
+sudo dnf install -y bind-utils   # provides dig, used for the check below
+(
+DNS1="REPLACE_ME"   # a DNS server your node can reach, e.g. your router
+DNS2="REPLACE_ME"   # a second one (or the same value again)
+if [ "$DNS1" = REPLACE_ME ] || [ "$DNS2" = REPLACE_ME ]; then
+  echo "Set DNS1 and DNS2 first"; exit 1
+fi
+for d in "$DNS1" "$DNS2"; do
+  dig +short +time=2 +tries=1 example.com "@$d" | grep -q . || { echo "$d did not answer a DNS query: not changing anything"; exit 1; }
+done
+printf 'nameserver %s\nnameserver %s\n' "$DNS1" "$DNS2" | sudo tee /etc/rancher/k3s/resolv.conf
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 echo 'resolv-conf: /etc/rancher/k3s/resolv.conf' | sudo tee /etc/rancher/k3s/config.yaml.d/60-resolv-conf.yaml
+sudo systemctl restart k3s
+kubectl rollout restart deployment/coredns -n kube-system
+kubectl rollout status deployment/coredns -n kube-system --timeout=120s
+)
+```
+
+**Undo** (back to the node's own resolvers):
+
+```bash
+sudo rm -f /etc/rancher/k3s/config.yaml.d/60-resolv-conf.yaml /etc/rancher/k3s/resolv.conf
 sudo systemctl restart k3s
 kubectl rollout restart deployment/coredns -n kube-system
 ```
@@ -528,12 +550,17 @@ flowchart TD
 # --- Step 1: Check CoreDNS is running ---
 kubectl get pods -n kube-system -l k8s-app=kube-dns
 kubectl get svc kube-dns -n kube-system
+```
 
-# --- Step 2: Run a debug pod with full network tools ---
+**Step 2: run a debug pod with full network tools.** This opens a shell inside the pod; type the commands in the next block there, then `exit` (the pod is removed on exit).
+
+```bash
 kubectl run -it --rm dns-debug \
   --image=nicolaka/netshoot:v0.17 \
   --restart=Never -- bash
+```
 
+```bash
 # Inside netshoot:
 # Basic service resolution
 nslookup kubernetes.default.svc.cluster.local
@@ -550,7 +577,11 @@ dig kubernetes.default.svc.cluster.local @10.43.0.10
 
 # Check for NXDOMAIN vs timeout (timeout = network issue; NXDOMAIN = name issue)
 dig @10.43.0.10 nonexistent.default.svc.cluster.local +timeout=2
+```
 
+Back on the host:
+
+```bash
 # --- Step 3: Check CoreDNS logs ---
 kubectl logs -n kube-system -l k8s-app=kube-dns --tail=50
 
@@ -561,11 +592,20 @@ kubectl logs -n kube-system -l k8s-app=kube-dns --tail=50
 kubectl get configmap coredns -n kube-system -o yaml
 
 # --- Step 5: Check CoreDNS metrics (Prometheus endpoint) ---
-kubectl port-forward -n kube-system svc/kube-dns 9153:9153
+# port-forward runs in the background here and is stopped afterwards
+kubectl port-forward -n kube-system svc/kube-dns 9153:9153 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
 curl -s http://localhost:9153/metrics | grep coredns_dns_requests_total
+kill "$PF_PID"
 
 # --- Step 6: Check from the specific failing pod ---
-kubectl exec -it my-failing-pod -- nslookup kubernetes 10.43.0.10
+FAILING_POD="REPLACE_ME"   # name of the pod whose DNS fails
+if [ "$FAILING_POD" = REPLACE_ME ]; then
+  echo "Set FAILING_POD first"
+else
+  kubectl exec "$FAILING_POD" -- nslookup kubernetes 10.43.0.10
+fi
 # If this works but service DNS fails → wrong namespace or selector
 ```
 
@@ -583,7 +623,7 @@ kubectl exec -it my-failing-pod -- nslookup kubernetes 10.43.0.10
 | ndots causing extra lookups | Slow DNS for apps connecting to external services | Lower `ndots` to 2 or use FQDN with trailing dot |
 | Cross-namespace DNS fails | `service not found` errors | Use full FQDN: `svc.namespace.svc.cluster.local` |
 | Loop plugin CPU spike | CoreDNS consumes 100% CPU | Node's `/etc/resolv.conf` points back to CoreDNS — remove the loop |
-| SELinux blocking DNS | CoreDNS `permission denied` errors | Install k3s SELinux policy: `dnf install k3s-selinux` |
+| SELinux blocking DNS | CoreDNS `permission denied` errors | The k3s installer normally installs `k3s-selinux` from the Rancher RPM repo (plain `dnf` cannot find it without that repo). Check with `rpm -q k3s-selinux`, and set `selinux: true` in `/etc/rancher/k3s/config.yaml` (see the [k3s SELinux docs](https://docs.k3s.io/advanced#selinux-support)) |
 | `reload` plugin not applying changes | `coredns-custom` changes not taking effect | The kubelet syncs mounted ConfigMaps after up to about a minute; or `kubectl rollout restart deployment/coredns -n kube-system` |
 | DNS works for some pods but not others | Pod running with `dnsPolicy: Default` | Ensure pod spec uses `ClusterFirst` or `ClusterFirstWithHostNet` |
 

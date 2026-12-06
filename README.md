@@ -481,13 +481,13 @@ For maintainers: every lab file can be checked in a throwaway container, without
 
 | Script | Does |
 |---|---|
-| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd |
-| `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout |
-| `scripts/start.sh` | Runs the lint job once and prints its report; exits non-zero on any failure |
+| `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd and checks that it can load every unit |
+| `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout. Ctrl-C stops the build and removes its buildah working containers |
+| `scripts/start.sh` | Rebuilds the image, then runs the lint job once and prints its report; exits non-zero on any failure. `--no-build` skips the rebuild |
 | `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would (a lab folder with a `kustomization.yaml` as one `kubectl apply -k` unit) and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
 | `scripts/stop.sh` | Stops the lint unit and the smoke-test cluster if they are running |
-| `scripts/restart.sh` | `stop.sh` then `start.sh` |
-| `scripts/uninstall.sh` | Removes the containers, the lint image and its build cache, and the pulled base and k3s images. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units |
+| `scripts/restart.sh` | `stop.sh` then `start.sh` (passes `--no-build` on) |
+| `scripts/uninstall.sh` | Removes the containers (including buildah working containers left by an interrupted build), pods, networks and secrets of the repo, the lint image and its build cache, and the pulled base and k3s images if nothing else uses them. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units. Exits non-zero if anything remains that it does not report as kept |
 
 ```bash
 scripts/install.sh      # once
@@ -499,9 +499,9 @@ scripts/smoke.sh        # apply every lab manifest to a throwaway k3s v1.37 clus
 scripts/uninstall.sh --purge --remove-quadlets
 ```
 
-Every script accepts `-h`/`--help`, and so does `lint/run-all.sh` (the lint job inside the image).
+Every script accepts `-h`/`--help`, and so does `lint/run-all.sh` (the lint job inside the image). Unknown arguments are an error. The scripts check their prerequisites (Podman, the systemd user session, installed units) before they change anything. Only one `install`, `build`, `start`, `restart`, `smoke` or `uninstall` runs at a time per setup (a lock in `$XDG_RUNTIME_DIR`); a second one is refused. `stop.sh` takes no lock, so it can always stop a running lint or smoke run.
 
-To run a second, independent copy next to the main one (for example from a parallel worktree), set `JOB=<slug>` (lowercase letters, digits and `-`). Every name then gets the prefix `course-k3s-job-<slug>`: units, image, containers, volumes and the `io.unclejs.repo` label. A JOB uninstall keeps the shared base images, since the main checkout still uses them.
+To run a second, independent copy next to the main one (for example from a parallel worktree), set `JOB=<slug>`: 1 to 40 ASCII characters, lowercase letters, digits and `-`, starting with a letter or digit, and not containing `course-k3s`. `JOB` set but empty (`JOB=`) is an error, so an empty slug variable can never act on the main setup; leave `JOB` unset for the main setup. Every name then gets the prefix `course-k3s-job-<slug>`: units, image, containers, volumes and the `io.unclejs.repo` label. Uninstall (main or JOB) removes the pulled `alpine` and `rancher/k3s` images only if nothing else uses them: no container, no other name or image built on them, and no installed unit of the main setup or another JOB.
 
 ```bash
 JOB=fix-docs scripts/install.sh

@@ -8,12 +8,14 @@
 #   4. Port 80 accessible from the internet (for HTTP-01 challenge)
 #
 # Replace "myapp.example.com" and "you@example.com" with your real values.
+# No public domain? Use the private CA path from lesson 03 instead:
+#   sed 's/name: letsencrypt-staging/name: lab-ca/' ingressroute-tls.yaml | kubectl apply -f -
 #
 # Apply:
 #   kubectl apply -f ingressroute-tls.yaml
 #
-# Watch certificate:
-#   kubectl get certificate -n tls-demo -w
+# Wait for the certificate:
+#   kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=300s
 #
 # Test:
 #   curl https://myapp.example.com/

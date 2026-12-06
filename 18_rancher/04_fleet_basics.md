@@ -256,7 +256,7 @@ One BundleDeployment per (Bundle, cluster) pair. Created by Fleet controllers; r
 kubectl get bundledeployment -A
 # Shows per-cluster deployment status
 
-kubectl describe bundledeployment -n cluster-fleet-default-<cluster>-<hash> my-app-xxxxx
+kubectl describe bundledeployment -A    # or: -n NAMESPACE NAME, taken from the get output above
 # Shows detailed status, applied resources, and error messages
 ```
 
@@ -632,7 +632,7 @@ kubectl describe bundle -n fleet-default my-app-xxxxx
 kubectl get bundledeployment -A
 
 # For a specific failing cluster's deployment:
-kubectl describe bundledeployment -n cluster-fleet-default-<cluster>-<hash> my-app-xxxxx
+kubectl describe bundledeployment -A    # or: -n NAMESPACE NAME, taken from the get output above
 # Check Status.Conditions and Status.Message for specific error
 ```
 
@@ -684,7 +684,7 @@ Fleet is powerful for its intended use case but has real limitations to be aware
 | Pitfall | Root Cause | Fix |
 |---------|-----------|-----|
 | GitRepo in `fleet-local` not reaching downstream clusters | `fleet-local` namespace targets only the local management cluster | Move GitRepo to `fleet-default` namespace |
-| Cluster labels missing — no clusters receive the bundle | clusterSelector has no matching clusters | Add labels to cluster objects: `kubectl label clusters.fleet.cattle.io <name> env=production -n fleet-default` |
+| Cluster labels missing — no clusters receive the bundle | clusterSelector has no matching clusters | Add labels to cluster objects: `kubectl label clusters.fleet.cattle.io CLUSTER_NAME env=production -n fleet-default` |
 | Bundle stuck in `WaitApplied` | fleet-agent on downstream cluster is not running | Check `cattle-fleet-system` namespace on downstream cluster |
 | Helm release name collision | Two GitRepos deploy to same namespace with same release name | Set a unique `helm.releaseName` in each bundle's `fleet.yaml` or use different target namespaces |
 | Private Git repo auth fails | `clientSecretName` missing or has wrong key names | Secret must have `username` and `password` keys (HTTPS) or `ssh-privatekey` (SSH) |
@@ -698,7 +698,12 @@ Fleet is powerful for its intended use case but has real limitations to be aware
 
 ## Lab: Deploy a Fleet GitRepo
 
-This lab deploys an Nginx application to clusters labelled `env=staging` using Fleet.
+This lab deploys the Kubernetes guestbook sample to clusters labelled `env=staging` using Fleet.
+
+> **Needs an imported downstream cluster.** On the course's single node there is none (see
+> [Lesson 03](03_import_existing_clusters.md#lab-step-by-step-import-walkthrough)), so the GitRepo
+> below matches no cluster and Steps 4-5 have nothing to check. Read the lab, or run it with a
+> second VM. Never label or target the management cluster's `local` cluster by mistake.
 
 ### Prerequisites
 
@@ -716,20 +721,27 @@ kubectl get clusters.fleet.cattle.io -n fleet-default --show-labels
 
 If labels are missing, add them:
 ```bash
-kubectl label clusters.fleet.cattle.io <cluster-name> \
-  env=staging \
-  -n fleet-default
+CLUSTER_NAME="REPLACE_ME"     # a NAME from the list above (not "local")
+if [ "$CLUSTER_NAME" = REPLACE_ME ]; then echo "set CLUSTER_NAME first"; else
+  kubectl label clusters.fleet.cattle.io "$CLUSTER_NAME" env=staging -n fleet-default
+fi
 ```
 
 ### Step 2: Apply the GitRepo
 
-Use the comprehensive example in the labs directory:
+Choose ONE. Both deploy the same `simple` guestbook manifests, so applying both makes two GitRepos
+own the same objects and they fight. If you switch, delete the other one first
+(`kubectl delete gitrepo --all -n fleet-default` removes both).
+
+Option A: the comprehensive example in the labs directory (run from the course root; it also
+creates `production-app` and `edge-app` GitRepos and a ClusterGroup, so Steps 3-7 below use
+`staging-app` instead of `guestbook-staging`):
 
 ```bash
 kubectl apply -f 18_rancher/labs/fleet-multi-cluster.yaml
 ```
 
-Or apply a minimal example directly:
+Option B: a minimal example applied directly (the steps below use this name):
 
 ```bash
 kubectl apply -f - <<'EOF'
@@ -756,14 +768,17 @@ EOF
 ### Step 3: Watch Fleet Reconcile
 
 ```bash
-# Watch GitRepo status
+# GitRepo, Bundle and BundleDeployment status (re-run until READY shows 1/1)
+kubectl get gitrepo -n fleet-default
+kubectl get bundle -n fleet-default
+# BundleDeployments live in per-cluster namespaces (cluster-fleet-default-CLUSTER-HASH)
+kubectl get bundledeployment -A
+```
+
+To follow changes live, run a watch on its own and stop it with Ctrl-C:
+
+```bash
 kubectl get gitrepo -n fleet-default -w
-
-# Watch Bundle creation
-kubectl get bundle -n fleet-default -w
-
-# Watch BundleDeployments (they live in per-cluster namespaces, cluster-fleet-default-<cluster>-<hash>)
-kubectl get bundledeployment -A -w
 ```
 
 Expected progression of `kubectl get gitrepo -n fleet-default`:
@@ -776,12 +791,17 @@ guestbook-staging  https://github.com/rancher/fleet-ex... abc123def456789  1/1
 ### Step 4: Verify Resources on Downstream Cluster
 
 ```bash
-# Switch to downstream cluster kubeconfig
-export KUBECONFIG=/path/to/downstream-kubeconfig.yaml
+# Switch to the downstream cluster kubeconfig (the file from Lesson 03)
+DOWNSTREAM_KUBECONFIG="${DOWNSTREAM_KUBECONFIG:-REPLACE_ME}"
+if [ ! -f "$DOWNSTREAM_KUBECONFIG" ]; then
+  echo "set DOWNSTREAM_KUBECONFIG to the downstream kubeconfig file first"
+else
+  export KUBECONFIG="$DOWNSTREAM_KUBECONFIG"
 
-# Check deployed resources
-kubectl get pods,svc -n default
-# Should show the guestbook: frontend, redis-master and redis-slave
+  # Check deployed resources
+  kubectl get pods,svc -n default
+  # Should show the guestbook: frontend, redis-master and redis-slave
+fi
 ```
 
 ### Step 5: Test Drift Correction
@@ -792,17 +812,19 @@ Manually modify the deployed resource to simulate drift:
 # Scale down the guestbook frontend manually on the downstream cluster
 kubectl scale deployment frontend --replicas=0 -n default
 
-# Watch — because the GitRepo sets correctDrift.enabled: true, Fleet restores
-# the replica count from Git. Without it, Fleet only marks the BundleDeployment
-# "Modified" and leaves your change in place.
-kubectl get pods -n default -w
+# Because the GitRepo sets correctDrift.enabled: true, Fleet restores the replica
+# count from Git. Without it, Fleet only marks the BundleDeployment "Modified" and
+# leaves your change in place. Wait for the frontend to come back (bounded):
+sleep 30
+kubectl get deployment frontend -n default
+kubectl get pods -n default
 ```
 
 ### Step 6: Check Status Commands
 
 ```bash
-# Switch back to management cluster kubeconfig
-export KUBECONFIG=/path/to/management-kubeconfig.yaml
+# Switch back to the management cluster (the course node's own kubeconfig)
+export KUBECONFIG="$HOME/.kube/config"
 
 # Full Fleet status summary
 kubectl get gitrepo -A

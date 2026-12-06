@@ -12,7 +12,8 @@
 #
 #   On each WORKER, join the cluster. The token is read from K3S_TOKEN (or a
 #   hidden prompt), never from the command line, so it stays out of shell
-#   history and `ps` output:
+#   history and `ps` output. Run the two lines one at a time (pasted together,
+#   the hidden prompt would read the second line as the token):
 #     read -rsp 'k3s token: ' K3S_TOKEN; echo; export K3S_TOKEN
 #     sudo --preserve-env=K3S_TOKEN bash join-agent.sh --join --server <SERVER_IP>
 #
@@ -127,19 +128,23 @@ generate_join_command() {
   echo "Token (from ${TOKEN_FILE}):"
   echo "  ${TOKEN}"
   echo ""
-  echo "Run the following on each worker node (paste the token at the hidden prompt):"
+  echo "On each worker node (NOT on this server), run these two lines ONE AT A TIME."
+  echo "Type or paste the first line alone and press Enter; paste the token at the"
+  echo "hidden prompt; only then run the second line. Pasting both lines together"
+  echo "makes the prompt read the second line as the token."
   echo ""
-  echo -e "${BLUE}read -rsp 'k3s token: ' K3S_TOKEN; echo; export K3S_TOKEN${NC}"
-  echo -e "${BLUE}sudo --preserve-env=K3S_TOKEN bash join-agent.sh --join --server ${SERVER_IP_AUTO}${NC}"
+  echo -e "  1) ${BLUE}read -rsp 'k3s token: ' K3S_TOKEN; echo; export K3S_TOKEN${NC}"
+  echo -e "  2) ${BLUE}sudo --preserve-env=K3S_TOKEN bash join-agent.sh --join --server ${SERVER_IP_AUTO}${NC}"
   echo ""
   warn "This is the SERVER token: it can join servers as well as agents."
   warn "For agents prefer a short-lived bootstrap token instead:"
-  warn "  sudo k3s token create --ttl 24h"
+  warn "  sudo /usr/local/bin/k3s token create --ttl 24h"
   echo ""
   # Node names must be unique in the cluster. Show the names already taken so
   # the operator can compare them with the hostname of each new worker.
   info "Node names already registered (each new worker needs a different one):"
-  k3s kubectl get nodes -o custom-columns=NAME:.metadata.name --no-headers 2>/dev/null \
+  # Full path: under sudo, RHEL's secure_path leaves out /usr/local/bin.
+  /usr/local/bin/k3s kubectl get nodes -o custom-columns=NAME:.metadata.name --no-headers 2>/dev/null \
     | sed 's/^/    /' || warn "Could not list nodes (is the API up?)"
 }
 
@@ -201,7 +206,10 @@ run_checks() {
   if systemctl is-active k3s-agent &>/dev/null 2>&1; then
     warn "k3s-agent is already running on this node. Joining again will restart it."
   elif systemctl is-active k3s &>/dev/null 2>&1; then
-    warn "k3s (server mode) is already running on this node."
+    # Installing an agent next to a server breaks both: the agent fights the
+    # server for its ports, and k3s-agent-uninstall.sh later stops the server.
+    error "k3s (server mode) is running on this node. Run --join/--check on a separate worker machine."
+    exit 1
   else
     info "No existing k3s installation detected ✓"
   fi

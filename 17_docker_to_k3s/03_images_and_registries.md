@@ -438,9 +438,9 @@ docker push \
 `cosign` from Sigstore signs OCI images with a keyless (OIDC-based) or key-based signature stored in the registry alongside the image.
 
 ```bash
-# Install cosign
-brew install cosign   # macOS
-# or: go install github.com/sigstore/cosign/v3/cmd/cosign@v3.1.6
+# Install cosign (Linux amd64, pinned; newer: https://github.com/sigstore/cosign/releases)
+sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+  -o /usr/local/bin/cosign && sudo chmod +x /usr/local/bin/cosign
 
 # Keyless signing (in CI with OIDC — GitHub Actions, etc.)
 cosign sign ghcr.io/myorg/taskr-web:1.2.3
@@ -532,17 +532,19 @@ When you need to transfer a Docker-built image directly into the k3s containerd 
 docker save taskr-web:1.2.3 -o taskr-web.tar
 
 # Import directly into k3s's containerd store
-sudo ctr -n k8s.io images import taskr-web.tar
+sudo /usr/local/bin/k3s ctr -n k8s.io images import taskr-web.tar
 
 # Verify it's available to k3s
-sudo ctr -n k8s.io images list | grep taskr-web
+sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep taskr-web
 
-# Alternative: use crictl (higher-level)
-sudo crictl pull --creds user:token docker.io/myuser/taskr-web:1.2.3
-sudo crictl images | grep taskr-web
+# crictl (higher-level) can pull from a registry instead of importing a tar:
+# sudo /usr/local/bin/k3s crictl pull --creds "$REG_USER:$REG_TOKEN" docker.io/myuser/taskr-web:1.2.3
+sudo /usr/local/bin/k3s crictl images | grep taskr-web
 ```
 
 > **Important namespace:** Always use `ctr -n k8s.io` — k3s keeps its images in the `k8s.io` containerd namespace, not the default namespace.
+>
+> **Use `sudo /usr/local/bin/k3s ctr`, never a bare `sudo ctr`.** sudo's `secure_path` on RHEL leaves out `/usr/local/bin` (see [Module 02](../02_installation/01_single_node_quickstart.md)). With Docker installed, a bare `sudo ctr` then runs Docker's `/usr/bin/ctr`, which talks to **Docker's** containerd, so the import "succeeds" into the wrong image store and k3s never sees it.
 
 ```mermaid
 flowchart LR
@@ -634,7 +636,7 @@ configs:
 sudo systemctl restart k3s
 
 # Verify k3s can reach the registry
-sudo crictl pull harbor.internal/myorg/taskr-web:1.2.3
+sudo /usr/local/bin/k3s crictl pull harbor.internal/myorg/taskr-web:1.2.3
 ```
 
 > **vs Docker daemon.json:** Docker's `"insecure-registries"` daemon setting is a global list. k3s's `registries.yaml` is more granular — you can set credentials, TLS config, and mirrors per registry hostname.
@@ -669,11 +671,11 @@ kubectl set image deployment/taskr-web \
   web=ghcr.io/myorg/taskr-web:1.2.4 \
   -n taskr
 
-# Or update the manifest and apply
-kubectl apply -f k3s/deployment-web.yaml
+# (Alternative, not in addition: update the image tag in your manifest and
+#  run `kubectl apply -f k3s/deployment-web.yaml`.)
 
-# Watch the rolling update
-kubectl rollout status deployment/taskr-web -n taskr
+# Wait for the rolling update
+kubectl rollout status deployment/taskr-web -n taskr --timeout=180s
 
 # Roll back if needed
 kubectl rollout undo deployment/taskr-web -n taskr
@@ -702,7 +704,7 @@ sudo sed -i 's/password: OLD_TOKEN/password: NEW_TOKEN/' \
 sudo systemctl restart k3s
 
 # Verify new credentials work
-sudo crictl pull ghcr.io/myorg/taskr-web:1.2.3
+sudo /usr/local/bin/k3s crictl pull ghcr.io/myorg/taskr-web:1.2.3
 ```
 
 > **Zero-downtime rotation:** Running Pods are not affected by credential rotation — they've already pulled their images. New Pod starts (during a rollout or node restart) will use the updated credentials.
@@ -734,10 +736,10 @@ scp taskr-images.tar node1:/tmp/
 
 # On the air-gapped node:
 # 4. Import into k3s containerd
-sudo ctr -n k8s.io images import /tmp/taskr-images.tar
+sudo /usr/local/bin/k3s ctr -n k8s.io images import /tmp/taskr-images.tar
 
 # 5. Verify
-sudo ctr -n k8s.io images list | grep -E 'taskr|postgres|redis'
+sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep -E 'taskr|postgres|redis'
 
 # 6. Deploy with imagePullPolicy: Never
 kubectl apply -f k3s/
@@ -801,13 +803,13 @@ kubectl apply -f k3s/
 # Docker with BuildKit (Docker 23.x+ has it by default)
 docker version   # verify BuildKit: BuildVersion in output
 
-# cosign
-brew install cosign   # macOS
-# Linux: https://github.com/sigstore/cosign/releases
+# cosign (Linux amd64, pinned; newer: https://github.com/sigstore/cosign/releases)
+sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
+  -o /usr/local/bin/cosign && sudo chmod +x /usr/local/bin/cosign
 
-# Trivy
-brew install trivy    # macOS
-# Linux: https://aquasecurity.github.io/trivy/latest/getting-started/installation/
+# Trivy (pinned; newer: https://github.com/aquasecurity/trivy/releases)
+curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+  | sudo sh -s -- -b /usr/local/bin v0.77.0
 ```
 
 ### Exercise 1: Multi-Stage Build and Scan
@@ -895,10 +897,10 @@ docker buildx imagetools inspect ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
 docker save taskr-web:lab -o /tmp/taskr-web-lab.tar
 
 # Import into k3s containerd
-sudo ctr -n k8s.io images import /tmp/taskr-web-lab.tar
+sudo /usr/local/bin/k3s ctr -n k8s.io images import /tmp/taskr-web-lab.tar
 
 # Verify
-sudo ctr -n k8s.io images list | grep taskr-web
+sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep taskr-web
 
 # Deploy using the local image
 kubectl create namespace taskr-lab 2>/dev/null || true
@@ -937,7 +939,7 @@ sudo systemctl restart k3s
 kubectl wait --for=condition=Ready nodes --all --timeout=60s
 
 # Pull using the registry config (no imagePullSecret needed)
-sudo crictl pull ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
+sudo /usr/local/bin/k3s crictl pull ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

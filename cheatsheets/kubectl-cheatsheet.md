@@ -33,6 +33,8 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## Cluster Info
 
 | Command | Description |
@@ -52,10 +54,10 @@
 |---------|-------------|
 | `kubectl config get-contexts` | List all contexts |
 | `kubectl config current-context` | Show active context |
-| `kubectl config use-context <name>` | Switch context |
-| `kubectl config set-context --current --namespace=<ns>` | Set default namespace |
+| `kubectl config use-context NAME` | Switch context |
+| `kubectl config set-context --current --namespace=NS` | Set default namespace |
 | `kubectl config view --minify` | Show current context config |
-| `kubectl config delete-context <name>` | Remove a context |
+| `kubectl config delete-context NAME` | Remove a context |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -65,13 +67,13 @@
 |---------|-------------|
 | `kubectl get nodes` | List nodes |
 | `kubectl get nodes -o wide` | List with IPs and OS info |
-| `kubectl describe node <name>` | Full node details |
+| `kubectl describe node NAME` | Full node details |
 | `kubectl top node` | CPU/memory usage |
-| `kubectl cordon <node>` | Mark node unschedulable |
-| `kubectl uncordon <node>` | Mark node schedulable |
-| `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data` | Evict all pods |
-| `kubectl taint nodes <node> key=val:NoSchedule` | Add taint |
-| `kubectl taint nodes <node> key:NoSchedule-` | Remove taint |
+| `kubectl cordon NODE` | Mark node unschedulable |
+| `kubectl uncordon NODE` | Mark node schedulable |
+| `kubectl drain NODE --ignore-daemonsets --delete-emptydir-data` | Evict all pods |
+| `kubectl taint nodes NODE key=val:NoSchedule` | Add taint |
+| `kubectl taint nodes NODE key:NoSchedule-` | Remove taint |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -86,27 +88,27 @@
 | `kubectl get pods -o wide` | Include node and IP |
 | `kubectl get pods --field-selector=status.phase=Running` | Filter by phase |
 | `kubectl get pods --sort-by=.metadata.creationTimestamp` | Sort by creation time |
-| `kubectl describe pod <name>` | Full pod details and events |
+| `kubectl describe pod NAME` | Full pod details and events |
 
 ### Logs
 
 | Command | Description |
 |---------|-------------|
-| `kubectl logs <pod>` | Stdout of first container |
-| `kubectl logs <pod> -c <container>` | Specific container |
-| `kubectl logs <pod> --previous` | Previous (crashed) container |
-| `kubectl logs <pod> -f` | Follow (tail) logs |
-| `kubectl logs <pod> --tail=100` | Last 100 lines |
-| `kubectl logs <pod> --since=1h` | Logs from last hour |
+| `kubectl logs POD` | Stdout of first container |
+| `kubectl logs POD -c CONTAINER` | Specific container |
+| `kubectl logs POD --previous` | Previous (crashed) container |
+| `kubectl logs POD -f` | Follow (tail) logs |
+| `kubectl logs POD --tail=100` | Last 100 lines |
+| `kubectl logs POD --since=1h` | Logs from last hour |
 | `kubectl logs -l app=myapp --all-containers` | Logs across label selector |
 
 ### Exec / Run
 
 | Command | Description |
 |---------|-------------|
-| `kubectl exec -it <pod> -- bash` | Interactive shell |
-| `kubectl exec -it <pod> -c <container> -- sh` | Shell in specific container |
-| `kubectl exec <pod> -- env` | Non-interactive command |
+| `kubectl exec -it POD -- bash` | Interactive shell |
+| `kubectl exec -it POD -c CONTAINER -- sh` | Shell in specific container |
+| `kubectl exec POD -- env` | Non-interactive command |
 | `kubectl run debug --image=nicolaka/netshoot:v0.17 -it --rm` | Ephemeral debug pod |
 | `kubectl run debug --image=busybox:1.38 -it --rm -- sh` | BusyBox debug shell |
 
@@ -114,8 +116,8 @@
 
 | Command | Description |
 |---------|-------------|
-| `kubectl delete pod <name>` | Delete pod (graceful) |
-| `kubectl delete pod <name> --grace-period=0 --force` | Force delete immediately |
+| `kubectl delete pod NAME` | Delete pod (graceful) |
+| `kubectl delete pod NAME --grace-period=0 --force` | Force delete immediately (last resort: skips graceful shutdown, and the container may keep running on the node) |
 | `kubectl delete pods --all` | Delete all pods in namespace |
 | `kubectl delete pods -l app=myapp` | Delete by label |
 
@@ -126,15 +128,15 @@
 | Command | Description |
 |---------|-------------|
 | `kubectl get deploy` | List deployments |
-| `kubectl describe deploy <name>` | Deployment details |
-| `kubectl rollout status deploy/<name>` | Watch rollout progress |
-| `kubectl rollout history deploy/<name>` | Revision history |
-| `kubectl rollout undo deploy/<name>` | Roll back one revision |
-| `kubectl rollout undo deploy/<name> --to-revision=2` | Roll back to revision N |
-| `kubectl rollout restart deploy/<name>` | Trigger rolling restart |
-| `kubectl scale deploy/<name> --replicas=3` | Scale deployment |
-| `kubectl set image deploy/<name> app=image:tag` | Update container image |
-| `kubectl autoscale deploy/<name> --min=2 --max=10 --cpu=80%` | Create HPA |
+| `kubectl describe deploy NAME` | Deployment details |
+| `kubectl rollout status deploy/NAME` | Watch rollout progress |
+| `kubectl rollout history deploy/NAME` | Revision history |
+| `kubectl rollout undo deploy/NAME` | Roll back one revision |
+| `kubectl rollout undo deploy/NAME --to-revision=2` | Roll back to revision N |
+| `kubectl rollout restart deploy/NAME` | Trigger rolling restart |
+| `kubectl scale deploy/NAME --replicas=3` | Scale deployment |
+| `kubectl set image deploy/NAME app=image:tag` | Update container image |
+| `kubectl autoscale deploy/NAME --min=2 --max=10 --cpu=80%` | Create HPA |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -144,10 +146,10 @@
 |---------|-------------|
 | `kubectl get svc` | List services |
 | `kubectl get svc -o wide` | Include selectors and ports |
-| `kubectl describe svc <name>` | Service details + endpoints |
-| `kubectl get endpoints <name>` | Show backing pod IPs |
-| `kubectl expose deploy/<name> --port=80 --target-port=8080` | Expose deployment |
-| `kubectl delete svc <name>` | Delete service |
+| `kubectl describe svc NAME` | Service details + endpoints |
+| `kubectl get endpoints NAME` | Show backing pod IPs |
+| `kubectl expose deploy/NAME --port=80 --target-port=8080` | Expose deployment |
+| `kubectl delete svc NAME` | Delete service |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -156,14 +158,14 @@
 | Command | Description |
 |---------|-------------|
 | `kubectl get cm` | List ConfigMaps |
-| `kubectl describe cm <name>` | ConfigMap data |
-| `kubectl create cm <name> --from-literal=key=val` | Create from literal |
-| `kubectl create cm <name> --from-file=config.yaml` | Create from file |
+| `kubectl describe cm NAME` | ConfigMap data |
+| `kubectl create cm NAME --from-literal=key=val` | Create from literal |
+| `kubectl create cm NAME --from-file=config.yaml` | Create from file |
 | `kubectl get secret` | List Secrets |
-| `kubectl describe secret <name>` | Secret metadata (no values) |
-| `kubectl create secret generic <name> --from-literal=pass=secret` | Create generic secret |
-| `kubectl create secret docker-registry <name> --docker-server=... --docker-username=... --docker-password=...` | Registry pull secret |
-| `kubectl get secret <name> -o jsonpath='{.data.password}' \| base64 -d` | Decode secret value |
+| `kubectl describe secret NAME` | Secret metadata (no values) |
+| `kubectl create secret generic NAME --from-literal=pass=secret` | Create generic secret |
+| `kubectl create secret docker-registry NAME --docker-server=... --docker-username=... --docker-password=...` | Registry pull secret |
+| `kubectl get secret NAME -o jsonpath='{.data.password}' \| base64 -d` | Decode secret value |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -172,10 +174,10 @@
 | Command | Description |
 |---------|-------------|
 | `kubectl get ns` | List namespaces |
-| `kubectl create ns <name>` | Create namespace |
-| `kubectl delete ns <name>` | Delete namespace and all resources |
-| `kubectl get all -n <name>` | All resources in namespace |
-| `kubectl -n <name> <command>` | Run command in namespace |
+| `kubectl create ns NAME` | Create namespace |
+| `kubectl delete ns NAME` | Delete namespace and all resources |
+| `kubectl get all -n NAME` | All resources in namespace |
+| `kubectl -n NAME COMMAND` | Run command in namespace |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -186,9 +188,9 @@
 | `kubectl get pods -l app=myapp` | Filter by label |
 | `kubectl get pods -l 'env in (prod,staging)'` | Set-based selector |
 | `kubectl get pods -l app=myapp,env=prod` | Multiple labels (AND) |
-| `kubectl label pod <name> env=prod` | Add/update label |
-| `kubectl label pod <name> env-` | Remove label |
-| `kubectl annotate pod <name> note="test"` | Add annotation |
+| `kubectl label pod NAME env=prod` | Add/update label |
+| `kubectl label pod NAME env-` | Remove label |
+| `kubectl annotate pod NAME note="test"` | Add annotation |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -203,9 +205,9 @@
 | `kubectl apply -k ./overlays/prod` | Apply Kustomize overlay |
 | `kubectl create -f manifest.yaml` | Imperative create |
 | `kubectl replace -f manifest.yaml` | Replace (must exist) |
-| `kubectl edit deploy/<name>` | Edit live resource in $EDITOR |
-| `kubectl patch deploy/<name> -p '{"spec":{"replicas":2}}'` | Strategic merge patch |
-| `kubectl patch deploy/<name> --type=json -p '[{"op":"replace","path":"/spec/replicas","value":2}]'` | JSON patch |
+| `kubectl edit deploy/NAME` | Edit live resource in $EDITOR |
+| `kubectl patch deploy/NAME -p '{"spec":{"replicas":2}}'` | Strategic merge patch |
+| `kubectl patch deploy/NAME --type=json -p '[{"op":"replace","path":"/spec/replicas","value":2}]'` | JSON patch |
 | `kubectl delete -f manifest.yaml` | Delete by manifest |
 | `kubectl delete deploy,svc -l app=myapp` | Delete multiple types by label |
 
@@ -224,16 +226,16 @@
 
 ```bash
 # Pod
-kubectl port-forward pod/<name> 8080:80
+kubectl port-forward pod/NAME 8080:80
 
 # Deployment (picks a pod)
-kubectl port-forward deploy/<name> 8080:80
+kubectl port-forward deploy/NAME 8080:80
 
 # Service
-kubectl port-forward svc/<name> 8080:80
+kubectl port-forward svc/NAME 8080:80
 
 # Bind to all interfaces
-kubectl port-forward svc/<name> 8080:80 --address=0.0.0.0
+kubectl port-forward svc/NAME 8080:80 --address=0.0.0.0
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -242,13 +244,13 @@ kubectl port-forward svc/<name> 8080:80 --address=0.0.0.0
 
 ```bash
 # Host -> Pod
-kubectl cp /local/path <pod>:/remote/path
+kubectl cp /local/path POD:/remote/path
 
 # Pod -> Host
-kubectl cp <pod>:/remote/path /local/path
+kubectl cp POD:/remote/path /local/path
 
 # Specific container
-kubectl cp <pod>:/path /local/path -c <container>
+kubectl cp POD:/path /local/path -c CONTAINER
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -261,7 +263,7 @@ kubectl cp <pod>:/path /local/path -c <container>
 | `kubectl get events -A` | All namespace events |
 | `kubectl get events --sort-by=.lastTimestamp` | Sort by time |
 | `kubectl get events --field-selector=type=Warning` | Warnings only |
-| `kubectl get events --field-selector=involvedObject.name=<pod>` | Events for specific pod |
+| `kubectl get events --field-selector=involvedObject.name=POD` | Events for specific pod |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -332,7 +334,7 @@ alias kctx='kubectl config use-context'
 alias kns='kubectl config set-context --current --namespace'
 
 # Kubernetes namespace switcher (requires kubens)
-# kubens <namespace>
+# kubens NAMESPACE
 
 # Watch pods (requires watch)
 alias watchpods='watch kubectl get pods'

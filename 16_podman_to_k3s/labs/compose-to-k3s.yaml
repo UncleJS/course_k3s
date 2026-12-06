@@ -14,19 +14,23 @@
 #   7. IngressRoute (Traefik — replaces Caddy)
 #
 # Prerequisites:
-#   - cert-manager and a ClusterIssuer named "letsencrypt" (Module 07).
+#   - cert-manager and the "letsencrypt-staging" ClusterIssuer from Module 07.
 #     Without the cert-manager CRDs, `kubectl apply` rejects the Certificate
 #     at the end of this file ("no matches for kind Certificate").
-#   - ghcr.io/myorg/taskr-web is a placeholder image. Replace it with your own
-#     image, or the web pods stay in ImagePullBackOff.
+#     taskr.example.com is a placeholder: Let's Encrypt only issues for a real
+#     domain you control that resolves to this node. Change both host names,
+#     or the Certificate stays Pending (the app still works over plain HTTP
+#     inside the cluster).
+#   - The web container uses the public podinfo demo image as a stand-in for
+#     the Taskr app. Replace it with your own image when you migrate a real app.
 #
 # Usage:
-#   # Create pull secret first:
-#   kubectl create secret docker-registry ghcr-creds \
-#     --docker-server=ghcr.io \
-#     --docker-username=myorg \
-#     --docker-password=<PAT> \
-#     -n taskr
+#   # Only for a private registry image, create a pull secret first
+#   # (and uncomment imagePullSecrets in the web Deployment):
+#   #   GHCR_USER="REPLACE_ME"; GHCR_PAT="REPLACE_ME"
+#   #   kubectl create secret docker-registry ghcr-creds \
+#   #     --docker-server=ghcr.io --docker-username="$GHCR_USER" \
+#   #     --docker-password="$GHCR_PAT" -n taskr
 #
 #   kubectl apply -f compose-to-k3s.yaml
 
@@ -344,8 +348,9 @@ spec:
         app: web
         app.kubernetes.io/part-of: taskr
     spec:
-      imagePullSecrets:
-        - name: ghcr-creds    # created separately (see file header)
+      # Only needed for a private registry image (see file header):
+      # imagePullSecrets:
+      #   - name: ghcr-creds
       # ── Init containers: wait for dependencies ───────────
       initContainers:
         - name: wait-for-postgres
@@ -373,7 +378,7 @@ spec:
       # ── Main application container ───────────────────────
       containers:
         - name: web
-          image: ghcr.io/myorg/taskr-web:2.1.0
+          image: ghcr.io/stefanprodan/podinfo:6.17.0   # stand-in for your taskr-web image
           ports:
             - containerPort: 3000
               name: http
@@ -381,6 +386,8 @@ spec:
             - name: NODE_ENV
               value: production
             - name: PORT
+              value: "3000"
+            - name: PODINFO_PORT         # makes the podinfo stand-in listen on 3000
               value: "3000"
             - name: DATABASE_URL
               valueFrom:
@@ -434,7 +441,7 @@ spec:
 # ════════════════════════════════════════════════
 # 7. IngressRoute (Traefik)
 #    Replaces: Compose service "proxy" (Caddy) + Caddyfile TLS config.
-#    Requires: cert-manager with a ClusterIssuer named "letsencrypt"
+#    Requires: cert-manager with the "letsencrypt-staging" ClusterIssuer
 #    See Module 07 for cert-manager setup.
 #
 #    External traffic flow:
@@ -479,7 +486,7 @@ spec:
   dnsNames:
     - taskr.example.com
   issuerRef:
-    name: letsencrypt
+    name: letsencrypt-staging   # Module 07; switch to letsencrypt-prod once staging works
     kind: ClusterIssuer
 
 ---

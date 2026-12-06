@@ -92,8 +92,8 @@ sequenceDiagram
 # Find the Helm controller pod
 kubectl get pods -n kube-system | grep helm-controller
 
-# Watch for active install jobs
-kubectl get jobs -n kube-system -w
+# Active and finished install jobs (add -w on its own to watch; Ctrl+C to stop)
+kubectl get jobs -n kube-system
 
 # All HelmChart resources (k3s-managed components)
 kubectl get helmchart -n kube-system
@@ -180,12 +180,12 @@ spec:
 ### Watching the Installation
 
 ```bash
-# Watch for the Job created by the controller
-kubectl get jobs -n kube-system -w
+# Wait for the Job created by the controller to finish
+sleep 10
+kubectl wait --for=condition=complete job/helm-install-my-podinfo -n kube-system --timeout=300s
 
-# Follow Job logs in real time
-JOB=$(kubectl get jobs -n kube-system -o name | grep helm-install-my-podinfo)
-kubectl logs -n kube-system $JOB -f
+# Show the Job's log (use -f instead of --tail on its own to follow it live)
+kubectl logs -n kube-system job/helm-install-my-podinfo --tail=30
 
 # Once complete, verify in target namespace
 kubectl get all -n web
@@ -241,15 +241,16 @@ spec:
         enabled: true
         format: json
 
-    # Redirect HTTP to HTTPS globally
-    ports:
-      web:
-        http:
-          redirections:
-            entryPoint:
-              to: websecure
-              scheme: https
-              permanent: true
+    # Optional: redirect HTTP to HTTPS globally. Left commented out on purpose:
+    # with it on, every plain-HTTP test in later modules returns a 301.
+    # ports:
+    #   web:
+    #     http:
+    #       redirections:
+    #         entryPoint:
+    #           to: websecure
+    #           scheme: https
+    #           permanent: true
 
     # Set resource limits
     resources:
@@ -265,6 +266,8 @@ spec:
       prometheus:
         entryPoint: traefik
 ```
+
+Save the YAML above as `traefik-config.yaml`, then apply it. It replaces any Traefik `HelmChartConfig` you applied in Module 07, so merge in any settings from there that you want to keep (for example the dashboard).
 
 ```bash
 # Apply the config
@@ -303,39 +306,35 @@ flowchart TD
 
 ### Using server/manifests for Bootstrap
 
+> **Runs ON THE k3s SERVER NODE** (it writes into `/var/lib/rancher/k3s/server/manifests/`). The example uses the small podinfo chart on purpose: a file in this folder is re-applied on every k3s restart, so a heavy chart dropped here (for example kube-prometheus-stack) would keep coming back and clash with the monitoring stack that Module 10 installs.
+
 ```bash
-# Drop a HelmChart definition at startup time
-sudo tee /var/lib/rancher/k3s/server/manifests/prometheus-stack.yaml <<'EOF'
+# Drop a HelmChart definition into the auto-deploy folder (small demo chart)
+sudo tee /var/lib/rancher/k3s/server/manifests/bootstrap-demo.yaml <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
-  name: prometheus
+  name: bootstrap-demo
   namespace: kube-system
 spec:
-  repo: https://prometheus-community.github.io/helm-charts
-  chart: kube-prometheus-stack
-  version: "94.5.0"
-  targetNamespace: monitoring
+  repo: https://stefanprodan.github.io/podinfo
+  chart: podinfo
+  version: "6.17.0"
+  targetNamespace: bootstrap-demo
   createNamespace: true
   valuesContent: |-
-    grafana:
-      adminPassword: changeme
-      persistence:
-        enabled: true
-        size: 5Gi
-    prometheus:
-      prometheusSpec:
-        retention: 15d
-        storageSpec:
-          volumeClaimTemplate:
-            spec:
-              resources:
-                requests:
-                  storage: 20Gi
+    replicaCount: 1
 EOF
 ```
 
 k3s detects the file within seconds and begins the installation. No `kubectl` command needed.
+
+Clean it up before you move on. Deleting the file alone is not enough (see the table below), so remove both the file and the `HelmChart`:
+
+```bash
+sudo rm -f /var/lib/rancher/k3s/server/manifests/bootstrap-demo.yaml
+kubectl delete helmchart bootstrap-demo -n kube-system --ignore-not-found
+```
 
 ### Important Behaviour Notes
 
@@ -397,6 +396,8 @@ flowchart TD
 The Helm CLI workflow remains fully functional in k3s — Helm talks directly to the Kubernetes API and manages its own release state.
 
 ### Complete Example: Prometheus Stack
+
+> **Explanation only: don't run this block now.** Module 10 installs kube-prometheus-stack for real, with values sized for a 4 GB node. Installing it here as well would leave a second stack (two operators, two node-exporters on host port 9100) that clashes with Module 10. If you already ran it, remove it with `helm uninstall prometheus -n monitoring` before Module 10.
 
 ```bash
 # Step 1: Add the chart repository
@@ -489,8 +490,10 @@ helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
   --create-namespace \
   --values values-prometheus.yaml
 
-# Diff before upgrading (requires helm-diff plugin)
-helm plugin install https://github.com/databus23/helm-diff
+# Diff before upgrading (requires the helm-diff plugin, which needs git to install).
+# Helm 4 verifies plugin sources and helm-diff doesn't support that yet, hence --verify=false.
+sudo dnf install -y git
+helm plugin install https://github.com/databus23/helm-diff --verify=false
 helm diff upgrade prometheus prometheus-community/kube-prometheus-stack \
   --values values-prometheus.yaml -n monitoring
 
@@ -509,7 +512,10 @@ kubectl get secrets -n monitoring -l owner=helm
 
 # The most recent release is the current state.
 # The release is base64-encoded twice (Secret data + Helm's own encoding), then gzipped.
-kubectl get secret sh.helm.release.v1.prometheus.v3 -n monitoring \
+sudo dnf install -y jq
+LATEST=$(kubectl get secrets -n monitoring -l owner=helm,name=prometheus \
+  --sort-by=.metadata.creationTimestamp -o name | tail -1)
+kubectl get "$LATEST" -n monitoring \
   -o jsonpath='{.data.release}' | base64 -d | base64 -d | gzip -d | jq . | less
 ```
 
@@ -819,11 +825,16 @@ spec:
       type: NodePort
 EOF
 
-# Watch the install Job
-kubectl get jobs -n kube-system -w
+# Wait for the install Job to finish (no -w watch, so the rest of the paste still runs).
+# The controller needs a few seconds to create the Job first.
+sleep 10
+kubectl wait --for=condition=complete job/helm-install-crd-demo-podinfo \
+  -n kube-system --timeout=180s
 kubectl get all -n crd-demo
 
 # ── Method 3: server/manifests ──────────────────────────────────────
+# The sudo tee / sudo sed / sudo rm lines below run ON THE k3s SERVER NODE.
+# The kubectl and helm lines work on the node or on your workstation.
 sudo tee /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart

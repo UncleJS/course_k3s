@@ -623,6 +623,7 @@ done
 
 ```bash
 # Grep audit log for PSA-generated annotations (if audit logging is enabled)
+sudo dnf install -y jq
 sudo grep 'pod-security' /var/lib/rancher/k3s/server/logs/audit.log | jq .
 ```
 
@@ -661,12 +662,18 @@ For these use cases, you need a policy engine on top of PSS:
 
 Kyverno is a Kubernetes-native policy engine that uses Kubernetes YAML — no Rego language to learn.
 
+The example policy is scoped to one demo namespace and starts in `Audit` mode. A cluster-wide `Enforce` version of it would reject nearly every pod in every later module (monitoring, Argo CD, Flux, Velero, …), because none of them pull from `registry.company.com`.
+
 ```bash
 # Install Kyverno
 # Pinned to v1.20.0; find newer releases at https://github.com/kyverno/kyverno/releases
 kubectl create -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml
 
-# Example: require all images to come from approved registries
+# Wait for Kyverno's admission webhooks before creating policies
+kubectl wait --for=condition=Available deploy --all -n kyverno --timeout=180s
+
+# Example: require images to come from an approved registry, in kyverno-demo only
+kubectl create namespace kyverno-demo
 kubectl apply -f - <<EOF
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
@@ -679,14 +686,29 @@ spec:
         any:
           - resources:
               kinds: [Pod]
+              namespaces: [kyverno-demo]
       validate:
-        failureAction: Enforce   # rule-level; spec.validationFailureAction is deprecated
+        # Audit only reports violations. Enforce (rule-level;
+        # spec.validationFailureAction is deprecated) would reject the pod.
+        failureAction: Audit
         message: "Images must come from registry.company.com"
         pattern:
           spec:
             containers:
               - image: "registry.company.com/*"
 EOF
+
+# A pod from Docker Hub is admitted, but a violation is recorded
+kubectl run nginx --image=nginx:1.30-alpine -n kyverno-demo
+sleep 15
+kubectl get policyreport -n kyverno-demo
+```
+
+Clean up before you move on, so the policy doesn't affect later modules:
+
+```bash
+kubectl delete clusterpolicy require-approved-registry
+kubectl delete namespace kyverno-demo
 ```
 
 ### OPA/Gatekeeper
@@ -784,7 +806,8 @@ kubectl get namespaces -o custom-columns=\
 'NAME:.metadata.name,ENFORCE:.metadata.labels.pod-security\.kubernetes\.io/enforce,WARN:.metadata.labels.pod-security\.kubernetes\.io/warn'
 
 # Use kubescape for a broader hardening scan (the NSA-CISA framework; it
-# overlaps with PSS but is not a PSS audit)
+# overlaps with PSS but is not a PSS audit). Install it first:
+# https://kubescape.io/docs/install-cli/
 kubescape scan framework nsa --include-namespaces my-app
 ```
 

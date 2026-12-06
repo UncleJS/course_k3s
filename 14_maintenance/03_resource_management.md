@@ -138,7 +138,11 @@ spec:
 ```
 
 ```bash
-# Apply
+# jq formats the JSON output below (sudo dnf install -y jq if missing)
+command -v jq >/dev/null || sudo dnf install -y jq
+
+# Create the namespace (idempotent), then apply
+kubectl create namespace my-app --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f limit-range.yaml
 
 # View effective limits
@@ -485,7 +489,11 @@ resources:
 ### Checking a Pod's QoS Class
 
 ```bash
-kubectl get pod <pod-name> -o jsonpath='{.status.qosClass}'
+# Set these to your own values first (or export them once in your shell):
+POD="${POD:-REPLACE_ME}"
+[ "$POD" != REPLACE_ME ] || echo "set POD first"
+
+kubectl get pod "${POD}" -o jsonpath='{.status.qosClass}'
 # Guaranteed | Burstable | BestEffort
 ```
 
@@ -514,10 +522,22 @@ on dedicated server nodes.
 
 ### Preventing Workloads from Running on Server Nodes
 
+> **Multi-node clusters only.** On the single-node course cluster this taint leaves every new pod
+> without the toleration `Pending`, including later lab workloads. The block below needs `NODE`
+> set to a server node name and refuses to run on a one-node cluster. To undo it, run
+> `kubectl taint nodes "$NODE" node-role.kubernetes.io/control-plane:NoSchedule-`.
+
 ```bash
-# Taint server nodes to prevent user workloads
-kubectl taint nodes <server-node> \
-  node-role.kubernetes.io/control-plane:NoSchedule
+NODE="REPLACE_ME"   # a SERVER node name, from `kubectl get nodes`
+if [ "$NODE" = REPLACE_ME ]; then
+  echo "set NODE first"
+elif [ "$(kubectl get nodes --no-headers | wc -l)" -le 1 ]; then
+  echo "single-node cluster: the taint would leave new pods Pending; skipped"
+else
+  # Taint server nodes to prevent user workloads
+  kubectl taint nodes "${NODE}" \
+    node-role.kubernetes.io/control-plane:NoSchedule
+fi
 
 # Or add the taint via k3s config (applied at startup):
 # /etc/rancher/k3s/config.yaml
@@ -537,12 +557,22 @@ Single-node k3s with SQLite can become a bottleneck at scale:
 
 If you hit SQLite performance limits, migrate to embedded etcd. k3s converts an existing SQLite datastore in place when you restart the server with `--cluster-init`:
 
+> **Warning — one-way change.** After the migration the server runs embedded etcd and cannot go back to SQLite without restoring a backup. On a 4 GB course node etcd also uses more RAM and disk I/O. The block backs up the SQLite datastore first.
+
 ```bash
-# Back up the SQLite datastore first (Module 13, Lesson 01), then:
-sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
-sudo systemctl restart k3s
+# 1. Back up the SQLite datastore (Module 13, Lesson 01)
+sudo systemctl stop k3s
+if sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-etcd-$(date +%Y%m%d-%H%M)" &&
+   sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-etcd; then
+  # 2. Turn on embedded etcd (only once the backup succeeded)
+  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+  echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
+else
+  echo "BACKUP FAILED: not migrating, starting k3s unchanged"
+fi
+sudo systemctl start k3s
 # k3s migrates the SQLite data into embedded etcd on startup
+kubectl wait --for=condition=Ready nodes --all --timeout=300s
 ```
 
 ### k3s Memory Optimisation Flags
@@ -552,7 +582,10 @@ sudo systemctl restart k3s
 # ⚠ ADVANCED / LAST RESORT: disabling the watch cache lowers apiserver RAM but shifts
 # read load onto the datastore (kine/etcd) and usually makes a small node SLOWER.
 # Prefer reducing object count or moving to embedded etcd before reaching for this.
-kube-apiserver-arg:
+# The "+" appends to kube-apiserver-arg from config.yaml and earlier drop-ins.
+# Without it this file REPLACES the list and drops flags such as Module 09's
+# encryption-provider-config (encrypted Secrets become unreadable).
+kube-apiserver-arg+:
   - "watch-cache=false"
 ```
 

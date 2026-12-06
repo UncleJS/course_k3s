@@ -21,6 +21,8 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## Prometheus Stack Install
 
 ```bash
@@ -33,7 +35,14 @@ kubectl create namespace monitoring
 kubectl -n monitoring create secret generic grafana-admin \
   --from-literal=admin-user=admin --from-literal=admin-password="$(openssl rand -base64 24)"
 
-# Install kube-prometheus-stack (Prometheus + Grafana + Alertmanager + node-exporter)
+# Already installed if you did Module 10: use the upgrade block below instead.
+```
+
+Install (choose ONE):
+
+```bash
+# Option A: flags. Storage: the course node has only local-path and a 20 GB disk,
+# so change storageClassName/size to fit (longhorn and 50Gi are for a larger cluster).
 helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   --version 94.5.0 \
   --namespace monitoring \
@@ -43,12 +52,16 @@ helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   --set prometheus.prometheusSpec.retention=30d \
   --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.storageClassName=longhorn \
   --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage=50Gi
+```
 
-# Install with values file
+```bash
+# Option B: values file
 helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   --version 94.5.0 -n monitoring --create-namespace \
   -f prometheus-values.yaml
+```
 
+```bash
 # Upgrade (CRDs are NOT upgraded by Helm: apply the new chart version's CRDs
 # with `kubectl apply --server-side` first, see the chart README)
 helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack \
@@ -167,7 +180,7 @@ kubectl port-forward svc/kube-prometheus-stack-grafana 3000:80 -n monitoring
 # Get admin password (course setup: grafana.admin.existingSecret=grafana-admin)
 kubectl get secret grafana-admin -n monitoring \
   -o jsonpath='{.data.admin-password}' | base64 -d
-# Without existingSecret, the chart stores it in <release>-grafana:
+# Without existingSecret, the chart stores it in RELEASE-grafana:
 # kubectl get secret kube-prometheus-stack-grafana -n monitoring -o jsonpath='{.data.admin-password}' | base64 -d
 
 # NodePort access (temporary)
@@ -328,7 +341,7 @@ amtool --alertmanager.url=http://localhost:9093 silence add \
 amtool --alertmanager.url=http://localhost:9093 silence query
 
 # Expire silence
-amtool --alertmanager.url=http://localhost:9093 silence expire <silence-id>
+amtool --alertmanager.url=http://localhost:9093 silence expire SILENCE_ID
 
 # Via API (curl); set startsAt/endsAt to the current time and a time after it
 # (a silence whose endsAt is in the past is expired immediately)

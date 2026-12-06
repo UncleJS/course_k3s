@@ -284,7 +284,7 @@ Before bootstrapping, verify your cluster meets requirements:
 ```bash
 flux check --pre
 # ► checking prerequisites
-# ✔ Kubernetes 1.37.3+k3s1 >=1.33.0-0
+# ✔ Kubernetes 1.37.3+k3s1 >=1.35.0-0
 # ✔ prerequisites checks passed
 ```
 
@@ -503,7 +503,7 @@ By default Flux polls the Git repository every `interval` (e.g., `1m`). This wor
 
 ### Webhook-triggered reconciliation (recommended)
 
-For instant reconciliation on push:
+For instant reconciliation on push. This only works when GitHub can reach the cluster over the internet (public IP or tunnel, with a real DNS name). A lab VM on a private `192.168.x.x` network can't receive GitHub webhooks: keep the default polling there. The Ingress below is HTTP-only; for an `https://` payload URL, add TLS to it as in [Module 07](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md).
 
 1. Create a Receiver in the cluster:
 
@@ -523,7 +523,7 @@ spec:
   resources:
     - apiVersion: source.toolkit.fluxcd.io/v1
       kind: GitRepository
-      name: fleet-infra
+      name: flux-system   # bootstrap names its GitRepository flux-system, not after the GitHub repo
 ---
 apiVersion: v1
 kind: Secret
@@ -602,8 +602,9 @@ flux get all --all-namespaces
 ### Triggering reconciliation
 
 ```bash
-# Reconcile a specific GitRepository (pull latest from Git now)
-flux reconcile source git fleet-infra
+# Reconcile a specific GitRepository (pull latest from Git now).
+# Bootstrap's GitRepository is called flux-system, whatever the GitHub repo is named.
+flux reconcile source git flux-system
 
 # Reconcile a Kustomization
 flux reconcile kustomization my-app
@@ -645,7 +646,7 @@ flux suspend kustomization --all
 kubectl describe kustomization my-app -n flux-system
 
 # Check conditions
-flux get kustomization my-app -v
+flux get kustomization my-app
 
 # Show the inventory (what Flux has deployed from a Kustomization)
 flux tree kustomization flux-system
@@ -683,30 +684,38 @@ flux --version
 flux check --pre
 
 # 3. Set your GitHub credentials
-export GITHUB_TOKEN=your-token-here
-export GITHUB_USER=your-username
+export GITHUB_TOKEN="REPLACE_ME"
+export GITHUB_USER="REPLACE_ME"
 
-# 4. Bootstrap Flux into your k3s cluster
+# 4. Bootstrap Flux into your k3s cluster. Same repo and path as the lesson
+#    above, so if you already bootstrapped, this is a safe no-op.
 #    (--components-extra adds the image automation controllers used in Lesson 04)
-flux bootstrap github \
-  --owner="${GITHUB_USER}" \
-  --repository=k3s-gitops-demo \
-  --branch=main \
-  --path=clusters/my-k3s \
-  --personal \
-  --token-auth \
-  --components-extra=image-reflector-controller,image-automation-controller
+if [ "$GITHUB_TOKEN" = REPLACE_ME ] || [ "$GITHUB_USER" = REPLACE_ME ]; then
+  echo "set GITHUB_TOKEN and GITHUB_USER first"
+else
+  flux bootstrap github \
+    --owner="${GITHUB_USER}" \
+    --repository=fleet-infra \
+    --branch=main \
+    --path=clusters/my-cluster \
+    --personal \
+    --token-auth \
+    --components-extra=image-reflector-controller,image-automation-controller
+fi
 
 # 5. Verify Flux is running
 kubectl get pods -n flux-system
 flux get all
 
-# 6. Apply the lab Kustomization from labs/flux-kustomization.yaml
-#    (update the GitHub repo URL first)
+# 6. Apply the lab resources from labs/flux-kustomization.yaml
+#    (public podinfo repo, so no edits are needed)
 kubectl apply -f labs/flux-kustomization.yaml
 
-# 7. Watch reconciliation
-flux get kustomizations --watch
+# 7. Wait for reconciliation
+kubectl wait --for=condition=Ready kustomization/podinfo-kustomize -n flux-system --timeout=300s
+kubectl wait --for=condition=Ready helmrelease/podinfo -n default --timeout=300s
+flux get kustomizations
+kubectl get pods -n podinfo-kustomize
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

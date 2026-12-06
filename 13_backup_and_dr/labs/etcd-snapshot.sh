@@ -507,7 +507,7 @@ BASH
     echo -e "${BOLD}Verify scheduled snapshots are being created:${RESET}"
     cat <<'BASH'
 
-  sudo k3s etcd-snapshot ls
+  sudo /usr/local/bin/k3s etcd-snapshot ls
   # or watch the directory:
   watch ls -lh /var/lib/rancher/k3s/server/db/snapshots/
 

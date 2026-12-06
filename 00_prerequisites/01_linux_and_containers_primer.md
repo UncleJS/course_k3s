@@ -55,34 +55,36 @@ If you already know Linux and containers well, skim or skip this module. If any 
 
 ### Essential command reference
 
+This is a reference list, not a block to paste: some lines need a value from you (shown in `CAPITALS`), and some only work after k3s is installed.
+
 ```bash
-# File system navigation
-ls -la /etc/rancher/k3s/      # list files with permissions
-cat /etc/rancher/k3s/k3s.yaml # print file contents
-less /var/log/syslog           # page through logs
-tail -f /var/log/syslog        # follow log output
+# File system navigation (after k3s is installed)
+sudo ls -la /etc/rancher/k3s/      # list files with permissions
+sudo cat /etc/rancher/k3s/k3s.yaml # print file contents
+sudo journalctl -n 50 --no-pager   # recent system log lines (RHEL has no /var/log/syslog)
+sudo less /var/log/messages        # page through the log file on RHEL (Ubuntu: /var/log/syslog)
 
 # Process management
 ps aux                         # list all processes
-top / htop                     # live process monitor
-kill -9 <PID>                  # force-kill a process
+top                            # live process monitor (q to quit)
+kill -9 PID                    # force-kill a process: replace PID with a number from ps
 
 # User & permissions
 id                             # show current user & groups
-sudo <command>                 # run as root
+sudo COMMAND                   # run COMMAND as root
 chmod 600 ~/.kube/config       # restrict file permissions
-chown user:group file          # change ownership
+chown USER:GROUP FILE          # change ownership
 
 # Networking
 ip addr                        # show network interfaces
 ip route                       # show routing table
-ss -tulnp                      # show open ports
-ping <host>                    # test connectivity
+sudo ss -tulnp                 # show open ports (sudo shows the process names)
+ping -c 3 HOST                 # test connectivity
 curl -sv https://example.com   # test HTTP/HTTPS
 
 # Disk
 df -h                          # disk usage
-du -sh /var/lib/rancher        # directory size
+sudo du -sh /var/lib/rancher   # directory size
 lsblk                          # list block devices
 ```
 
@@ -146,8 +148,9 @@ Cgroups **limit and account for** resource usage (CPU, memory, disk I/O, network
 
 ```bash
 # See cgroup limits for a cgroup (cgroup v2 file names)
-cat /sys/fs/cgroup/<cgroup-path>/memory.max
-cat /sys/fs/cgroup/<cgroup-path>/cpu.weight
+CG=system.slice/sshd.service   # any cgroup path under /sys/fs/cgroup
+cat "/sys/fs/cgroup/$CG/memory.max"
+cat "/sys/fs/cgroup/$CG/cpu.weight"
 
 # k3s uses cgroup v2 — check if enabled
 mount | grep cgroup2
@@ -256,13 +259,16 @@ flowchart TD
 
 ### Useful containerd commands (via k3s)
 
+These work once k3s is installed (Module 02). On RHEL-family systems sudo's `secure_path` leaves out `/usr/local/bin`, so always call k3s by its full path under sudo (see [Configure kubectl Access](../02_installation/01_single_node_quickstart.md#configure-kubectl-access)).
+
 ```bash
 # k3s bundles crictl and ctr
-sudo k3s crictl ps                  # list running containers
-sudo k3s crictl images              # list images
-sudo k3s crictl logs <container-id> # view container logs
-sudo k3s ctr images ls              # ctr image list
-sudo k3s ctr containers ls          # ctr container list
+sudo /usr/local/bin/k3s crictl ps                  # list running containers
+sudo /usr/local/bin/k3s crictl images              # list images
+CID=$(sudo /usr/local/bin/k3s crictl ps -q | head -1)   # pick the first container ID
+sudo /usr/local/bin/k3s crictl logs --tail 20 "$CID"   # view container logs
+sudo /usr/local/bin/k3s ctr images ls              # ctr image list
+sudo /usr/local/bin/k3s ctr containers ls          # ctr container list
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -298,16 +304,31 @@ k3s requires specific ports to be open:
 | 2379–2380 | TCP | etcd (HA clusters only) |
 
 ```bash
-# Check if a port is open
-ss -tulnp | grep 6443
-
-# Allow port through firewall (firewalld)
-sudo firewall-cmd --permanent --add-port=6443/tcp
-sudo firewall-cmd --reload
-
-# Allow port through firewall (ufw)
-sudo ufw allow 6443/tcp
+# Check if a port is in use
+sudo ss -tulnp | grep 6443
 ```
+
+Opening 6443 alone is **not enough**. Pods reach the API server through the service address `10.43.0.1`, which is translated to the node's port 6443, and pod traffic comes from `10.42.0.0/16`. A host firewall that doesn't trust those networks leaves CoreDNS and metrics-server stuck at `0/1` Ready. Use the rules from the [k3s requirements](https://docs.k3s.io/installation/requirements#operating-systems). Pick the block for **your** firewall.
+
+**firewalld (RHEL / Rocky / AlmaLinux / Fedora):**
+
+```bash
+sudo dnf install -y kernel-modules-extra    # RHEL 10 needs this for k3s networking
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16   # pods
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16   # services
+sudo firewall-cmd --reload
+```
+
+**ufw (Ubuntu / Debian, only if `sudo ufw status` says active):**
+
+```bash
+sudo ufw allow 6443/tcp
+sudo ufw allow from 10.42.0.0/16 to any
+sudo ufw allow from 10.43.0.0/16 to any
+```
+
+Multi-node clusters also need 8472/udp and 10250/tcp between nodes; [Module 06](../06_multi_node_cluster/01_adding_agent_nodes.md) covers them.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -363,7 +384,7 @@ sudo systemctl disable k3s      # do not start on boot
 
 # Logs (via journald)
 sudo journalctl -u k3s          # all k3s logs
-sudo journalctl -u k3s -f       # follow live
+# sudo journalctl -u k3s -f     # follow live: run it on its own, Ctrl-C to stop
 sudo journalctl -u k3s --since "1 hour ago"
 sudo journalctl -u k3s -n 100   # last 100 lines
 ```
@@ -390,9 +411,10 @@ WantedBy=multi-user.target
 
 ## Lab: Verify Your Environment
 
-Run these checks before starting the course. Every command should succeed.
+Run these checks before starting the course. Every command should succeed. The first block saves the script to `prereq-check.sh` in your current directory.
 
 ```bash
+cat > prereq-check.sh <<'SCRIPT'
 #!/usr/bin/env bash
 # prereq-check.sh — run as root or with sudo
 
@@ -431,9 +453,10 @@ echo "=== curl available? ==="
 command -v curl && echo "curl: OK" || echo "curl: MISSING — install it"
 
 echo "=== Done ==="
+SCRIPT
 ```
 
-Save as `prereq-check.sh`, make executable, and run:
+Make it executable and run it:
 
 ```bash
 chmod +x prereq-check.sh
@@ -452,8 +475,9 @@ sudo ./prereq-check.sh
 | SELinux enforcing | k3s fails to start or pods crash | Install the `k3s-selinux` policy package (the install script does this on RHEL-family hosts); keep SELinux enforcing |
 | AppArmor blocking containerd | Containers fail to start | Load k3s AppArmor profile or set to complain mode |
 | Swap enabled | Unpredictable memory pressure (k3s sets `fail-swap-on=false`, so the kubelet still starts) | Disable swap: `sudo swapoff -a` and remove from `/etc/fstab` |
-| Firewall blocking 6443 | kubectl times out (or connection refused) | Open port: `sudo ufw allow 6443/tcp` |
-| Non-root user without sudo | Permission denied on k3s files | Add user to `sudo` group or run as root |
+| Firewall blocking 6443 or pod traffic | kubectl times out; CoreDNS/metrics-server stuck at `0/1` | Apply the [firewall rules](#ports-and-firewalls): 6443/tcp plus 10.42.0.0/16 and 10.43.0.0/16 trusted |
+| Non-root user without sudo | Permission denied on k3s files | Add the user to the `wheel` group (RHEL) or `sudo` group (Ubuntu/Debian), or run as root |
+| `sudo k3s ...` says "command not found" | RHEL's sudo `secure_path` leaves out `/usr/local/bin` | Use the full path: `sudo /usr/local/bin/k3s ...` |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

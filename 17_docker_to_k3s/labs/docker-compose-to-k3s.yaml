@@ -31,7 +31,8 @@
 #  profiles: migration   → Job (apply manually before or during deploy)
 #
 # Apply: kubectl apply -f docker-compose-to-k3s.yaml -n taskr
-# Note: create namespace and secrets first (see Lesson 05 Phase 3)
+# Note: create the namespace and the taskr-secrets Secret first (see the
+# SECRETS section below); this file does not contain a Secret.
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -47,23 +48,21 @@ metadata:
 ---
 # ═══════════════════════════════════════════════════════════════════
 # SECRETS
-# ⚠️  Do NOT commit plain Secrets to git.
-#     In production, replace with SealedSecret (see Lesson 05 Phase 3).
-#     stringData values here are placeholders — change before applying.
+# This file deliberately contains NO Secret, so applying it never
+# overwrites the taskr-secrets you created. Create it first, e.g.:
+#
+#   kubectl create namespace taskr
+#   kubectl create secret generic taskr-secrets -n taskr \
+#     --from-literal=postgres-password="$(openssl rand -hex 16)" \
+#     --from-literal=redis-password="$(openssl rand -hex 16)" \
+#     --from-literal=app-secret-key="$(openssl rand -hex 16)"
+#
+# Keys used below (from Compose secrets.*):
+#   postgres-password  (secrets.postgres_password)
+#   redis-password     (secrets.redis_password)
+#   app-secret-key     (secrets.app_secret_key)
+# In production, use a SealedSecret instead (see Lesson 05 Phase 3).
 # ═══════════════════════════════════════════════════════════════════
-apiVersion: v1
-kind: Secret
-metadata:
-  name: taskr-secrets
-  namespace: taskr
-type: Opaque
-stringData:
-  # Docker Compose: secrets.postgres_password (file: ./secrets/postgres_password.txt)
-  postgres-password: "CHANGE_ME_strong_password_here"
-  # Docker Compose: secrets.redis_password
-  redis-password: "CHANGE_ME_redis_password_here"
-  # Docker Compose: secrets.app_secret_key
-  app-secret-key: "CHANGE_ME_32_char_secret_key_here"
 
 ---
 # ═══════════════════════════════════════════════════════════════════
@@ -290,7 +289,9 @@ spec:
             - containerPort: 6379
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              # Redis runs with --requirepass, so the probe must authenticate;
+              # a bare `redis-cli ping` only gets NOAUTH back.
+              command: ["sh", "-c", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
             initialDelaySeconds: 10
             periodSeconds: 10
           volumeMounts:

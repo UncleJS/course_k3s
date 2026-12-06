@@ -22,6 +22,8 @@
 
 ---
 
+> Placeholders are in UPPERCASE (for example `POD`, `NAME`, `NAMESPACE`): replace them with real values before you run a command.
+
 ## RBAC Commands
 
 ```bash
@@ -30,16 +32,16 @@ kubectl get roles -A
 kubectl get clusterroles | grep -v system:
 
 # Describe role/clusterrole
-kubectl describe role <name> -n <ns>
-kubectl describe clusterrole <name>
+kubectl describe role NAME -n NS
+kubectl describe clusterrole NAME
 
 # List role bindings
 kubectl get rolebindings -A
 kubectl get clusterrolebindings
 
 # Describe bindings
-kubectl describe rolebinding <name> -n <ns>
-kubectl describe clusterrolebinding <name>
+kubectl describe rolebinding NAME -n NS
+kubectl describe clusterrolebinding NAME
 
 # Who has access to a resource?
 kubectl get rolebindings,clusterrolebindings -A -o jsonpath='{range .items[?(@.subjects)]}{.metadata.name}{"\t"}{range .subjects[*]}{.kind}/{.name}{" "}{end}{"\n"}{end}'
@@ -322,7 +324,7 @@ spec:
 
 ```bash
 # Install kubeseal CLI
-wget https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
+curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
 tar xzf kubeseal-*.tar.gz && sudo mv kubeseal /usr/local/bin/
 
 # Install controller (Helm)
@@ -362,7 +364,7 @@ kubectl create secret generic db-creds --dry-run=client -o yaml \
 
 ```bash
 # Install Trivy
-wget https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
 tar xzf trivy_*.tar.gz && sudo mv trivy /usr/local/bin/
 
 # Scan image
@@ -380,7 +382,7 @@ trivy k8s --include-namespaces production --report all
 trivy config ./kubernetes/
 
 # Scan running pod's image
-IMAGE=$(kubectl get pod <name> -o jsonpath='{.spec.containers[0].image}')
+IMAGE=$(kubectl get pod NAME -o jsonpath='{.spec.containers[0].image}')
 trivy image $IMAGE
 
 # CI pipeline scan (fail on HIGH+)
@@ -394,13 +396,15 @@ trivy image --exit-code 1 --severity HIGH,CRITICAL myapp:1.0.0
 ```bash
 # Run kube-bench as pod
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
+kubectl wait --for=condition=complete job/kube-bench --timeout=300s
 kubectl logs job/kube-bench
 
-# k3s: use the native k3s benchmark (binary install)
-sudo kube-bench --benchmark k3s-cis-1.11
+# k3s: use the native k3s benchmark (binary install; full path because of sudo's secure_path)
+sudo /usr/local/bin/kube-bench --benchmark k3s-cis-1.11
 
 # Run specific checks
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job-master.yaml
+kubectl wait --for=condition=complete job/kube-bench-master --timeout=300s
 kubectl logs job/kube-bench-master
 
 # Run locally (must be on cluster node)
@@ -412,6 +416,7 @@ kube-bench run --targets etcd
 kube-bench run --check 4.2.1
 
 # Output as JSON
+# needs jq on the host: sudo dnf install -y jq
 kube-bench run --json | jq '.Controls[].tests[].results[]|select(.status=="FAIL")'
 
 # Remediation report only

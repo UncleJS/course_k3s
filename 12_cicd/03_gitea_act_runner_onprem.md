@@ -395,8 +395,10 @@ spec:
 ### Step 4: Verify registration
 
 ```bash
-kubectl logs -n gitea deployment/act-runner -f
+kubectl rollout status deployment/act-runner -n gitea --timeout=300s
+kubectl logs -n gitea deployment/act-runner -c act-runner --tail=50
 # Look for: "Runner registered successfully"
+# To follow the log live, run it with -f on its own and stop with Ctrl+C
 
 # Also check in Gitea UI:
 # Site Administration → Actions → Runners
@@ -554,7 +556,7 @@ gunzip -c node-26-trixie.tar.gz \
 
 Loaded images are lost when the runner pod restarts, because `dind-storage` is an `emptyDir`. Use a PVC there if you need them to persist.
 
-The `docker:29-dind` and `gitea/runner` images themselves are pulled by k3s (containerd). Import those on each node with `sudo k3s ctr images import <file>.tar`, or serve them from your local registry.
+The `docker:29-dind` and `gitea/runner` images themselves are pulled by k3s (containerd). Import those on each node with `sudo /usr/local/bin/k3s ctr images import IMAGE.tar` (full path: `/usr/local/bin` is not in sudo's PATH, see [Module 02](../02_installation/01_single_node_quickstart.md)), or serve them from your local registry.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -579,7 +581,7 @@ helm install gitea gitea-charts/gitea \
   --set persistence.storageClass=local-path
 
 # 2. Wait for Gitea to start
-kubectl rollout status deployment/gitea -n gitea
+kubectl rollout status deployment/gitea -n gitea --timeout=600s
 
 # 3. Access Gitea at http://<node-ip>:30380
 #    Login with gitea-admin and the password you generated in step 1
@@ -587,37 +589,52 @@ kubectl rollout status deployment/gitea -n gitea
 # 4. Create a test repository in the Gitea UI
 #    New Repository → name: "my-app"
 
-# 5. Get a runner registration token
-curl -X POST \
+# 5. Get a runner registration token and keep it in RUNNER_TOKEN
+NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+RUNNER_TOKEN=$(curl -s -X POST \
   -H "Content-Type: application/json" \
   -u "gitea-admin:${GITEA_ADMIN_PASSWORD}" \
-  http://$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}'):30380/api/v1/admin/actions/runners/registration-token
-
-# 6. Update the token in the Secret and deploy the Act Runner
-#    Edit labs/gitea-workflow.yml and set REGISTRY to your local registry
-kubectl apply -f - <<'EOF'
-apiVersion: v1
-kind: Secret
-metadata:
-  name: act-runner-secret
-  namespace: gitea
-type: Opaque
-stringData:
-  GITEA_RUNNER_REGISTRATION_TOKEN: "TOKEN_FROM_STEP_5"
-EOF
-
-# 6b. Apply the runner ConfigMap (Step 2) and the runner Deployment with its DinD sidecar
-#     (Step 3) from this lesson, then check that the runner pod is Running:
-kubectl rollout status deployment/act-runner -n gitea
-
-# 7. Copy the workflow file to your repo
-mkdir -p .gitea/workflows
-cp labs/gitea-workflow.yml .gitea/workflows/deploy.yml
-
-# 8. Push code and watch the workflow execute
-git remote add gitea http://<node-ip>:30380/gitea-admin/my-app.git
-git push gitea main
+  "http://${NODE_IP}:30380/api/v1/admin/actions/runners/registration-token" \
+  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+[ -n "$RUNNER_TOKEN" ] && echo "got a runner token" || echo "no token: check Gitea is up and the admin password, or copy it from the UI (Step 1) into RUNNER_TOKEN"
 ```
+
+**Step 6: store the token and deploy the runner.** If step 5 printed "no token", set `RUNNER_TOKEN` by hand first. The runner manifests are the YAML blocks earlier in this lesson: save the **ConfigMap** from [Step 2](#step-2-create-a-configmap-and-secret-for-the-runner) (not its Secret, which holds a placeholder) as `act-runner-config.yaml`, and the Deployment from [Step 3](#step-3-deploy-act-runner-as-a-deployment) as `act-runner.yaml`, in your current directory.
+
+```bash
+if [ -z "${RUNNER_TOKEN:-}" ]; then
+  echo "set RUNNER_TOKEN first (step 5)"
+elif [ ! -f act-runner-config.yaml ] || [ ! -f act-runner.yaml ]; then
+  echo "save act-runner-config.yaml and act-runner.yaml first (see above)"
+else
+  kubectl create secret generic act-runner-secret -n gitea \
+    --from-literal=GITEA_RUNNER_REGISTRATION_TOKEN="$RUNNER_TOKEN" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl apply -f act-runner-config.yaml -f act-runner.yaml
+  kubectl rollout status deployment/act-runner -n gitea --timeout=300s
+  kubectl logs -n gitea deployment/act-runner -c act-runner --tail=20
+fi
+```
+
+**Step 7: add the workflow and push.** Run this inside a local git repository holding your application code (with a `Containerfile` and the Helm chart the workflow expects). Set `COURSE_DIR` to where this course is checked out. Before the workflow can build and deploy, edit `REGISTRY`/`IMAGE_FULL` in the copied file to point at a registry your node can pull from (see [Using a local container registry](#using-a-local-container-registry)).
+
+```bash
+sudo dnf install -y git
+COURSE_DIR="REPLACE_ME"     # e.g. ~/course_k3s
+if [ "$COURSE_DIR" = REPLACE_ME ]; then
+  echo "set COURSE_DIR first"
+else
+  NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  mkdir -p .gitea/workflows
+  cp "$COURSE_DIR"/12_cicd/labs/gitea-workflow.yml .gitea/workflows/deploy.yml
+  git add .gitea/workflows/deploy.yml
+  git commit -m "ci: add Gitea Actions workflow"
+  git remote add gitea "http://${NODE_IP}:30380/gitea-admin/my-app.git" 2>/dev/null || true
+  git push gitea main    # log in as gitea-admin with the password from step 1
+fi
+```
+
+Watch the run in the Gitea UI under **my-app → Actions**. The test job runs as is; the build and deploy jobs also need the repository secrets listed at the top of `gitea-workflow.yml` (`REGISTRY_USER`, `REGISTRY_PASSWORD`, `KUBECONFIG_BASE64`; build the kubeconfig as in [Lesson 02, Lab step 2](02_github_actions_deploy.md#lab), with the node's IP as `K3S_SERVER`) and a reachable registry.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

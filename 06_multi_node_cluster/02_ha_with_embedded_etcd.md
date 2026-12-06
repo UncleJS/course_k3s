@@ -85,14 +85,22 @@ With 3 servers you can lose 1; with 5 servers you can lose 2.
 
 ## Bootstrapping the First Server
 
+> **Needs three fresh VMs.** This lesson builds a new HA cluster. Do not run these installs on your Module 02 single-node server: k3s is already installed there, and the installer would change its service.
+
 ```bash
 # On server-01 ONLY — initialises the etcd cluster
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+LB_ADDR="REPLACE_ME"   # load balancer / VIP IP or DNS name
+[ "$LB_ADDR" != REPLACE_ME ] || { echo "Set LB_ADDR first"; exit 1; }
 curl -sfL https://get.k3s.io | sh -s - \
   --cluster-init \
-  --tls-san <LOAD_BALANCER_IP_OR_DNS>
+  --tls-san "$LB_ADDR"
+)
 
-# Wait until server-01 is Ready
-sudo k3s kubectl get nodes
+# Wait until server-01 has registered, then until it is Ready
+timeout 180 sh -c 'until sudo /usr/local/bin/k3s kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
+sudo /usr/local/bin/k3s kubectl wait --for=condition=Ready node --all --timeout=180s
 ```
 
 Key flag: `--cluster-init` — tells k3s to create a new embedded etcd cluster rather than use SQLite.
@@ -109,11 +117,20 @@ sudo cat /var/lib/rancher/k3s/server/node-token
 ## Joining Additional Server Nodes
 
 ```bash
-# On server-02 and server-03
+# On server-02 and server-03 (fresh VMs), one at a time
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+SERVER_01_IP="REPLACE_ME"
+NODE_TOKEN="REPLACE_ME"   # from server-01: sudo cat /var/lib/rancher/k3s/server/node-token
+LB_ADDR="REPLACE_ME"
+for v in "$SERVER_01_IP" "$NODE_TOKEN" "$LB_ADDR"; do
+  [ "$v" != REPLACE_ME ] || { echo "Set SERVER_01_IP, NODE_TOKEN and LB_ADDR first"; exit 1; }
+done
 curl -sfL https://get.k3s.io | sh -s - \
-  --server https://<SERVER_01_IP>:6443 \
-  --token <NODE_TOKEN> \
-  --tls-san <LOAD_BALANCER_IP_OR_DNS>
+  --server "https://${SERVER_01_IP}:6443" \
+  --token "$NODE_TOKEN" \
+  --tls-san "$LB_ADDR"
+)
 ```
 
 > **Note:** Use the IP of server-01 initially (not the LB) so nodes can join the existing etcd cluster. Once joined, all nodes appear behind the LB.
@@ -214,9 +231,16 @@ kube-vip provides a virtual IP using ARP or BGP — no external LB needed.
 
 On k3s, kube-vip runs as a DaemonSet that k3s auto-deploys from its manifests directory. Do this on the first server **before** you install k3s, and add the VIP to `--tls-san` when you install:
 
+> **Pick a free address.** The VIP must be an unused IP in the servers' subnet, outside your DHCP range. Find the interface name with `ip -br addr` (on RHEL it is often `enp1s0` or `ens18`, not `eth0`).
+
 ```bash
-export VIP=192.168.1.100
-export INTERFACE=eth0
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
+VIP="REPLACE_ME"         # unused IP in the servers' subnet
+INTERFACE="REPLACE_ME"   # from: ip -br addr
+if [ "$VIP" = REPLACE_ME ] || [ "$INTERFACE" = REPLACE_ME ]; then
+  echo "Set VIP and INTERFACE first"; exit 1
+fi
 
 # 1. RBAC for kube-vip, auto-applied by k3s at startup
 sudo mkdir -p /var/lib/rancher/k3s/server/manifests
@@ -237,6 +261,7 @@ podman run --rm --network host ghcr.io/kube-vip/kube-vip:v1.3.2 \
 
 # 3. Bootstrap the first server as shown above, with the VIP as the TLS SAN
 curl -sfL https://get.k3s.io | sh -s - --cluster-init --tls-san "$VIP"
+)
 ```
 
 ### Option C — Simple round-robin DNS
@@ -265,7 +290,7 @@ sudo install -m 0755 "/tmp/etcd-${ETCD_VER}-linux-amd64/etcdctl" /usr/local/bin/
 
 # The etcd client certs are readable by root only, so run etcdctl with sudo
 etcdctl_k3s() {
-  sudo etcdctl \
+  sudo /usr/local/bin/etcdctl \
     --cacert=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt \
     --cert=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt \
     --key=/var/lib/rancher/k3s/server/tls/etcd/server-client.key \
@@ -277,7 +302,7 @@ etcdctl_k3s endpoint health --cluster
 etcdctl_k3s endpoint status --cluster --write-out=table
 ```
 
-> `sudo k3s etcd-snapshot ls` lists **snapshots**, not etcd members or their health.
+> `sudo /usr/local/bin/k3s etcd-snapshot ls` lists **snapshots**, not etcd members or their health.
 
 Sample output:
 ```
@@ -323,10 +348,19 @@ The scheduler and controller-manager use their own leader election (via Kubernet
 Point agent nodes at the **fixed registration address** (LB or VIP), not at an individual server:
 
 ```bash
+# On each WORKER VM (not on a server)
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+LB_ADDR="REPLACE_ME"      # LB / VIP IP or DNS name
+NODE_TOKEN="REPLACE_ME"   # from a server: sudo cat /var/lib/rancher/k3s/server/node-token
+if [ "$LB_ADDR" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
+  echo "Set LB_ADDR and NODE_TOKEN first"; exit 1
+fi
 curl -sfL https://get.k3s.io | \
-  K3S_URL=https://<LB_IP_OR_DNS>:6443 \
-  K3S_TOKEN=<NODE_TOKEN> \
+  K3S_URL="https://${LB_ADDR}:6443" \
+  K3S_TOKEN="$NODE_TOKEN" \
   sh -
+)
 ```
 
 This ensures that if any one server goes down, the agent can still reach the cluster.
@@ -366,7 +400,7 @@ To **replace** it, provision a new VM with the same hostname and re-join using t
 
 ## Lab
 
-There is no separate HA script: follow the server steps in this lesson (`cluster-init: true` on the first server, `server: https://<first-server>:6443` plus the shared token on the others). Use `labs/join-agent.sh` afterwards to add worker (agent) nodes.
+There is no separate HA script: follow the server steps in this lesson (`cluster-init: true` on the first server, `server: https://FIRST_SERVER_IP:6443` plus the shared token on the others). Use `labs/join-agent.sh` afterwards to add worker (agent) nodes.
 
 Key validation commands after setup:
 ```bash
@@ -375,10 +409,20 @@ kubectl get nodes -l node-role.kubernetes.io/control-plane
 
 # etcd cluster healthy (etcdctl_k3s from "Cluster State and etcd Health")
 etcdctl_k3s endpoint health --cluster
+```
 
-# Test failover — stop server-01 and verify API still responds
-sudo systemctl stop k3s   # on server-01
-kubectl get nodes          # from your workstation (via LB)
+**Test failover.** Only on the three-server HA cluster: on a single server, stopping k3s takes the whole cluster down. Run the stop on server-01, the check from your workstation (via the LB), then start server-01 again so the cluster is back to three members:
+
+```bash
+sudo systemctl stop k3s    # on server-01
+```
+
+```bash
+kubectl get nodes          # from your workstation (via LB): server-01 turns NotReady, the API still answers
+```
+
+```bash
+sudo systemctl start k3s   # on server-01: bring it back
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
