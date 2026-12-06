@@ -238,9 +238,9 @@ flowchart LR
 
 ```bash
 # Quick dev access — port-forward a single Pod
-kubectl port-forward pod/taskr-web-xxx 8080:3000 -n taskr
+kubectl port-forward deploy/taskr-web 8080:9898 -n taskr   # picks one Pod of the Deployment
 # or forward via Service
-kubectl port-forward svc/taskr-web 8080:3000 -n taskr
+kubectl port-forward svc/taskr-web 8080:9898 -n taskr
 ```
 
 ```yaml
@@ -255,8 +255,8 @@ spec:
   selector:
     app: taskr-web
   ports:
-    - port: 3000
-      targetPort: 3000
+    - port: 9898
+      targetPort: 9898
       nodePort: 30080   # access via http://NODE_IP:30080
 ```
 
@@ -280,7 +280,7 @@ spec:
               service:
                 name: taskr-web
                 port:
-                  number: 3000
+                  number: 9898
 ```
 
 > **Local dev tip:** Add `127.0.0.1 taskr.local` to `/etc/hosts` and use `kubectl port-forward svc/traefik 8080:80 -n kube-system` and browse `http://taskr.local:8080` (a non-root user cannot bind port 80). On a single node with ServiceLB you can also just use the node IP on port 80.

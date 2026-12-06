@@ -58,6 +58,11 @@ automountServiceAccountToken: false
 #
 #    NOTE: 'delete' is intentionally omitted — the CI job should not be able
 #    to remove production resources accidentally or maliciously.
+#
+#    LIMIT: there is no 'secrets' rule, so the SA cannot read Secrets through
+#    the API. But it CAN create Deployments, and their Pods may mount any Secret
+#    in rbac-demo or run as any ServiceAccount there. Creating workloads in a
+#    namespace is effectively reading its Secrets; see the note in 01_rbac.md.
 # -----------------------------------------------------------------------------
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

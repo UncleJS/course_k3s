@@ -239,10 +239,17 @@ configs:
 
 Put the same registries.yaml on **every** node that pulls images, then restart k3s on each one. On a multi-node cluster use the registry host's name or IP instead of `localhost`: `localhost` on an agent is the agent itself.
 
+**Warning: the next block restarts k3s on this node.** Pods keep running, but the node's API server (on a server node) is unavailable for a few seconds. On a multi-node cluster run it on one node at a time.
+
 ```bash
-# Run the line that matches the node (choose ONE per node)
-sudo systemctl restart k3s         # server nodes
-# sudo systemctl restart k3s-agent # agent nodes
+# Restart whichever k3s service this node runs (server: k3s, agent: k3s-agent)
+if systemctl is-active --quiet k3s; then
+  sudo systemctl restart k3s
+elif systemctl is-active --quiet k3s-agent; then
+  sudo systemctl restart k3s-agent
+else
+  echo "no running k3s or k3s-agent service on this node"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -251,53 +258,80 @@ sudo systemctl restart k3s         # server nodes
 
 ## kubeconfig in CI
 
-CI pipelines need a kubeconfig to authenticate with the k3s API server.
+CI pipelines need a kubeconfig to authenticate with the k3s API server. That kubeconfig must belong to a **dedicated, namespaced ServiceAccount**, never to the cluster admin.
 
 ### Getting the kubeconfig
 
+Do **not** copy `/etc/rancher/k3s/k3s.yaml` into CI. It holds the cluster-admin client certificate: anyone who can read the CI secret, or run a workflow that prints it, owns the whole cluster. Instead:
+
+1. Create the `ci-deployer` ServiceAccount, Role and RoleBinding from [RBAC for CI Service Accounts](#rbac-for-ci-service-accounts).
+2. Build a kubeconfig from that ServiceAccount's token, as shown in [Generate a long-lived token](#generate-a-long-lived-token-kubernetes-124).
+3. Store that kubeconfig (base64) as the CI secret.
+
+The `server:` address in that kubeconfig must be one the **runner** can reach:
+
+| Runner | Address to use | Notes |
+|---|---|---|
+| Self-hosted runner on your LAN (recommended for this course) | The node's LAN IP, e.g. `https://192.168.1.50:6443` | Already in the k3s certificate: k3s adds the node IPs automatically |
+| GitHub-hosted (cloud) runner | A **public** IP or DNS name that forwards to port 6443 | Needs port forwarding or a public VM, plus `--tls-san` (below). A NAT'd home or lab VM is not reachable from GitHub's cloud |
+
+> **Exposing the API server to the internet is a real risk.** Prefer a self-hosted runner on the same network (Lesson 02 shows one in a rootless Podman container), or a VPN such as WireGuard or Tailscale between runner and cluster. If you must open 6443 publicly, restrict it in firewalld to the CI provider's published IP ranges.
+
+**Public IP or DNS name: add it to the certificate with `--tls-san`.** The k3s serving certificate only lists the names and IPs it knows about. A client that connects through a public IP or DNS name that is not in the list fails with `x509: certificate is valid for ..., not <name>`. Add the extra names on the **server** node in `/etc/rancher/k3s/config.yaml`:
+
 ```bash
-# On the k3s server node
-sudo cat /etc/rancher/k3s/k3s.yaml
+# Set the public IP or DNS name the CI runner will use
+PUBLIC_NAME="REPLACE_ME"    # e.g. k3s.example.com or 203.0.113.10
+if [ "$PUBLIC_NAME" = REPLACE_ME ]; then
+  echo "set PUBLIC_NAME first"
+else
+  # Append to the k3s config file (creates it if missing).
+  # If the file already has a tls-san: list, add the name to that list by hand instead.
+  if sudo grep -q '^tls-san:' /etc/rancher/k3s/config.yaml 2>/dev/null; then
+    echo "tls-san already set in /etc/rancher/k3s/config.yaml: add $PUBLIC_NAME to it by hand"
+  else
+    printf 'tls-san:\n  - "%s"\n' "$PUBLIC_NAME" | sudo tee -a /etc/rancher/k3s/config.yaml
+  fi
+fi
 ```
 
-> **Important:** The default k3s.yaml contains `server: https://127.0.0.1:6443`. Replace `127.0.0.1` with the actual public IP or hostname of your k3s server before storing as a CI secret.
+**Warning: the next block restarts k3s.** Running pods keep running, but the API server is unavailable for a few seconds. On a multi-server cluster, add the same `tls-san` on every server and restart them one at a time.
 
 ```bash
-# Replace the server address with one the CI runner can reach
-K3S_SERVER_IP="REPLACE_ME"    # e.g. the node's IP: hostname -I | awk '{print $1}'
-if [ "$K3S_SERVER_IP" = REPLACE_ME ]; then
-  echo "set K3S_SERVER_IP first"
-else
-  sudo cat /etc/rancher/k3s/k3s.yaml \
-    | sed "s/127.0.0.1/${K3S_SERVER_IP}/g" \
-    | base64 -w 0
-  echo
-fi
-# Copy the base64 output into your CI secret
+# Restart the k3s server so it reissues its serving certificate with the new name
+sudo systemctl restart k3s
+until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done   # wait for the API server
+kubectl wait --for=condition=Ready node --all --timeout=120s
+
+# Check that the certificate now lists the name (look for it under "Subject Alternative Name")
+echo | openssl s_client -connect 127.0.0.1:6443 2>/dev/null \
+  | openssl x509 -noout -ext subjectAltName
 ```
 
 ### Storing in GitHub Actions
 
-1. Go to your repository → Settings → Secrets and variables → Actions.
-2. Click **New repository secret**.
+1. Go to your repository → Settings → Secrets and variables → Actions (or, better, Settings → Environments → *environment* → secrets, so only jobs for that environment can read it).
+2. Click **New repository secret** (or **Add environment secret**).
 3. Name: `KUBECONFIG_BASE64`
-4. Value: the base64-encoded kubeconfig.
+4. Value: the base64-encoded **ServiceAccount** kubeconfig from the RBAC section.
 
 ### Using in a workflow step
 
 ```yaml
 - name: Set up kubeconfig
+  env:
+    KUBECONFIG_BASE64: ${{ secrets.KUBECONFIG_BASE64 }}
   run: |
-    mkdir -p $HOME/.kube
-    echo "${{ secrets.KUBECONFIG_BASE64 }}" | base64 -d > $HOME/.kube/config
-    chmod 600 $HOME/.kube/config
+    mkdir -p "$HOME/.kube"
+    echo "$KUBECONFIG_BASE64" | base64 -d > "$HOME/.kube/config"
+    chmod 600 "$HOME/.kube/config"
     # Namespaced check: the least-privilege CI account cannot run cluster-info
     kubectl auth can-i patch deployments -n production
 ```
 
 ### Security: use a dedicated CI kubeconfig
 
-Never use the `admin` kubeconfig in CI. Create a dedicated ServiceAccount with a scoped Role (see next section).
+Never use the `admin` kubeconfig in CI. Use the ServiceAccount token kubeconfig from the next section: it can only touch the objects its Role allows, in one namespace, and you can revoke it by deleting its token Secret without touching anything else.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -305,7 +339,11 @@ Never use the `admin` kubeconfig in CI. Create a dedicated ServiceAccount with a
 
 ## RBAC for CI Service Accounts
 
-Create a least-privilege ServiceAccount for CI deployments:
+Create a least-privilege ServiceAccount for CI deployments. The Role below deliberately grants **no access to Secrets or ServiceAccounts**:
+
+- Helm normally stores its release history in Secrets. Run Helm with `HELM_DRIVER=configmap` in CI so release history goes to ConfigMaps instead, and the CI account never needs Secret access.
+- The chart must not create its own ServiceAccount: install with `--set serviceAccount.create=false` (the default `helm create` chart supports this), or have an admin create it once.
+- Image pull Secrets and application Secrets are created once by an admin (you), not by the pipeline.
 
 ```yaml
 ---
@@ -337,22 +375,20 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Allow managing Services and ConfigMaps
+  # Allow managing Services and ConfigMaps (ConfigMaps also hold Helm
+  # release state when HELM_DRIVER=configmap)
   - apiGroups: [""]
-    resources: ["services", "configmaps", "serviceaccounts"]
+    resources: ["services", "configmaps"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Allow reading pods and logs (for health checks)
+  # Allow reading pods, logs and events (for health checks and debugging)
   - apiGroups: [""]
-    resources: ["pods", "pods/log"]
+    resources: ["pods", "pods/log", "events"]
     verbs: ["get", "list", "watch"]
   # Allow managing Ingress
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Allow Helm to manage secrets (stores release state)
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # No "secrets" and no "serviceaccounts" on purpose (see above)
 
 ---
 # Bind the Role to the ServiceAccount
@@ -371,6 +407,19 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ```
 
+> **This Role is still powerful.** Anyone who can create or patch a Deployment in a namespace can start a pod that mounts **any Secret** in that namespace and runs as **any ServiceAccount** in it. Treat the CI kubeconfig as access to everything in `production`: keep real secrets for other apps out of that namespace, and never bind the namespace's ServiceAccounts to cluster-wide roles.
+
+Check what the account can and cannot do (as admin, by impersonation):
+
+```bash
+SA=system:serviceaccount:production:ci-deployer
+kubectl auth can-i patch deployments -n production --as "$SA"    # yes
+kubectl auth can-i create configmaps -n production --as "$SA"    # yes
+kubectl auth can-i get secrets -n production --as "$SA"          # no
+kubectl auth can-i create serviceaccounts -n production --as "$SA"  # no
+kubectl auth can-i get pods -n kube-system --as "$SA"            # no
+```
+
 ### Generate a long-lived token (Kubernetes 1.24+)
 
 ```yaml
@@ -386,22 +435,27 @@ type: kubernetes.io/service-account-token
 ```
 
 ```bash
-# Get the token
+# Wait until the token controller has filled in the token, then show it
+until [ -n "$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' 2>/dev/null)" ]; do
+  sleep 2
+done
 kubectl get secret ci-deployer-token -n production \
-  -o jsonpath='{.data.token}' | base64 -d
+  -o jsonpath='{.data.token}' | base64 -d; echo
 ```
 
-Build a kubeconfig using this token:
+Build a kubeconfig using this token. Set `K3S_SERVER` to the address the runner will use (see [Getting the kubeconfig](#getting-the-kubeconfig)); do not read it from `k3s.yaml`, which says `https://127.0.0.1:6443`.
 
 ```bash
-# Get cluster info. Run this from a kubeconfig whose server is the real address:
-# on the server node k3s.yaml says https://127.0.0.1:6443, which CI cannot reach
-K3S_SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-K3S_CA=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
-CI_TOKEN=$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' | base64 -d)
+K3S_SERVER="REPLACE_ME"    # e.g. https://192.168.1.50:6443 (node LAN IP) or https://k3s.example.com:6443
+if [ "$K3S_SERVER" = REPLACE_ME ]; then
+  echo "set K3S_SERVER first"
+else
+  K3S_CA=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+  CI_TOKEN=$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' | base64 -d)
 
-# Build kubeconfig
-cat <<EOF | base64 -w 0
+  # Write the kubeconfig to a private file
+  umask 077
+  cat > "$HOME/ci-kubeconfig-production.yaml" <<EOF
 apiVersion: v1
 kind: Config
 clusters:
@@ -421,9 +475,17 @@ users:
     user:
       token: ${CI_TOKEN}
 EOF
+
+  # Test it: should print "yes", then "no"
+  kubectl --kubeconfig "$HOME/ci-kubeconfig-production.yaml" auth can-i patch deployments
+  kubectl --kubeconfig "$HOME/ci-kubeconfig-production.yaml" auth can-i get secrets
+
+  # Base64 for the CI secret
+  base64 -w 0 "$HOME/ci-kubeconfig-production.yaml"; echo
+fi
 ```
 
-Store the base64 output as your `KUBECONFIG_BASE64` CI secret.
+Store the base64 output as your `KUBECONFIG_BASE64` CI secret, then delete the local file (`rm ~/ci-kubeconfig-production.yaml`). To revoke the credential, delete the token Secret: `kubectl delete secret ci-deployer-token -n production`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -483,11 +545,12 @@ concurrency:
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
+---
 
 ## Further Reading
 
 - [k3s — Private Registry Configuration](https://docs.k3s.io/installation/private-registry)
-- [Kaniko — Build Images in Kubernetes](https://github.com/GoogleContainerTools/kaniko)
+- [Kaniko — Build Images in Kubernetes](https://github.com/GoogleContainerTools/kaniko) (archived upstream; community forks continue it)
 - [Buildah Documentation](https://buildah.io/)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

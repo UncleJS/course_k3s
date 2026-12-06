@@ -545,10 +545,10 @@ services:
 
 ```yaml
 # Kubernetes — inline env for non-sensitive, ConfigMap for many vars
-# Create ConfigMap from the .env file:
-kubectl create configmap web-config \
-  --from-env-file=.env.production \
-  -n taskr
+# Create ConfigMap from the .env file (shell command, shown as a comment):
+#   kubectl create configmap web-config \
+#     --from-env-file=.env.production \
+#     -n taskr
 
 # Or declaratively:
 apiVersion: v1
@@ -864,6 +864,17 @@ See the lab file [`labs/docker-compose-to-k3s.yaml`](labs/docker-compose-to-k3s.
 
 ## Lab
 
+**Warning: if you did Module 16, its `taskr` namespace may still exist.** Module 16 and this lab both create a StatefulSet `postgres` in `taskr`, with different volume layouts. A StatefulSet's `volumeClaimTemplates` cannot be changed in place, so the apply below would fail. The next block deletes Module 16's namespace **and its PostgreSQL data**. It only acts when it finds Module 16's PVC `postgres-data`.
+
+```bash
+# Delete Module 16's taskr namespace (only if it is Module 16's)
+if kubectl get pvc postgres-data -n taskr >/dev/null 2>&1; then
+  kubectl delete namespace taskr --timeout=180s
+else
+  echo "No Module 16 taskr namespace found: nothing to delete"
+fi
+```
+
 ```bash
 # ── Prerequisites ──────────────────────────────────────────────────────────
 # k3s running, kubectl configured, kompose + yq installed
@@ -882,10 +893,18 @@ sudo curl -L https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_
 cat labs/docker-compose-example.yml
 
 # ── Part 2: Flatten anchors and convert with kompose ──────────────────────
-yq eval 'explode(.)' labs/docker-compose-example.yml > /tmp/flat.yml
-mkdir -p /tmp/kompose-out
-kompose convert -f /tmp/flat.yml --out /tmp/kompose-out/
-echo "=== Kompose output ===" && ls /tmp/kompose-out/
+# kompose resolves secrets:/configs: "file:" paths relative to the Compose
+# file, so work in one folder that holds the flattened file AND the files it
+# references (see the header of docker-compose-example.yml).
+WORK="$HOME/taskr-kompose"
+mkdir -p "$WORK/secrets" "$WORK/config" "$WORK/out"
+printf 'change-me-db'    > "$WORK/secrets/postgres_password.txt"
+printf 'change-me-redis' > "$WORK/secrets/redis_password.txt"
+printf 'change-me-key'   > "$WORK/secrets/app_secret_key.txt"
+printf 'server {\n  listen 80;\n  location / { proxy_pass http://web:9898; }\n}\n' > "$WORK/config/nginx.conf"
+yq eval 'explode(.)' labs/docker-compose-example.yml > "$WORK/flat.yml"
+(cd "$WORK" && kompose convert -f flat.yml --out out/)
+echo "=== Kompose output ===" && ls "$WORK/out/"
 
 # Spot the problems in kompose output:
 # - Uses Deployment for postgres (should be StatefulSet)
@@ -894,12 +913,9 @@ echo "=== Kompose output ===" && ls /tmp/kompose-out/
 # - secrets: generates empty Secret stubs
 
 # ── Part 3: Apply the hand-crafted production manifest ─────────────────────
-# ghcr.io/myorg/taskr-web is a placeholder: swap in an image you can pull, or the
-# web pods stay in ImagePullBackOff. For a private registry, also create the
-# pull secret the manifest references (set GHCR_USER / GHCR_TOKEN first):
-#   kubectl create secret docker-registry ghcr-pull -n taskr \
-#     --docker-server=ghcr.io --docker-username="$GHCR_USER" --docker-password="$GHCR_TOKEN"
-# Review the manifest in another terminal: less labs/docker-compose-to-k3s.yaml
+# The web tier is the public podinfo image (port 9898), so no pull secret is
+# needed. Review the manifest in another terminal: less labs/docker-compose-to-k3s.yaml
+# (Module 16's taskr namespace must be gone: see the block above.)
 
 # The manifest has no Secret of its own: create the namespace and taskr-secrets
 # first. Random values; created only if missing, because PostgreSQL keeps the
@@ -919,10 +935,16 @@ kubectl rollout status statefulset/postgres -n taskr --timeout=180s
 kubectl wait --for=condition=Available deployment --all -n taskr --timeout=180s
 
 # ── Part 4: Verify Docker secrets → k8s Secret file mounts ───────────────
-# Check that secret files are mounted correctly
+# Compose mounted secrets as files under /run/secrets; the k3s manifest
+# passes them as env vars instead, so there is no /run/secrets here.
 kubectl exec -n taskr deploy/taskr-web -- ls /run/secrets/ 2>/dev/null || \
   echo "Secret is env-based — check env vars instead"
-kubectl exec -n taskr deploy/taskr-web -- printenv | grep -E "DB_|SESSION_" | sed 's/=.*/=***/'
+# Values hidden: REDIS_PASSWORD comes from taskr-secrets, and the
+# PODINFO_CACHE_SERVER URL embeds it
+kubectl exec -n taskr deploy/taskr-web -- printenv | grep -E "^(REDIS_PASSWORD|PODINFO_)" | sed 's/=.*/=***/'
+# podinfo really talks to redis: write and read back a value
+kubectl exec -n taskr deploy/taskr-web -- curl -s -X POST -d 'hello' http://localhost:9898/cache/lab
+kubectl exec -n taskr deploy/taskr-web -- curl -s http://localhost:9898/cache/lab; echo
 
 # ── Part 5: Test profiles → Kustomize overlay ────────────────────────────
 # Dev overlay: adds adminer (db-admin), reduces replicas
@@ -938,8 +960,14 @@ EOF
 
 kubectl kustomize /tmp/kustomize-taskr/base
 
+```
+
+**Warning: the next block deletes the `taskr` namespace and everything in it, including the PostgreSQL volume.** Run it only when you are done with the lab.
+
+```bash
 # ── Cleanup ───────────────────────────────────────────────────────────────
-kubectl delete namespace taskr
+kubectl get namespace taskr >/dev/null 2>&1 && kubectl delete namespace taskr --timeout=180s
+rm -rf "$HOME/taskr-kompose"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

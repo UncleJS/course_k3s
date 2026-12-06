@@ -191,7 +191,57 @@ kube-apiserver-arg:
   - "request-timeout=300s"
 ```
 
-The PSA admission file referenced above (`/var/lib/rancher/k3s/server/psa.yaml`) uses the same `AdmissionConfiguration` format shown in `03_pod_security_standards.md` (defaults `enforce: baseline`, `warn`/`audit: restricted`, plus exemptions for `kube-system` and friends). This lesson does not create it: write that file first. If the path in `admission-control-config-file` or `audit-policy-file` does not exist, the API server does not start.
+If a file named in `admission-control-config-file` or `audit-policy-file` does not exist, the API server does not start. So **before** you add these flags to `config.yaml` and restart k3s, create the files with the block below. It writes:
+
+- `/var/lib/rancher/k3s/server/psa.yaml`: the `AdmissionConfiguration` format from [`03_pod_security_standards.md`](03_pod_security_standards.md#namespace-exemptions-most-common) (defaults `enforce: baseline`, `warn`/`audit: restricted`). It exempts the system namespaces and the namespaces of later modules whose agents need host access (`monitoring` for node-exporter, `velero` for the node-agent, `longhorn-system`); without those exemptions their DaemonSets are rejected.
+- `/etc/k3s/audit-policy.yaml`: a minimal Metadata-level policy, so k3s starts. Replace it with the full policy from [Audit policy file](#audit-policy-file) when you get there.
+- the audit log directory.
+
+Existing files are left alone.
+
+```bash
+sudo mkdir -p -m 700 /var/lib/rancher/k3s/server/logs
+sudo mkdir -p /etc/k3s
+
+[ -f /var/lib/rancher/k3s/server/psa.yaml ] || sudo tee /var/lib/rancher/k3s/server/psa.yaml >/dev/null <<'EOF'
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+  - name: PodSecurity
+    configuration:
+      apiVersion: pod-security.admission.config.k8s.io/v1
+      kind: PodSecurityConfiguration
+      defaults:
+        enforce: baseline
+        enforce-version: latest
+        warn: restricted
+        warn-version: latest
+        audit: restricted
+        audit-version: latest
+      exemptions:
+        usernames: []
+        runtimeClasses: []
+        namespaces:
+          - kube-system
+          - kube-public
+          - kube-node-lease
+          - monitoring
+          - velero
+          - longhorn-system
+EOF
+
+[ -f /etc/k3s/audit-policy.yaml ] || sudo tee /etc/k3s/audit-policy.yaml >/dev/null <<'EOF'
+apiVersion: audit.k8s.io/v1
+kind: Policy
+rules:
+  - level: Metadata
+    omitStages:
+      - RequestReceived
+EOF
+
+# Both must exist before k3s restarts with the flags above
+sudo ls -l /var/lib/rancher/k3s/server/psa.yaml /etc/k3s/audit-policy.yaml
+```
 
 ### Controller Manager Flags
 

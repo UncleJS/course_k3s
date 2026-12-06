@@ -281,7 +281,7 @@ kubectl get pods -n kube-system
 
 ```
 NAME                      STATUS   ROLES                  AGE   VERSION
-my-single-node            Ready    control-plane,master   10d   v1.37.3+k3s1
+my-single-node            Ready    control-plane          10d   v1.37.3+k3s1
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

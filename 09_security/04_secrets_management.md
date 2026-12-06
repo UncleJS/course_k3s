@@ -20,6 +20,7 @@
   - [Installing the controller](#installing-the-controller)
   - [Installing kubeseal CLI](#installing-kubeseal-cli)
   - [Sealing a secret](#sealing-a-secret)
+  - [Backing up the sealing key](#backing-up-the-sealing-key)
 - [External Secrets Operator](#external-secrets-operator)
   - [Quick example with Vault](#quick-example-with-vault)
 - [Best Practices](#best-practices)
@@ -481,6 +482,29 @@ kubectl get secret db-credentials
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for a complete annotated example.
+
+### Backing up the sealing key
+
+The controller's private key is the only thing that can decrypt your SealedSecrets. If the cluster is rebuilt without it, every SealedSecret in Git is useless and must be re-created from the original values. Back it up right after installing the controller, and again after each key renewal (every 30 days by default).
+
+The backup **is the plain private key**. Never write it into a git checkout (a later `git add .` would publish it). The block writes it to `~/k3s-backups/` with owner-only permissions; copy it from there into a password manager or another encrypted store off the node, then delete the local copy.
+
+```bash
+mkdir -p -m 700 ~/k3s-backups
+BACKUP_FILE=~/k3s-backups/sealed-secrets-keys-$(date -u +%Y%m%d-%H%M%S).yaml
+(umask 077; kubectl get secret -n kube-system \
+  -l sealedsecrets.bitnami.com/sealed-secrets-key \
+  -o yaml > "$BACKUP_FILE")
+grep -c 'tls.key' "$BACKUP_FILE"    # number of keys saved; must be 1 or more
+ls -l "$BACKUP_FILE"
+```
+
+To restore on a rebuilt cluster, apply the file **before** installing the controller (or restart the controller afterwards with `kubectl -n kube-system rollout restart deploy/sealed-secrets-controller`), so it picks up the old keys:
+
+```bash
+BACKUP_FILE=$(ls -t ~/k3s-backups/sealed-secrets-keys-*.yaml | head -1)
+kubectl apply -f "$BACKUP_FILE"
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

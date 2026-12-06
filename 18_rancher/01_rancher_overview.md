@@ -4,6 +4,23 @@
 [![Course Index](https://img.shields.io/badge/Course-Index-0f766e)](../README.md)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
+> **Optional module: it needs extra hardware. Do not install Rancher on the 4 GB course VM.**
+> Upstream sizes the Rancher v2.16 server on K3s at **4 vCPUs and 16 GB RAM per node** as its
+> smallest tier, with three nodes for production
+> ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)).
+> To run the labs you need:
+> - a separate **management VM** (Rocky/RHEL 10) with at least 4 vCPUs, 16 GB RAM and an SSD, for Rancher
+>   ([Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)), and
+> - for Lessons 03 and 04, a second, small **downstream VM** running its own single-node k3s
+>   (k3s server minimum: 2 cores, 2 GB RAM;
+>   [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm)). Lessons 03 and 04
+>   **cannot** be done with one cluster: Rancher must not import the cluster it runs on.
+>
+> **If you skip the labs**, you miss hands-on time with the Rancher UI, importing a cluster and
+> Fleet multi-cluster GitOps. Lesson 01 and the explanations in Lessons 02-04 still make sense
+> without any VM. **Nothing later depends on this module:** Module 19 uses Flux
+> ([Module 11](../11_gitops/02_flux_install_and_setup.md)), not Rancher or Fleet.
+
 ## Table of Contents
 - [Overview](#overview)
 - [What Rancher Manager Is](#what-rancher-manager-is)
@@ -92,7 +109,7 @@ The Rancher server runs as a Deployment (typically 1–3 replicas) in the `cattl
 - Embedded Fleet controllers (in Rancher 2.6+)
 - The Rancher UI (a Vue.js single-page application served from the same pod)
 
-Because everything is co-located, the operational footprint is lower than a separate control plane, but not small: the upstream Rancher v2.16 [installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements) list 4 vCPUs and 16 GB RAM per node as the smallest K3s tier. On this course's 4 GB VM Rancher only fits as a short-lived lab install, and you should remove it again before Module 19 (see [Lesson 02](02_install_rancher_on_k3s.md#prerequisites)).
+Because everything is co-located, the operational footprint is lower than a separate control plane, but not small: the upstream Rancher v2.16 [installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements) list 4 vCPUs and 16 GB RAM per node as the smallest K3s tier. It does not fit on this course's 4 GB VM: the labs use a separate management VM (see [Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

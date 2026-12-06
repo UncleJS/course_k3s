@@ -249,6 +249,8 @@ The `ignoreDifferences` field is frequently overlooked but critical for real-wor
 
 ## Installing ArgoCD via Helm
 
+> **4 GB node:** Argo CD needs about 0.6-1.0 GB with the values file below (more without it). Uninstall Flux (Lesson 02, `flux uninstall --silent`) and kube-prometheus-stack (Module 10) before you install it. See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
+
 ### Add the Helm repo
 
 ```bash

@@ -353,17 +353,34 @@ sudo /usr/local/bin/k3s kubectl cluster-info
 
 ## Restoring with Velero
 
+The examples use the backups and the `my-app` demo workload from [Lesson 02, Create a Demo Workload](02_velero_backup.md#create-a-demo-workload). Never type a backup name from an example: pick a real one from `velero backup get`. This block sets `BACKUP` to the newest Completed `full-cluster` backup, and every block below reuses it (run it again in a new shell):
+
+```bash
+BACKUP=$(kubectl get backups.velero.io -n velero \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
+  | grep '^full-cluster' | tail -1)
+echo "Using backup: ${BACKUP:-NONE FOUND, create one in Lesson 02}"
+```
+
+> **Velero skips objects that already exist.** Restoring into a cluster where the objects are still present changes nothing (they are listed as warnings). A restore only brings back what is missing, so each example below first removes what it restores.
+
 ### Full-Cluster Restore
+
+This restores every namespace in the backup. On your course node most of them still exist, so only the missing objects come back; the demo namespace is deleted first to show the effect.
 
 ```bash
 # List available backups
 velero backup get
 
-# Restore everything (creates all namespaced resources).
+# Remove the demo namespace so there is something to restore
+kubectl delete namespace my-app --wait=true
+
+# Restore everything that is missing.
 # Set the name once so every later command uses the same one.
 RESTORE="full-restore-$(date +%Y%m%d-%H%M)"
 velero restore create "${RESTORE}" \
-  --from-backup full-cluster-backup-20260301
+  --from-backup "${BACKUP}" --wait
 
 # Monitor progress
 velero restore describe "${RESTORE}" --details
@@ -378,8 +395,13 @@ velero restore get
 If restoring to a brand-new cluster after total loss: `velero install` needs the S3 credentials file again. Create `/tmp/velero-credentials` first as shown in [Lesson 02, Restore to a Fresh Cluster](02_velero_backup.md#restore-to-a-fresh-cluster-total-loss-scenario) (from the `cloud-credentials` Secret of a cluster that still has Velero, or from the S3 keys you stored outside the cluster).
 
 ```bash
-# 1. Install Velero on the new cluster, pointing to the same object store:
-if [ ! -s /tmp/velero-credentials ]; then
+# 1. Install Velero on the new cluster, pointing to the same object store.
+#    S3_URL must be reachable from the new cluster: the *.svc name of the old
+#    cluster is not (see Lesson 02, "Expose SeaweedFS for the Drill").
+S3_URL="REPLACE_ME"    # e.g. http://192.168.1.50:30833
+if [ "$S3_URL" = REPLACE_ME ]; then
+  echo "set S3_URL first"
+elif [ ! -s /tmp/velero-credentials ]; then
   echo "create /tmp/velero-credentials first (see above)"
 else
 velero install \
@@ -388,7 +410,7 @@ velero install \
   --bucket velero-backups \
   --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
+  --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
 fi
@@ -398,9 +420,13 @@ fi
 sleep 60
 velero backup get
 
-# 3. Restore
-velero restore create from-old-cluster \
-  --from-backup full-cluster-backup-20260301
+# 3. Restore the newest synced full-cluster backup
+BACKUP=$(kubectl get backups.velero.io -n velero \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
+  | grep '^full-cluster' | tail -1)
+[ -n "$BACKUP" ] && velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
+  --from-backup "$BACKUP" --wait
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -412,38 +438,43 @@ velero restore create from-old-cluster \
 ### Restore a Single Namespace
 
 ```bash
-velero restore create ns-restore \
-  --from-backup full-cluster-backup-20260301 \
-  --include-namespaces my-deleted-app
+kubectl delete namespace my-app --wait=true     # simulate the loss (demo namespace)
+velero restore create "ns-restore-$(date +%Y%m%d-%H%M)" \
+  --from-backup "${BACKUP}" \
+  --include-namespaces my-app --wait
 
-kubectl get all -n my-deleted-app
+kubectl get all -n my-app
 ```
 
 ### Restore a Single Resource Type
 
 ```bash
-# Restore only Secrets across all namespaces
-velero restore create secrets-restore \
-  --from-backup full-cluster-backup-20260301 \
+# Restore only Secrets across all namespaces (existing ones are skipped)
+velero restore create "secrets-restore-$(date +%Y%m%d-%H%M)" \
+  --from-backup "${BACKUP}" \
   --include-resources secrets \
-  --include-namespaces "*"
+  --include-namespaces "*" --wait
 
-# Restore only a single named resource
-velero restore create single-cm \
-  --from-backup full-cluster-backup-20260301 \
+# Restore only a single named resource: delete it, then restore it by label
+kubectl delete configmap my-config -n my-app
+velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
+  --from-backup "${BACKUP}" \
   --include-resources configmaps \
   --include-namespaces my-app \
-  --selector "app=my-api"
+  --selector "app=my-api" --wait
+kubectl get configmap my-config -n my-app
 ```
 
 ### Namespace Mapping (Restore to Different Namespace)
 
 ```bash
 # Restore my-app into my-app-restored (must not exist yet, or use --existing-resource-policy)
-velero restore create app-migration \
-  --from-backup full-cluster-backup-20260301 \
+velero restore create "app-migration-$(date +%Y%m%d-%H%M)" \
+  --from-backup "${BACKUP}" \
   --include-namespaces my-app \
-  --namespace-mappings my-app:my-app-restored
+  --namespace-mappings my-app:my-app-restored --wait
+kubectl get all -n my-app-restored
+kubectl delete namespace my-app-restored    # clean up the copy
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -576,19 +607,27 @@ update the k3s server configuration, then follow steps 4–6 on the new node.
 **Symptoms:** A namespace is missing; applications in that namespace are gone; the incident was
 caused by a mistaken `kubectl delete namespace`.
 
+To practise this runbook on your course node, delete the demo namespace from [Lesson 02](02_velero_backup.md#create-a-demo-workload) first, after a `my-app-backup` or `full-cluster` backup exists: `kubectl delete namespace my-app --wait=true`.
+
 ```bash
 # Step 1: Confirm the namespace is gone
 kubectl get namespace my-app
 # Error from server (NotFound): namespaces "my-app" not found
 
-# Step 2: List available Velero backups
+# Step 2: List available Velero backups and pick the newest Completed
+# backup that contains my-app (my-app-backup or full-cluster)
 velero backup get
+BACKUP=$(kubectl get backups.velero.io -n velero \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
+  | grep -E '^(my-app-backup|full-cluster)' | tail -1)
+echo "Using backup: ${BACKUP:-NONE FOUND}"
 
 # Step 3: Restore only the deleted namespace from the most recent backup.
 # Set the name once; re-running $(date ...) later would give a different name.
 RESTORE="recover-my-app-$(date +%Y%m%d%H%M)"
 velero restore create "${RESTORE}" \
-  --from-backup full-cluster-backup-20260325 \
+  --from-backup "${BACKUP}" \
   --include-namespaces my-app \
   --wait     # returns when the restore has finished
 
@@ -602,8 +641,10 @@ kubectl get pvc -n my-app
 # Step 6: If PVC data was also backed up, verify volume restore completion
 velero restore describe "${RESTORE}" --details | grep -A10 "Volume Restores"
 
-# Step 7: Run application smoke tests (adjust the port and path to your app)
-kubectl exec -n my-app deploy/my-api -- wget -qO- http://localhost:8080/healthz
+# Step 7: Run application smoke tests (podinfo serves /healthz on 9898;
+# adjust the port and path for your own app)
+kubectl rollout status deployment/my-api -n my-app --timeout=180s
+kubectl exec -n my-app deploy/my-api -- wget -qO- http://localhost:9898/healthz
 ```
 
 ---
@@ -696,7 +737,11 @@ kubectl get nodes
 #    held the cloud-credentials Secret is gone, so first write
 #    /tmp/velero-credentials from the S3 keys you stored outside the cluster
 #    (format: see Lesson 02, "Install Velero via CLI").
-if [ ! -s /tmp/velero-credentials ]; then
+#    S3_URL is the object store outside the lost cluster (offsite S3).
+S3_URL="REPLACE_ME"
+if [ "$S3_URL" = REPLACE_ME ]; then
+  echo "set S3_URL first"
+elif [ ! -s /tmp/velero-credentials ]; then
   echo "create /tmp/velero-credentials first"
 else
 velero install \
@@ -705,14 +750,19 @@ velero install \
   --bucket velero-backups \
   --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
+  --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
 fi
 
-# 8. Wait for backup sync
+# 8. Wait for backup sync, then pick the newest Completed full-cluster backup
 sleep 60
 velero backup get
+BACKUP=$(kubectl get backups.velero.io -n velero \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
+  | grep '^full-cluster' | tail -1)
+echo "Using backup: ${BACKUP:-NONE FOUND}"
 
 # 9. Restore PVC data. The etcd restore in step 3 already recreated every
 #    object, including PVCs and PVs that point at local-path directories on
@@ -728,7 +778,7 @@ velero backup get
 kubectl delete namespace my-app
 RESTORE="full-restore-$(date +%Y%m%d-%H%M)"
 velero restore create "${RESTORE}" \
-  --from-backup full-cluster-backup-20260301 \
+  --from-backup "${BACKUP}" \
   --include-namespaces my-app \
   --wait
 #    (If you have no etcd snapshot at all, skip step 3 and do a full Velero

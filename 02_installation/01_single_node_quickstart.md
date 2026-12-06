@@ -497,7 +497,7 @@ kubectl version
 kubectl get nodes
 # Expected:
 # NAME         STATUS   ROLES                  AGE   VERSION
-# my-server    Ready    control-plane,master   1m    v1.37.3+k3s1
+# my-server    Ready    control-plane          1m    v1.37.3+k3s1
 
 # 4. Check all system pods are Running
 kubectl get pods -n kube-system

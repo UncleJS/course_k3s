@@ -37,6 +37,7 @@
    - [Enabling Kopia (Default in Velero 1.12+)](#enabling-kopia-default-in-velero-112)
    - [Opting In Per Volume](#opting-in-per-volume)
 10. [Creating Backups](#creating-backups)
+   - [Create a Demo Workload](#create-a-demo-workload)
    - [Ad-Hoc Backup via CLI](#ad-hoc-backup-via-cli)
    - [Backup Resource via YAML](#backup-resource-via-yaml)
    - [Backup Hooks](#backup-hooks)
@@ -55,6 +56,7 @@
    - [Restore to a Fresh Cluster (Total Loss Scenario)](#restore-to-a-fresh-cluster-total-loss-scenario)
 14. [Disaster Recovery Drill Procedure](#disaster-recovery-drill-procedure)
    - [Drill Process](#drill-process)
+   - [Expose SeaweedFS for the Drill](#expose-seaweedfs-for-the-drill)
    - [Step-by-Step DR Drill](#step-by-step-dr-drill)
    - [Drill Documentation Template](#drill-documentation-template)
 15. [Retention and Storage Costs](#retention-and-storage-costs)
@@ -287,7 +289,9 @@ excludedResources:
 - `velero` CLI installed on your workstation
 - An object storage bucket (S3 / SeaweedFS) accessible from the cluster
 - `kubectl` configured to talk to the target cluster
-- Helm 3 (for Helm-based install)
+- Helm (for the Helm-based install)
+
+> **4 GB node:** SeaweedFS, Velero and its node-agent need about 0.3-0.6 GB together, plus the 5Gi SeaweedFS volume. Uninstall Argo CD, Gitea and kube-prometheus-stack from earlier modules first if they are still running. See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
 
 ### Install the Velero CLI
 
@@ -331,7 +335,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 50Gi
+      storage: 5Gi    # enough for the course; local-path doesn't enforce it, the 20 GB disk does
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -357,6 +361,12 @@ spec:
           ports:
             - containerPort: 8333
               name: s3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
           volumeMounts:
             - name: data
               mountPath: /data
@@ -776,16 +786,103 @@ metadata:
 
 ## Creating Backups
 
+### Create a Demo Workload
+
+A backup of an empty namespace has 0 items and proves nothing. The examples in this lesson and in [Lesson 03](03_cluster_restore.md) back up and restore the `my-app` namespace, so create it first: a small podinfo Deployment called `my-api`, its Service and a ConfigMap. Everything carries the labels `app: my-api` and `backup: "true"`, which the label-selector examples below use. It requests 16Mi of memory, so it fits next to everything else on a 4 GB node.
+
+```bash
+kubectl create namespace my-app --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-config
+  namespace: my-app
+  labels:
+    app: my-api
+    backup: "true"
+data:
+  greeting: "hello from before the backup"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-api
+  namespace: my-app
+  labels:
+    app: my-api
+    backup: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: my-api
+  template:
+    metadata:
+      labels:
+        app: my-api
+        backup: "true"
+    spec:
+      containers:
+        - name: podinfo
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
+          ports:
+            - containerPort: 9898
+          env:
+            - name: PODINFO_UI_MESSAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: my-config
+                  key: greeting
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-api
+  namespace: my-app
+  labels:
+    app: my-api
+    backup: "true"
+spec:
+  selector:
+    app: my-api
+  ports:
+    - port: 9898
+      targetPort: 9898
+EOF
+
+kubectl rollout status deployment/my-api -n my-app --timeout=180s
+kubectl get all,configmap -n my-app
+```
+
 ### Ad-Hoc Backup via CLI
+
+The first two commands are the ones the restore examples use: `my-app-backup` (only the `my-app` namespace) and `full-cluster` (all application namespaces). `--wait` returns when the backup has finished. The other forms are variations; run them if you like, they don't affect later steps.
 
 ```bash
 # Backup a single namespace
-velero backup create my-app-backup --include-namespaces my-app
+velero backup create my-app-backup --include-namespaces my-app --wait
 
 # Backup all namespaces except system ones
 velero backup create full-cluster \
-  --exclude-namespaces kube-system,kube-public,velero
+  --exclude-namespaces kube-system,kube-public,velero --wait
 
+# Check: both should be Completed, and my-app-backup should list the
+# Deployment, ReplicaSet, Pod, Service and ConfigMap of my-app
+velero backup get
+velero backup describe my-app-backup --details | sed -n '/Resource List/,/^$/p'
+```
+
+Variations (optional):
+
+```bash
 # Backup with label selector
 velero backup create tagged-backup \
   --selector app=my-api
@@ -794,8 +891,12 @@ velero backup create tagged-backup \
 velero backup create my-app-with-data \
   --include-namespaces my-app \
   --default-volumes-to-fs-backup
+```
 
-# Backup to a specific storage location
+Backing up to a second location needs the `offsite` BSL from [Multi-Location Setup](#multi-location-setup-primary--offsite), which the single-node lab doesn't create:
+
+```bash
+# Backup to a specific storage location (needs the "offsite" BSL)
 velero backup create my-app-offsite \
   --include-namespaces my-app \
   --storage-location offsite
@@ -806,17 +907,17 @@ velero backup create my-app-offsite \
 Declarative backups are preferred for production — they are auditable and can be stored in Git.
 
 ```yaml
-# my-app-backup.yaml
+# my-app-backup-yaml.yaml (a different name from the CLI backup above:
+# a Backup's spec can't be changed once it has run)
 apiVersion: velero.io/v1
 kind: Backup
 metadata:
-  name: my-app-backup
+  name: my-app-backup-yaml
   namespace: velero
 spec:
   # Scope
   includedNamespaces:
     - my-app
-    - my-app-config
   excludedResources:
     - events
     - events.events.k8s.io
@@ -860,11 +961,13 @@ spec:
               timeout: 10s
 ```
 
+Save the YAML above as `my-app-backup-yaml.yaml`, then apply it. The demo app has no `postgres` pod, so the hook simply doesn't run.
+
 ```bash
-kubectl apply -f my-app-backup.yaml
+kubectl apply -f my-app-backup-yaml.yaml
 velero backup get
-velero backup describe my-app-backup --details
-velero backup logs my-app-backup
+velero backup describe my-app-backup-yaml --details
+velero backup logs my-app-backup-yaml
 ```
 
 ### Backup Hooks
@@ -1066,46 +1169,59 @@ echo "OK: Latest backup $BACKUP completed successfully"
 
 ### Full Restore via CLI
 
+Velero never overwrites objects that still exist: by default it **skips** them and reports a warning. Restoring `my-app-backup` while `my-app` is intact therefore changes nothing. To see a real restore, first simulate the disaster by deleting the demo namespace (it holds only the demo app from [Create a Demo Workload](#create-a-demo-workload)):
+
+```bash
+# Simulate the disaster: delete the demo namespace and wait until it is gone
+kubectl delete namespace my-app --wait=true
+kubectl get namespace my-app    # Error from server (NotFound)
+```
+
 ```bash
 # List available backups
 velero backup get
 
-# Restore an entire backup (all included namespaces)
-velero restore create --from-backup my-app-backup
+# Restore the backup (all namespaces it includes). Set the name once so
+# every later command uses the same one; --wait returns when it is done.
+RESTORE="my-app-restore-$(date +%Y%m%d-%H%M)"
+velero restore create "${RESTORE}" \
+  --from-backup my-app-backup --wait
 
-# Give the restore a specific name
-velero restore create my-app-restore-20260325 \
-  --from-backup my-app-backup
-
-# Monitor restore progress
-velero restore describe my-app-restore-20260325 --details
-
-# Check final status (should be "Completed")
+# Details and final status (should be "Completed")
+velero restore describe "${RESTORE}" --details
 velero restore get
 
 # View restore logs
-velero restore logs my-app-restore-20260325
+velero restore logs "${RESTORE}"
+
+# The demo app is back
+kubectl rollout status deployment/my-api -n my-app --timeout=180s
+kubectl get all,configmap -n my-app
 ```
 
 ### Selective Restore
 
+Selective restores filter what comes out of a backup. Like a full restore, they skip objects that still exist, so the second example deletes the ConfigMap first to show an effect.
+
 ```bash
 # Restore only specific namespaces from a backup
-velero restore create partial-restore \
+velero restore create "partial-restore-$(date +%Y%m%d-%H%M)" \
   --from-backup full-cluster \
-  --include-namespaces my-app
+  --include-namespaces my-app --wait
 
-# Restore a single resource type across all namespaces
-velero restore create secrets-only \
-  --from-backup my-app-backup \
-  --include-resources secrets
-
-# Restore a single ConfigMap by label
-velero restore create single-cm \
+# Restore a single ConfigMap by label: delete it, then restore just that type
+kubectl delete configmap my-config -n my-app
+velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --from-backup full-cluster \
   --include-resources configmaps \
   --include-namespaces my-app \
-  --selector "app=my-api"
+  --selector "app=my-api" --wait
+kubectl get configmap my-config -n my-app
+
+# Restore a single resource type across all namespaces in a backup
+velero restore create "secrets-only-$(date +%Y%m%d-%H%M)" \
+  --from-backup my-app-backup \
+  --include-resources secrets --wait
 ```
 
 ### Namespace Mapping (Restore to a Different Namespace)
@@ -1114,13 +1230,16 @@ Namespace mapping is invaluable for migrations, testing restores, or recovering 
 deletion without overwriting a running namespace.
 
 ```bash
-# Restore my-app into my-app-restored (new namespace)
+# Restore my-app into my-app-restored (new namespace, must not exist yet)
 velero restore create ns-migration \
   --from-backup my-app-backup \
-  --namespace-mappings my-app:my-app-restored
+  --namespace-mappings my-app:my-app-restored --wait
 
 # The new namespace is created automatically
 kubectl get all -n my-app-restored
+
+# Clean up the copy when you are done looking at it
+kubectl delete namespace my-app-restored
 ```
 
 ### Restore Resource via YAML
@@ -1160,12 +1279,17 @@ spec:
   || echo "empty: write /tmp/velero-credentials from your saved S3 keys"
 ```
 
+The new cluster must reach the object store over the network. The in-cluster name `seaweedfs-s3.seaweedfs.svc` only resolves inside the cluster that runs SeaweedFS, and in a real total loss that SeaweedFS is gone too, which is why production backups go to storage **outside** the cluster (a separate S3 service, or the `offsite` BSL). Set `S3_URL` to that endpoint. For a practice run against your course node's SeaweedFS, see [Expose SeaweedFS for the drill](#expose-seaweedfs-for-the-drill) below.
+
 Then, with kubectl pointing at the **new** cluster:
 
 ```bash
 # 1. Install Velero on the new cluster, pointing to the same object store
 #    (same bucket AND prefix the backups were written under)
-if [ ! -s /tmp/velero-credentials ]; then
+S3_URL="REPLACE_ME"    # e.g. http://192.168.1.50:30833 or https://s3.example.net
+if [ "$S3_URL" = REPLACE_ME ]; then
+  echo "set S3_URL to an S3 endpoint the new cluster can reach"
+elif [ ! -s /tmp/velero-credentials ]; then
   echo "create /tmp/velero-credentials first (step 0)"
 else
 velero install \
@@ -1174,7 +1298,7 @@ velero install \
   --bucket velero-backups \
   --prefix prod-cluster \
   --secret-file /tmp/velero-credentials \
-  --backup-location-config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.new-cluster.example:8333 \
+  --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
 fi
@@ -1184,9 +1308,17 @@ fi
 sleep 60
 velero backup get
 
-# 3. Restore the most recent backup
-velero restore create from-old-cluster \
-  --from-backup full-cluster-backup-20260301
+# 3. Restore the most recent completed backup (picked by name, not typed by hand)
+BACKUP=$(kubectl get backups.velero.io -n velero \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' | tail -1)
+if [ -z "$BACKUP" ]; then
+  echo "no Completed backup synced yet: wait and re-run 'velero backup get'"
+else
+  echo "Restoring from: $BACKUP"
+  velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
+    --from-backup "$BACKUP" --wait
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1212,6 +1344,26 @@ flowchart LR
     U["Update runbook<br/>+ schedule next drill"]
 
     P --> C --> R --> V --> M --> D --> U
+```
+
+### Expose SeaweedFS for the Drill
+
+The drill VM has to read the backups from your course node's SeaweedFS, whose Service is cluster-internal. For the drill, expose it on a fixed NodePort and open that port in firewalld **at runtime only** (it closes again at the next `firewall-cmd --reload` or reboot). Run this **on the course node**. Anyone on your LAN can then reach the S3 endpoint; the access keys still protect the bucket, but undo it after the drill.
+
+```bash
+kubectl -n seaweedfs patch svc seaweedfs-s3 --type=merge \
+  -p '{"spec":{"type":"NodePort","ports":[{"name":"s3","port":8333,"targetPort":8333,"nodePort":30833}]}}'
+sudo firewall-cmd --add-port=30833/tcp     # runtime only, no --permanent
+NODE_IP=$(hostname -I | awk '{print $1}')
+echo "S3_URL for the drill: http://${NODE_IP}:30833"
+```
+
+After the drill, undo it:
+
+```bash
+kubectl -n seaweedfs patch svc seaweedfs-s3 --type=json \
+  -p '[{"op":"replace","path":"/spec/type","value":"ClusterIP"},{"op":"remove","path":"/spec/ports/0/nodePort"}]'
+sudo firewall-cmd --remove-port=30833/tcp
 ```
 
 ### Step-by-Step DR Drill
@@ -1244,10 +1396,13 @@ else
 fi
 ```
 
-**Steps 2-8, on the drill VM:** install Velero read-only, restore and time it. Velero and kubectl point at the drill cluster, never at your workstation's current (possibly production) context.
+**Steps 2-8, on the drill VM** (install the Velero CLI there first, as in [Install the Velero CLI](#install-the-velero-cli)): install Velero read-only, restore and time it. Velero and kubectl point at the drill cluster, never at your workstation's current (possibly production) context.
 
 ```bash
-if [ ! -f ~/.dr-drill-vm ]; then
+S3_URL="REPLACE_ME"    # printed by "Expose SeaweedFS for the Drill", e.g. http://192.168.1.50:30833
+if [ "$S3_URL" = REPLACE_ME ]; then
+  echo "set S3_URL first"
+elif [ ! -f ~/.dr-drill-vm ]; then
   echo "~/.dr-drill-vm not found: run Step 1 on the drill VM first"
 elif [ ! -s /tmp/velero-credentials ]; then
   echo "/tmp/velero-credentials is missing: copy it from your main cluster first"
@@ -1276,11 +1431,17 @@ velero backup-location create default \
   --prefix prod-cluster \
   --access-mode ReadOnly \
   --default \
-  --config region=us-east-1,s3ForcePathStyle=true,s3Url=http://seaweedfs-s3.prod.example:8333
+  --config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}"
 
-# Step 3: Wait for backup inventory to sync
+# Step 3: Wait for backup inventory to sync, then pick the newest
+# Completed full-cluster backup by name
 sleep 60
 velero backup get
+BACKUP=$(kubectl get backups.velero.io -n velero \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
+  | grep '^full-cluster' | tail -1)
+echo "Drill restores from: ${BACKUP:-NONE FOUND}"
 
 # Step 4: Start the clock — record restore start time
 RESTORE_START=$(date +%s)
@@ -1288,8 +1449,8 @@ RESTORE_START=$(date +%s)
 # Step 5: Perform the restore (set the name once and reuse it) and
 # Step 6: wait for it to finish (--wait returns when the restore is done)
 RESTORE="drill-$(date +%Y%m%d-%H%M)"
-velero restore create "${RESTORE}" \
-  --from-backup full-cluster-backup-20260301 --wait
+[ -n "$BACKUP" ] && velero restore create "${RESTORE}" \
+  --from-backup "${BACKUP}" --wait
 velero restore describe "${RESTORE}" --details
 
 # Step 7: Run smoke tests
@@ -1323,7 +1484,7 @@ fi
 
 **Operator:** <name>
 **k3s version:** v1.37.x
-**Backup used:** full-cluster-backup-YYYYMMDD
+**Backup used:** full-cluster (or the schedule backup name)
 **Backup age at drill time:** X hours
 
 ### Results

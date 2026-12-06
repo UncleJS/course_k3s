@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 # Copyright (C) 2026 UncleJS
+#
+# Template only (Module 18, optional): a GitRepo for the management cluster
+# itself (fleet-local). Replace PLACEHOLDER_ORG/PLACEHOLDER_REPO with a repo you
+# control before applying it on the Rancher management VM. The Lesson 04 lab
+# uses fleet-multi-cluster.yaml or the inline GitRepo instead.
 apiVersion: fleet.cattle.io/v1alpha1
 kind: GitRepo
 metadata:

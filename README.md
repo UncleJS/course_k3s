@@ -205,6 +205,8 @@ flowchart TD
 
 > 🟡 Intermediate · Scale out to agent nodes and HA server clusters
 
+> **Needs extra VMs.** Lesson 01 needs at least one extra worker VM, Lesson 02 needs three server VMs (plus a free IP for the API VIP), and the Lesson 03 lab needs a fresh VM. Lesson 04's affinity lab schedules only 1 of 3 pods on a single node. On the one-VM setup, read these lessons and skip the multi-node steps. See [Requirements](#requirements).
+
 | Lesson | File |
 |--------|------|
 | 01 | [Adding Agent Nodes](06_multi_node_cluster/01_adding_agent_nodes.md) |
@@ -440,6 +442,16 @@ flowchart TD
 
 ## How to Use This Course
 
+**First, get the course files.** Many lessons run files from their module's `labs/` folder with a relative path (for example `kubectl apply -f labs/longhorn-storageclass.yaml`). Clone the course once on your k3s VM, and `cd` into the module folder before you run a lab:
+
+```bash
+sudo dnf install -y git        # RHEL/Rocky/Alma; Ubuntu/Debian: sudo apt-get install -y git
+git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s
+```
+
+Then:
+
 1. **Follow the modules in order** if you are new to Kubernetes/k3s
 2. **Jump to any module** if you have specific prior knowledge
 3. **Run the labs** — every module has a `labs/` folder with working YAML and shell scripts
@@ -457,9 +469,12 @@ flowchart TD
 | OS | Linux (Ubuntu 22.04/24.04/26.04, Debian 12/13, RHEL/Rocky/Alma 9/10, Fedora (current), SLES/openSUSE 15.x/16, Raspberry Pi OS) |
 | RAM | 2 GB minimum for a server node, 512 MB for an agent; 4 GB recommended for the later labs |
 | CPU | 2 cores minimum for a server node, 1 core for an agent |
-| Disk | 5 GB minimum |
+| Disk | 5 GB minimum (20 GB recommended for the later labs) |
+| Number of VMs | Modules 00–05 and 07–17, 19 run on **one VM** (2 vCPU, 4 GB RAM, 20 GB disk is the reference setup) |
+| Extra VMs | [Module 06](#module-06--multi-node-clusters) needs **2–3 extra VMs**: one or more workers for agent nodes, three servers for HA with embedded etcd, and some HA and disaster-recovery steps in Modules 13 and 14 (marked etcd/HA or multi-node) need it too. Each extra VM: 2 vCPU, 2 GB RAM (servers) or 1 vCPU, 1 GB RAM (agents). Without extra VMs, read those lessons and skip the multi-node steps |
+| Module 18 | [Rancher](#module-18--rancher-multi-cluster-management) is **optional** and needs a separate cluster with about **16 GB RAM** in total. Do not install it on the 4 GB course VM |
 | Network | Internet access for initial install (air-gap install covered in Module 02) |
-| Tools | `curl`, `bash`, optional: `git`, `helm`, `flux`, `argocd` CLI |
+| Tools | `curl`, `bash`, `git` (to clone the course, see [How to Use This Course](#how-to-use-this-course)); optional: `helm`, `flux`, `argocd` CLI |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 

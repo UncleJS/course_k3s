@@ -22,7 +22,10 @@
 #     or the Certificate stays Pending (the app still works over plain HTTP
 #     inside the cluster).
 #   - The web container uses the public podinfo demo image as a stand-in for
-#     the Taskr app. Replace it with your own image when you migrate a real app.
+#     the Taskr app (port 9898, probes /healthz and /readyz). podinfo keeps
+#     its data in Redis (/cache API) and does not use PostgreSQL; the database
+#     is migrated as data (Lesson 04). Replace the image with your own when
+#     you migrate a real app.
 #
 # Usage:
 #   # Only for a private registry image, create a pull secret first
@@ -317,7 +320,7 @@ spec:
   ports:
     - name: http
       port: 80
-      targetPort: 3000
+      targetPort: 9898
 
 ---
 # 6b. Web — Deployment
@@ -380,43 +383,35 @@ spec:
         - name: web
           image: ghcr.io/stefanprodan/podinfo:6.17.0   # stand-in for your taskr-web image
           ports:
-            - containerPort: 3000
+            - containerPort: 9898
               name: http
           env:
-            - name: NODE_ENV
-              value: production
-            - name: PORT
-              value: "3000"
-            - name: PODINFO_PORT         # makes the podinfo stand-in listen on 3000
-              value: "3000"
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: database-url
-            - name: REDIS_URL
+            - name: PODINFO_PORT         # podinfo's default port, set explicitly
+              value: "9898"
+            - name: PODINFO_UI_MESSAGE
+              value: "taskr on k3s"
+            # Compose: REDIS_URL / PODINFO_CACHE_SERVER → Redis backs the /cache API
+            - name: PODINFO_CACHE_SERVER
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
                   key: redis-url
-            - name: SESSION_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: session-secret
+            # A real app would also read DATABASE_URL and SESSION_SECRET from
+            # taskr-secrets (keys database-url, session-secret). podinfo
+            # ignores them, so they are not set here.
           readinessProbe:
             httpGet:
-              path: /healthz
-              port: 3000
-            initialDelaySeconds: 10
+              path: /readyz
+              port: 9898
+            initialDelaySeconds: 2
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 3000
-            initialDelaySeconds: 30
+              port: 9898
+            initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
@@ -424,16 +419,17 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 128Mi
+              memory: 64Mi
             limits:
               cpu: 500m
-              memory: 512Mi
+              memory: 256Mi
           securityContext:
             runAsNonRoot: true
             # Numeric UID: with a named USER in the image, the kubelet cannot
             # verify runAsNonRoot and the pod fails with CreateContainerConfigError.
-            runAsUser: 1001
-            runAsGroup: 1001
+            # 100/101 is the "app" user in the podinfo image.
+            runAsUser: 100
+            runAsGroup: 101
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false
 
@@ -447,7 +443,7 @@ spec:
 #    External traffic flow:
 #      1. Internet to Traefik on port 443
 #      2. Traefik to the web Service on port 80
-#      3. web Service to the web pods on port 3000
+#      3. web Service to the web pods on port 9898
 # ════════════════════════════════════════════════
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -457,7 +453,6 @@ metadata:
   labels:
     app: web
     app.kubernetes.io/part-of: taskr
-  annotations:
 spec:
   entryPoints:
     - websecure

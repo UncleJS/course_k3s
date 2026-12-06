@@ -4,6 +4,23 @@
 [![Course Index](https://img.shields.io/badge/Course-Index-0f766e)](../README.md)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
+> **Optional module: it needs extra hardware. Do not install Rancher on the 4 GB course VM.**
+> Upstream sizes the Rancher v2.16 server on K3s at **4 vCPUs and 16 GB RAM per node** as its
+> smallest tier, with three nodes for production
+> ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)).
+> To run the labs you need:
+> - a separate **management VM** (Rocky/RHEL 10) with at least 4 vCPUs, 16 GB RAM and an SSD, for Rancher
+>   ([Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)), and
+> - for Lessons 03 and 04, a second, small **downstream VM** running its own single-node k3s
+>   (k3s server minimum: 2 cores, 2 GB RAM;
+>   [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm)). Lessons 03 and 04
+>   **cannot** be done with one cluster: Rancher must not import the cluster it runs on.
+>
+> **If you skip the labs**, you miss hands-on time with the Rancher UI, importing a cluster and
+> Fleet multi-cluster GitOps. Lesson 01 and the explanations in Lessons 02-04 still make sense
+> without any VM. **Nothing later depends on this module:** Module 19 uses Flux
+> ([Module 11](../11_gitops/02_flux_install_and_setup.md)), not Rancher or Fleet.
+
 ## Table of Contents
 - [What Fleet Is](#what-fleet-is)
 - [Fleet vs Flux vs ArgoCD](#fleet-vs-flux-vs-argocd)
@@ -643,8 +660,8 @@ Fleet installs every Bundle on the downstream cluster as a Helm release, even fo
 If the BundleDeployment shows errors but logs are unclear, check the fleet-agent on the downstream cluster:
 
 ```bash
-# Switch to downstream kubeconfig
-kubectl -n cattle-fleet-system logs -l app=fleet-agent --tail=50
+# Against the downstream cluster (kubeconfig from Lesson 03)
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-fleet-system logs -l app=fleet-agent --tail=50
 # Look for: apply errors, CRD not found, RBAC forbidden, resource conflicts
 ```
 
@@ -700,16 +717,25 @@ Fleet is powerful for its intended use case but has real limitations to be aware
 
 This lab deploys the Kubernetes guestbook sample to clusters labelled `env=staging` using Fleet.
 
-> **Needs an imported downstream cluster.** On the course's single node there is none (see
-> [Lesson 03](03_import_existing_clusters.md#lab-step-by-step-import-walkthrough)), so the GitRepo
-> below matches no cluster and Steps 4-5 have nothing to check. Read the lab, or run it with a
-> second VM. Never label or target the management cluster's `local` cluster by mistake.
+> **This lab cannot be done with one cluster.** It needs the downstream VM imported in
+> [Lesson 03](03_import_existing_clusters.md#lab-step-by-step-import-walkthrough). With only the
+> management cluster, the GitRepo below matches no cluster and Steps 4-5 have nothing to check, so
+> read the lab without running it. Never label or target the management cluster's `local` cluster.
 
 ### Prerequisites
 
-- Rancher running with at least one downstream cluster imported and in `Active` state
-- The downstream cluster has the label `env=staging` (set in Rancher UI → Cluster → Edit Config → Labels)
-- `kubectl` pointed at the management cluster
+- The management VM from [Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm), with
+  Rancher running. Run every step there.
+- The downstream VM from [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm),
+  imported and `Active`, with its kubeconfig at `$HOME/.kube/downstream.yaml`.
+- The downstream cluster has the label `env=staging` (set in Lesson 03 Step 1, or in Step 1 below).
+- `kubectl` pointed at the management cluster. If you exported another `KUBECONFIG` in Lesson 03,
+  reset it:
+
+```bash
+export KUBECONFIG="$HOME/.kube/config"
+kubectl -n cattle-system get deploy rancher     # must exist: this is the management cluster
+```
 
 ### Step 1: Verify Cluster Labels
 
@@ -722,7 +748,11 @@ kubectl get clusters.fleet.cattle.io -n fleet-default --show-labels
 If labels are missing, add them:
 ```bash
 CLUSTER_NAME="REPLACE_ME"     # a NAME from the list above (not "local")
-if [ "$CLUSTER_NAME" = REPLACE_ME ]; then echo "set CLUSTER_NAME first"; else
+if [ "$CLUSTER_NAME" = REPLACE_ME ]; then
+  echo "set CLUSTER_NAME first"
+elif [ "$CLUSTER_NAME" = local ]; then
+  echo "STOP: local is the management cluster; pick the downstream cluster"
+else
   kubectl label clusters.fleet.cattle.io "$CLUSTER_NAME" env=staging -n fleet-default
 fi
 ```
@@ -735,7 +765,8 @@ own the same objects and they fight. If you switch, delete the other one first
 
 Option A: the comprehensive example in the labs directory (run from the course root; it also
 creates `production-app` and `edge-app` GitRepos and a ClusterGroup, so Steps 3-7 below use
-`staging-app` instead of `guestbook-staging`):
+`staging-app` instead of `guestbook-staging`; its GitRepos do not enable `correctDrift`, so in
+Step 5 Fleet only reports the drift and does not undo it):
 
 ```bash
 kubectl apply -f 18_rancher/labs/fleet-multi-cluster.yaml
@@ -791,15 +822,12 @@ guestbook-staging  https://github.com/rancher/fleet-ex... abc123def456789  1/1
 ### Step 4: Verify Resources on Downstream Cluster
 
 ```bash
-# Switch to the downstream cluster kubeconfig (the file from Lesson 03)
-DOWNSTREAM_KUBECONFIG="${DOWNSTREAM_KUBECONFIG:-REPLACE_ME}"
+# The downstream kubeconfig from Lesson 03; every command names it explicitly
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
 if [ ! -f "$DOWNSTREAM_KUBECONFIG" ]; then
-  echo "set DOWNSTREAM_KUBECONFIG to the downstream kubeconfig file first"
+  echo "missing $DOWNSTREAM_KUBECONFIG: see Lesson 03, Set up the downstream VM"
 else
-  export KUBECONFIG="$DOWNSTREAM_KUBECONFIG"
-
-  # Check deployed resources
-  kubectl get pods,svc -n default
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" get pods,svc -n default
   # Should show the guestbook: frontend, redis-master and redis-slave
 fi
 ```
@@ -809,21 +837,28 @@ fi
 Manually modify the deployed resource to simulate drift:
 
 ```bash
-# Scale down the guestbook frontend manually on the downstream cluster
-kubectl scale deployment frontend --replicas=0 -n default
+DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
+if [ ! -f "$DOWNSTREAM_KUBECONFIG" ]; then
+  echo "missing $DOWNSTREAM_KUBECONFIG: see Lesson 03, Set up the downstream VM"
+elif kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" -n cattle-system get deploy rancher >/dev/null 2>&1; then
+  echo "STOP: $DOWNSTREAM_KUBECONFIG is the management cluster"
+else
+  # Scale down the guestbook frontend manually on the downstream cluster
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" scale deployment frontend --replicas=0 -n default
 
-# Because the GitRepo sets correctDrift.enabled: true, Fleet restores the replica
-# count from Git. Without it, Fleet only marks the BundleDeployment "Modified" and
-# leaves your change in place. Wait for the frontend to come back (bounded):
-sleep 30
-kubectl get deployment frontend -n default
-kubectl get pods -n default
+  # Because the GitRepo sets correctDrift.enabled: true, Fleet restores the replica
+  # count from Git. Without it, Fleet only marks the BundleDeployment "Modified" and
+  # leaves your change in place. Wait for the frontend to come back (bounded):
+  sleep 30
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" get deployment frontend -n default
+  kubectl --kubeconfig "$DOWNSTREAM_KUBECONFIG" get pods -n default
+fi
 ```
 
 ### Step 6: Check Status Commands
 
 ```bash
-# Switch back to the management cluster (the course node's own kubeconfig)
+# The management cluster (the management VM's own kubeconfig)
 export KUBECONFIG="$HOME/.kube/config"
 
 # Full Fleet status summary

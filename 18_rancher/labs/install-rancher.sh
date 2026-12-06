@@ -242,6 +242,20 @@ check_kubectl() {
   green "kubectl: $(kubectl version --client 2>/dev/null | head -1)"
 }
 
+# Upstream sizes the smallest Rancher-on-K3s node at 4 vCPUs / 16 GB RAM. The
+# course VM (4 GB) is far below that: warn loudly, but leave the choice to the user.
+check_memory() {
+  local mem_mb cpus
+  mem_mb=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+  cpus=$(nproc 2>/dev/null || echo 0)
+  if [[ "$mem_mb" -lt 15000 || "$cpus" -lt 4 ]]; then
+    warn "This node has ${cpus} vCPU(s) and ${mem_mb} MB RAM. Upstream minimum for Rancher on K3s: 4 vCPUs, 16 GB RAM."
+    warn "Install Rancher on a separate management VM, not on the 4 GB course VM (Module 18, Lesson 02)."
+  else
+    green "Resources: ${cpus} vCPUs, ${mem_mb} MB RAM"
+  fi
+}
+
 # Rancher only supports a window of Kubernetes minors per release. Installing
 # outside that window may "work" at first and break on the next upgrade.
 check_k8s_version() {
@@ -568,6 +582,7 @@ main() {
   check_kubectl
   check_helm
   check_k8s_version
+  check_memory
   check_traefik
   check_namespace_collision
   check_hostname_dns

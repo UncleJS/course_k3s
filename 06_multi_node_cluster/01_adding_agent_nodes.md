@@ -263,7 +263,7 @@ Expected output:
 
 ```
 NAME        STATUS   ROLES                  AGE   VERSION        INTERNAL-IP    OS-IMAGE
-server-01   Ready    control-plane,master   10m   v1.37.3+k3s1  192.168.1.10   Ubuntu 24.04
+server-01   Ready    control-plane          10m   v1.37.3+k3s1  192.168.1.10   Ubuntu 24.04
 worker-01   Ready    <none>                 2m    v1.37.3+k3s1  192.168.1.11   Ubuntu 24.04
 worker-02   Ready    <none>                 1m    v1.37.3+k3s1  192.168.1.12   Ubuntu 24.04
 ```

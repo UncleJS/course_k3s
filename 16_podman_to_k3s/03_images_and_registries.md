@@ -564,12 +564,11 @@ k3s reads `/etc/rancher/k3s/registries.yaml` at startup to configure registry mi
 # /etc/rancher/k3s/registries.yaml
 
 mirrors:
-  # Mirror Docker Hub pulls through your local registry
-  "docker.io":
-    endpoint:
-      - "http://localhost:31234"   # NodePort: containerd on the host cannot resolve cluster DNS names
-
-  # Local NodePort registry (insecure)
+  # Local NodePort registry (insecure). Use the NodePort address:
+  # containerd on the host cannot resolve cluster DNS names.
+  # Do NOT list "docker.io" here with this endpoint: a plain registry:3 is
+  # not a Docker Hub cache, so every docker.io pull would first miss here.
+  # (A real pull-through cache is shown in "Configuring Mirror Registries" below.)
   "localhost:31234":
     endpoint:
       - "http://localhost:31234"
@@ -582,6 +581,8 @@ mirrors:
 configs:
   # Credentials for private registry
   "registry.example.com":
+    # Plaintext on disk: keep the file root-only (sudo chmod 600 ...) and
+    # use a read-only robot/pull token, never a personal password.
     auth:
       username: robot$myapp
       password: "super-secret-token"
@@ -1061,7 +1062,8 @@ configs:
 YAML
 
 sudo systemctl restart k3s
-sleep 15  # wait for k3s to come back
+sleep 15  # give the API server time to come back
+kubectl wait --for=condition=Ready node --all --timeout=120s
 
 # ── Part 6: Deploy the image ──────────────────────────────────────────────
 kubectl create deployment hello-k3s \

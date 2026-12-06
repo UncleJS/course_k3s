@@ -172,7 +172,7 @@ Both Flux and ArgoCD support configurable reconciliation intervals:
 | 5m | Reduces load, slower drift correction |
 | On-demand (webhook) | Instant on push, no polling overhead |
 
-**Webhook-triggered reconciliation** is strongly recommended in production — the reconciler watches a Git webhook and reconciles immediately on push, rather than waiting for the poll interval.
+**Webhook-triggered reconciliation** is strongly recommended in production — the reconciler watches a Git webhook and reconciles immediately on push, rather than waiting for the poll interval. It needs an endpoint the Git host can reach from the internet, so on a lab VM on a private LAN keep the default polling.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

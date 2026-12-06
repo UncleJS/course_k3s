@@ -67,8 +67,36 @@ Throughout this lesson we migrate **"Taskr"** — a task-management web app with
 
 | Component | Technology | Podman setup |
 |---|---|---|
-| Reverse proxy | Caddy 2 | `podman run` on port 443 |
+| Web app | podinfo 6.17.0 (stand-in for the Taskr app) | `web` service, port 9898 |
+| Database | PostgreSQL 18 | `db` service (`taskr-postgres`), internal only |
+| Cache | Redis 8 | `cache` service (`taskr-redis`), internal only |
+| Reverse proxy | Caddy 2 | `proxy` service, ports 8080/8443 |
 | Data volume | `taskr_pgdata` / `taskr_redisdata` | Podman named volumes |
+
+The lab uses the stack from [Lesson 02](02_compose_to_k3s.md) (`labs/podman-compose-example.yml`, project name `taskr`). Run the commands from the `16_podman_to_k3s/` folder.
+
+**What moves, and why.** podinfo keeps its data in Redis: `POST /cache/KEY` stores a value and `GET /cache/KEY` reads it back. It does not use PostgreSQL. The database is still part of the migration, as a stand-alone data move: you create a `tasks` table now and check that its rows arrive on k3s. With your own app, both stores would hold its real data.
+
+Start the stack and add sample data, so you have something to verify after the move:
+
+```bash
+# Start the Lesson 02 stack (no-op if it is already running)
+podman-compose -p taskr -f labs/podman-compose-example.yml up -d
+# Wait up to 120 s for Caddy -> podinfo to answer
+for i in $(seq 1 60); do curl -fs http://localhost:8080/healthz >/dev/null && break; sleep 2; done
+
+# PostgreSQL: a tasks table with two rows
+podman exec -i taskr-postgres psql -U taskr -d taskr -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false);
+INSERT INTO tasks (title) VALUES ('write manifests'), ('migrate data');
+SELECT * FROM tasks;
+SQL
+
+# Redis: two entries written through podinfo's /cache API (via Caddy)
+curl -fs -X POST -d 'buy milk' http://localhost:8080/cache/task1
+curl -fs -X POST -d 'walk dog' http://localhost:8080/cache/task2
+curl -fs http://localhost:8080/cache/task1; echo    # buy milk
+```
 
 
 ## Pre-Migration Checklist
@@ -151,13 +179,13 @@ podman inspect taskr-web --format '{{range .Config.Env}}{{println .}}{{end}}' \
 podman inspect taskr-postgres --format '{{range .Config.Env}}{{println .}}{{end}}' \
   | sort > /tmp/taskr-postgres-env.txt
 
-cat /tmp/taskr-web-env.txt
-# DATABASE_URL=postgres://taskr:secretpassword@localhost:5432/taskr
-# REDIS_URL=redis://localhost:6379
-# NODE_ENV=production
-# PORT=3000
-# SESSION_SECRET=my-super-secret
+grep PODINFO /tmp/taskr-web-env.txt
+# PODINFO_CACHE_SERVER=tcp://cache:6379
+# PODINFO_PORT=9898
+# PODINFO_UI_MESSAGE=taskr on Podman
 ```
+
+The image adds a few variables of its own (`PATH`, and so on); only the ones you set in Compose need translating. Note the host names (`cache`, `db`): on k3s they become Service names (`redis`, `postgres`).
 
 ### 1.4 List Custom Networks
 
@@ -176,10 +204,11 @@ Application: Taskr
 
 CONTAINERS:
   taskr-web
-    image: myorg/taskr-web:2.1.0   (CUSTOM — needs registry push)
-    ports: 3000/tcp
-    env: DATABASE_URL, REDIS_URL, NODE_ENV, PORT, SESSION_SECRET
-    depends on: taskr-postgres, taskr-redis
+    image: ghcr.io/stefanprodan/podinfo:6.17.0   (PUBLIC — no push needed;
+           a custom app image would need a registry push, see Phase 2)
+    ports: 9898/tcp
+    env: PODINFO_PORT, PODINFO_CACHE_SERVER, PODINFO_UI_MESSAGE
+    depends on: taskr-redis (data), taskr-postgres (start order only)
 
   taskr-postgres
     image: docker.io/library/postgres:18-alpine  (PUBLIC)
@@ -192,9 +221,9 @@ CONTAINERS:
     ports: 6379/tcp (internal only)
     volumes: taskr_redisdata -> /data
 
-  caddy
-    image: docker.io/library/caddy:2  (PUBLIC — REPLACING with Traefik IngressRoute)
-    ports: 80/tcp, 443/tcp
+  taskr-caddy
+    image: docker.io/library/caddy:2-alpine  (PUBLIC — REPLACING with Traefik IngressRoute)
+    ports: 8080->80/tcp, 8443->443/tcp
 
 VOLUMES:
   taskr_pgdata   → will become a PVC (10 Gi)
@@ -269,19 +298,18 @@ echo "#   4. Add resource limits, probes, imagePullSecrets"
 ```ini
 # taskr-web.container (Quadlet)
 [Container]
-Image=ghcr.io/myorg/taskr-web:2.1.0
-PublishPort=3000:3000
-Environment=NODE_ENV=production
-Environment=PORT=3000
-Environment=DATABASE_URL=postgres://taskr:secret@localhost:5432/taskr
-Volume=taskr-uploads:/app/uploads
+Image=ghcr.io/stefanprodan/podinfo:6.17.0
+PublishPort=9898:9898
+Environment=PODINFO_PORT=9898
+Environment=PODINFO_CACHE_SERVER=tcp://localhost:6379
+Volume=taskr-uploads:/data
 ```
 
 ```bash
 ./quadlet-to-manifest.sh taskr-web.container
 ```
 
-Produces a stub Deployment you then refine — replacing `localhost` hostnames with k8s service DNS names, moving secrets into `Secret` objects, and converting `Volume=` to `PVC` + `volumeMounts`.
+Produces a stub Deployment you then refine — replacing `localhost` hostnames (here the Redis address) with k8s service DNS names, moving secrets into `Secret` objects, and converting `Volume=` to `PVC` + `volumeMounts`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -289,27 +317,24 @@ Produces a stub Deployment you then refine — replacing `localhost` hostnames w
 
 ## Phase 2: Build and Push Images to a Registry
 
-Only **custom images** need to be pushed. Public images (postgres, redis, caddy) are pulled directly from Docker Hub.
+Only **custom images** need to be pushed. Public images (podinfo, postgres, redis, caddy) are pulled directly from their registries. **The lab needs no push:** its web tier is the public podinfo image. The block below is the pattern for your own app; it stops unless you fill in the variables.
 
 ```bash
-# Set your registry and org
+# Your registry account and app (replace before running)
 REGISTRY="ghcr.io"
-ORG="myorg"
+ORG="REPLACE_ME"          # your GitHub user or org
+APP_DIR="REPLACE_ME"      # folder that holds your Containerfile
 TAG="2.1.0"
-
-# Build the custom web image
-podman build \
-  -t ${REGISTRY}/${ORG}/taskr-web:${TAG} \
-  -f Containerfile \
-  ./taskr-web/
-
-# Log in to GHCR
-echo $GITHUB_PAT | podman login ghcr.io -u ${ORG} --password-stdin
-
-# Push
-podman push ${REGISTRY}/${ORG}/taskr-web:${TAG}
-
-echo "Image available at: ${REGISTRY}/${ORG}/taskr-web:${TAG}"
+if [ "$ORG" = "REPLACE_ME" ] || [ ! -f "$APP_DIR/Containerfile" ]; then
+  echo "Set ORG and APP_DIR first (the lab's podinfo image needs no push)"
+else
+  # Build the custom web image
+  podman build -t "${REGISTRY}/${ORG}/taskr-web:${TAG}" -f "$APP_DIR/Containerfile" "$APP_DIR"
+  # Log in to GHCR (prompts for a token with write:packages)
+  podman login "$REGISTRY" -u "$ORG"
+  podman push "${REGISTRY}/${ORG}/taskr-web:${TAG}"
+  echo "Image available at: ${REGISTRY}/${ORG}/taskr-web:${TAG}"
+fi
 ```
 
 > **Always push a specific version tag, never rely on `latest` in production manifests.**
@@ -363,7 +388,7 @@ stringData:
   postgres-db: taskr
   session-secret: "my-super-secret"
   database-url: "postgres://taskr:secretpassword@postgres:5432/taskr"
-  redis-url: "redis://redis:6379"
+  redis-url: "redis://redis:6379"     # podinfo reads this as its cache server
 ```
 
 > **Never commit secrets as plain text.** Use `kubectl create secret` or a secrets management solution. The above is for illustration only.
@@ -520,63 +545,60 @@ spec:
       labels:
         app: web
     spec:
-      imagePullSecrets:
-        - name: ghcr-creds
+      # podinfo is public. For a private image, add a pull secret:
+      # imagePullSecrets:
+      #   - name: ghcr-creds
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100          # the "app" user in the podinfo image
+        runAsGroup: 101
       initContainers:
-        # Wait for postgres to be ready before starting the web pod
-        - name: wait-for-postgres
+        # Wait for redis (podinfo's data store) before starting the web pod
+        - name: wait-for-redis
           image: docker.io/library/busybox:1.38
           command:
             - sh
             - -c
             - |
-              until nc -z postgres 5432; do
-                echo "Waiting for postgres..."; sleep 2
+              until nc -z redis 6379; do
+                echo "Waiting for redis..."; sleep 2
               done
       containers:
         - name: web
-          image: ghcr.io/myorg/taskr-web:2.1.0
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
           ports:
-            - containerPort: 3000
+            - containerPort: 9898
           env:
-            - name: NODE_ENV
-              value: production
-            - name: PORT
-              value: "3000"
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: database-url
-            - name: REDIS_URL
+            - name: PODINFO_PORT
+              value: "9898"
+            - name: PODINFO_UI_MESSAGE
+              value: "taskr on k3s"
+            - name: PODINFO_CACHE_SERVER   # was cache:6379 in Compose
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
                   key: redis-url
-            - name: SESSION_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: taskr-secrets
-                  key: session-secret
+            # Your own app would also read DATABASE_URL and SESSION_SECRET
+            # from taskr-secrets here. podinfo does not use them.
           readinessProbe:
             httpGet:
-              path: /healthz
-              port: 3000
-            initialDelaySeconds: 10
+              path: /readyz
+              port: 9898
+            initialDelaySeconds: 2
             periodSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 3000
-            initialDelaySeconds: 30
+              port: 9898
+            initialDelaySeconds: 10
             periodSeconds: 10
           resources:
             requests:
               cpu: 100m
-              memory: 128Mi
+              memory: 64Mi
             limits:
               cpu: 500m
-              memory: 512Mi
+              memory: 256Mi
 ```
 
 ### Services
@@ -618,7 +640,7 @@ spec:
     app: web
   ports:
     - port: 80
-      targetPort: 3000
+      targetPort: 9898
 ```
 
 ### IngressRoute (Traefik — replaces Caddy)
@@ -652,16 +674,15 @@ spec:
 Podman workloads often include one-shot systemd units that run tasks like schema creation, seed data loading, or scheduled exports. These translate to Kubernetes `Job` or `CronJob` resources.
 
 ```ini
-# taskr-schema-init.service (Podman / systemd one-shot unit)
+# taskr-schema-init.service (example user unit: a one-shot schema setup;
+# the lab stack does not ship this unit)
 [Unit]
 Description=Taskr DB schema init
 
 [Service]
 Type=oneshot
-ExecStart=podman run --rm \
-  -e DATABASE_URL=postgres://taskr:secret@localhost:5432/taskr \
-  ghcr.io/myorg/taskr-web:2.1.0 \
-  node dist/scripts/migrate.js
+ExecStart=podman exec taskr-postgres psql -U taskr -d taskr -v ON_ERROR_STOP=1 \
+  -c "CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false)"
 ```
 
 ```yaml
@@ -681,18 +702,30 @@ spec:
       restartPolicy: OnFailure
       initContainers:
       - name: wait-for-postgres
-        image: busybox:1.38
+        image: docker.io/library/busybox:1.38
         command: ['sh', '-c', 'until nc -z postgres 5432; do sleep 2; done']
       containers:
       - name: migrate
-        image: ghcr.io/myorg/taskr-web:2.1.0
-        command: ["node", "dist/scripts/migrate.js"]
+        image: docker.io/library/postgres:18-alpine
+        # Idempotent: safe to run again
+        command:
+        - psql
+        - -v
+        - ON_ERROR_STOP=1
+        - -c
+        - CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false)
         env:
-        - name: DATABASE_URL
+        - name: PGHOST
+          value: postgres
+        - name: PGUSER
+          value: taskr
+        - name: PGDATABASE
+          value: taskr
+        - name: PGPASSWORD
           valueFrom:
             secretKeyRef:
               name: taskr-secrets
-              key: database-url
+              key: postgres-password
         resources:
           requests:
             cpu: 50m
@@ -702,31 +735,64 @@ spec:
             memory: 256Mi
 ```
 
-For a **recurring** systemd timer (e.g., nightly export), use `CronJob`:
+For a **recurring** systemd timer (e.g., nightly export), use `CronJob`. This one writes a `pg_dump` to its own PVC. Its pods carry the label `app: taskr-export`, which the NetworkPolicies below allow to reach postgres; without that, the default-deny policy blocks the dump.
+
 ```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: taskr-exports
+  namespace: taskr
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: taskr-nightly-export
   namespace: taskr
 spec:
-  schedule: "0 2 * * *"   # 02:00 UTC daily — same as the systemd OnCalendar=
+  schedule: "0 2 * * *"   # 02:00 daily, same as the systemd OnCalendar=
+  timeZone: "Etc/UTC"     # without it, the schedule follows the node's time zone
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
       template:
+        metadata:
+          labels:
+            app: taskr-export   # matched by the NetworkPolicies below
         spec:
           restartPolicy: OnFailure
           containers:
           - name: export
-            image: ghcr.io/myorg/taskr-web:2.1.0
-            command: ["node", "dist/scripts/export.js"]
+            image: docker.io/library/postgres:18-alpine
+            command:
+            - sh
+            - -c
+            - pg_dump -F c -f "/exports/taskr-$(date -u +%Y%m%d).pgdump" && ls -l /exports
             env:
-            - name: DATABASE_URL
+            - name: PGHOST
+              value: postgres
+            - name: PGUSER
+              value: taskr
+            - name: PGDATABASE
+              value: taskr
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: taskr-secrets
-                  key: database-url
+                  key: postgres-password
+            volumeMounts:
+            - name: exports
+              mountPath: /exports
+          volumes:
+          - name: exports
+            persistentVolumeClaim:
+              claimName: taskr-exports
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -783,14 +849,26 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: migrate
-        image: ghcr.io/myorg/taskr-web:2.2.0
-        command: ["node", "dist/scripts/migrate.js", "--to", "2.2.0"]
+        image: docker.io/library/postgres:18-alpine
+        # Schema change for release 2.2.0, written to be idempotent
+        command:
+        - psql
+        - -v
+        - ON_ERROR_STOP=1
+        - -c
+        - ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_utc timestamptz NOT NULL DEFAULT now()
         env:
-        - name: DATABASE_URL
+        - name: PGHOST
+          value: postgres
+        - name: PGUSER
+          value: taskr
+        - name: PGDATABASE
+          value: taskr
+        - name: PGPASSWORD
           valueFrom:
             secretKeyRef:
               name: taskr-secrets
-              key: database-url
+              key: postgres-password
 ```
 
 > **Note:** after the TTL expires the Job is deleted. Re-applying the same manifest (for example from CI) then runs the migration again. Make migrations idempotent, or bump the Job name for each release.
@@ -806,9 +884,9 @@ Podman's `--network taskr-net` gives isolation between host and the app, but all
 ```mermaid
 graph TD
     subgraph taskr namespace
-        WEB[web pods] -->|port 5432| PG[postgres]
-        WEB -->|port 6379| REDIS[redis]
-        ING[Traefik Ingress] -->|port 80| WEB
+        WEB["web + web-canary pods"] -->|port 6379| REDIS[redis]
+        JOBS["schema-init Job + export CronJob"] -->|port 5432| PG[postgres]
+        ING[Traefik Ingress] -->|port 9898| WEB
     end
     EXTERN[External] -->|HTTPS| ING
     PG -->|"blocked ✗"| REDIS
@@ -830,11 +908,13 @@ spec:
   - Ingress
   - Egress
 ---
-# 2. Allow web and the schema-init Job → postgres
+# 2. Allow the schema-init Job and the export CronJob → postgres.
+#    (podinfo never connects to postgres. Your own app would: add
+#    "web" and "web-canary" to the list.)
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-web-to-postgres
+  name: allow-jobs-to-postgres
   namespace: taskr
 spec:
   podSelector:
@@ -844,15 +924,12 @@ spec:
   ingress:
   - from:
     - podSelector:
-        matchLabels:
-          app: web
-    - podSelector:
-        matchLabels:
-          app: taskr-migrate
+        matchExpressions:
+        - {key: app, operator: In, values: [taskr-migrate, taskr-export]}
     ports:
     - port: 5432
 ---
-# 3. Allow web → redis
+# 3. Allow web (stable and canary) → redis
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -866,13 +943,13 @@ spec:
   ingress:
   - from:
     - podSelector:
-        matchLabels:
-          app: web
+        matchExpressions:
+        - {key: app, operator: In, values: [web, web-canary]}
     ports:
     - port: 6379
 ---
-# 4. Allow web egress to postgres and redis.
-#    Policies 2 and 3 open the receiving side. Because default-deny-all also
+# 4. Allow web egress to redis.
+#    Policy 3 opens the receiving side. Because default-deny-all also
 #    blocks Egress, the sending side (web) needs its own allow too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -881,17 +958,10 @@ metadata:
   namespace: taskr
 spec:
   podSelector:
-    matchLabels:
-      app: web
+    matchExpressions:
+    - {key: app, operator: In, values: [web, web-canary]}
   policyTypes: [Egress]
   egress:
-  - to:
-    - podSelector:
-        matchLabels:
-          app: postgres
-    ports:
-    - port: 5432
-      protocol: TCP
   - to:
     - podSelector:
         matchLabels:
@@ -900,16 +970,16 @@ spec:
     - port: 6379
       protocol: TCP
 ---
-# 5. Allow the schema-init Job egress → postgres
+# 5. Allow the schema-init Job and the export CronJob egress → postgres
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-migrate-egress-to-postgres
+  name: allow-jobs-egress-to-postgres
   namespace: taskr
 spec:
   podSelector:
-    matchLabels:
-      app: taskr-migrate
+    matchExpressions:
+    - {key: app, operator: In, values: [taskr-migrate, taskr-export]}
   policyTypes: [Egress]
   egress:
   - to:
@@ -920,7 +990,8 @@ spec:
     - port: 5432
       protocol: TCP
 ---
-# 6. Allow ingress controller → web
+# 6. Allow ingress controller (Traefik in kube-system) → web pods.
+#    NetworkPolicy ports are the pod's port (9898), not the Service port (80).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -928,8 +999,8 @@ metadata:
   namespace: taskr
 spec:
   podSelector:
-    matchLabels:
-      app: web
+    matchExpressions:
+    - {key: app, operator: In, values: [web, web-canary]}
   policyTypes: [Ingress]
   ingress:
   - from:
@@ -937,7 +1008,7 @@ spec:
         matchLabels:
           kubernetes.io/metadata.name: kube-system
     ports:
-    - port: 3000
+    - port: 9898
 ---
 # 7. Allow all pods DNS egress (CoreDNS)
 apiVersion: networking.k8s.io/v1
@@ -956,7 +1027,7 @@ spec:
       protocol: TCP
 ```
 
-> **Egress needs both ends.** With `Egress` in the default-deny policy, a connection works only if the sender may send (policies 4 and 5) and the receiver may accept (policies 2 and 3). The `taskr-schema-init` Job carries the label `app: taskr-migrate` so policies 2 and 5 match it; without that, the migration hangs in `wait-for-postgres`.
+> **Egress needs both ends.** With `Egress` in the default-deny policy, a connection works only if the sender may send (policies 4 and 5) and the receiver may accept (policies 2 and 3). The `taskr-schema-init` Job carries the label `app: taskr-migrate` and the CronJob's pods carry `app: taskr-export`, so policies 2 and 5 match them; without those labels, the migration hangs in `wait-for-postgres` and the nightly export fails. The same goes for the `web-canary` pods in [Canary Deployment Pattern](#canary-deployment-pattern): they are listed in policies 3, 4 and 6.
 
 > **Podman equivalent:** Podman's `--network` flag provides host-level isolation. NetworkPolicy provides intra-cluster, pod-level isolation — much more granular.
 
@@ -1050,12 +1121,9 @@ spec:
 # 1. Create the staging namespace
 kubectl create namespace taskr-staging
 
-# 2. Create the pull secret in staging
-kubectl create secret docker-registry ghcr-creds \
-  --docker-server=ghcr.io \
-  --docker-username=myorg \
-  --docker-password=$GITHUB_PAT \
-  -n taskr-staging
+# 2. Pull secret: not needed, podinfo is a public image. For a private
+#    image, create ghcr-creds here (see Lesson 03) and uncomment
+#    imagePullSecrets in web-deployment.yaml.
 
 # 3. Apply all manifests to staging.
 # Every manifest sets `namespace: taskr`, and `kubectl apply -n taskr-staging`
@@ -1072,12 +1140,15 @@ done
 kubectl rollout status statefulset/postgres -n taskr-staging --timeout=180s
 kubectl wait --for=condition=Available deployment --all -n taskr-staging --timeout=180s
 
-# 5. Run smoke tests (background port-forward, stopped right after)
-kubectl port-forward svc/web 8080:80 -n taskr-staging &
+# 5. Run smoke tests (background port-forward, stopped right after).
+#    Port 18080, because the Podman stack's Caddy still holds 8080.
+kubectl port-forward svc/web 18080:80 -n taskr-staging >/dev/null &
 PF_PID=$!
 sleep 3
-curl -s http://localhost:8080/healthz
-curl -s http://localhost:8080/api/tasks
+curl -s http://localhost:18080/healthz; echo
+curl -s http://localhost:18080/api/info; echo              # version, hostname
+curl -s -X POST -d 'staging test' http://localhost:18080/cache/smoke   # write to staging redis
+curl -s http://localhost:18080/cache/smoke; echo           # staging test
 kill "$PF_PID"
 
 # 6. Check logs for errors
@@ -1128,10 +1199,10 @@ kubectl apply -k k8s/overlays/staging
 kubectl rollout status deployment/web -n taskr-staging --timeout=180s
 
 # Run smoke tests (background port-forward, stopped right after)
-kubectl port-forward svc/web 8080:80 -n taskr-staging &
+kubectl port-forward svc/web 18080:80 -n taskr-staging >/dev/null &
 PF_PID=$!
 sleep 3
-curl -sf http://localhost:8080/healthz
+curl -sf http://localhost:18080/healthz
 kill "$PF_PID"
 
 # Promote to production (same manifests, production overlay)
@@ -1145,8 +1216,8 @@ kubectl rollout status deployment/web -n taskr --timeout=180s
 ```yaml
 # overlays/production/kustomization.yaml
 images:
-- name: ghcr.io/myorg/taskr-web
-  newTag: "2.2.0"    # pin to the same tag tested in staging
+- name: ghcr.io/stefanprodan/podinfo   # your own image name here
+  newTag: "6.17.0"   # pin to the same tag tested in staging
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1185,18 +1256,8 @@ done
 podman cp taskr-redis:/data/dump.rdb /tmp/taskr-redis.rdb
 
 # --- Step 4: Apply manifests to production namespace ---
-kubectl create namespace taskr
-# GITHUB_USER / GITHUB_PAT must be set for a private registry image
-if [ -z "${GITHUB_USER:-}" ] || [ -z "${GITHUB_PAT:-}" ]; then
-  echo "set GITHUB_USER and GITHUB_PAT first: ghcr-creds NOT created (private images will not pull)"
-else
-  kubectl create secret docker-registry ghcr-creds \
-    --docker-server=ghcr.io \
-    --docker-username="$GITHUB_USER" \
-    --docker-password="$GITHUB_PAT" \
-    -n taskr
-fi
-
+# (podinfo is public, so no pull secret. For a private image, create
+#  ghcr-creds in namespace taskr first, as in Lesson 03.)
 kubectl apply -f namespace.yaml
 kubectl apply -f secrets.yaml
 kubectl apply -f postgres-pvc.yaml
@@ -1265,6 +1326,13 @@ kubectl apply -f web-deployment.yaml
 kubectl apply -f ingressroute.yaml
 
 kubectl rollout status deployment/web -n taskr --timeout=120s
+
+# --- Step 9: Check that the data arrived ---
+# PostgreSQL rows (expect: write manifests, migrate data)
+kubectl exec -n taskr statefulset/postgres -- \
+  psql -U taskr -d taskr -c 'SELECT * FROM tasks;'
+# Redis entries, read back through podinfo (expect: buy milk)
+kubectl exec -n taskr deployment/web -- curl -s http://localhost:9898/cache/task1; echo
 ```
 
 ### Strategy B: Blue/Green (Zero Downtime)
@@ -1335,64 +1403,138 @@ watch kubectl get pods -n taskr
 
 ## Canary Deployment Pattern
 
-Instead of a big-bang cutover, route a small percentage of traffic to the new k3s version while the Podman stack serves the majority. Increase traffic incrementally.
+Once the app runs on k3s, roll out the next version as a **canary**: a second Deployment that gets a small share of the traffic, next to the stable one. Both run in namespace `taskr` and use the **same** Redis and PostgreSQL, so every write lands in one place no matter which version served it.
 
-> **Illustrative only. Do not paste this section into the lab.** It needs pieces the lab never creates: `web-stable` and `web-canary` Deployments and Services, and a `canary-deployment.yaml`. More important, both sides of the split must use **one shared database**. If the Podman stack and k3s each run their own PostgreSQL (as in this walkthrough), a weighted split sends some users' writes to one database and some to the other, and the two copies drift apart with no way to merge them. Use this pattern only for stateless services, or once the database lives in one place both stacks reach.
+> **Why not split between Podman and k3s?** Each stack has its own database. A weighted split across them sends some writes to one copy and some to the other, and the copies drift apart with no way to merge them. Split only between versions that share one database, as here.
 
 ```mermaid
 flowchart TD
     subgraph Traefik
-        IR["IngressRoute taskr.example.com"]
+        IR["IngressRoute taskr-canary (entrypoint web)"]
     end
-    IR -->|"90% traffic"| OLD[web-stable Podman stack via NodePort]
-    IR -->|"10% traffic"| NEW[web-canary k3s Deployment 1 replica]
-    NEW -->|promote| FULL[web-stable k3s Deployment 2 replicas]
+    IR -->|"weight 90"| OLD["Service web: Deployment web, 2 replicas"]
+    IR -->|"weight 10"| NEW["Service web-canary: Deployment web-canary, 1 replica"]
+    OLD --> R[("redis + postgres (shared)")]
+    NEW --> R
+    NEW -.->|promote| OLD
 ```
 
-```yaml
-# canary-ingressroute.yaml — weighted traffic split with Traefik
+Here the "new version" is a config change (a new `PODINFO_UI_MESSAGE`), so you can see which Deployment answered. With your own app, the canary would run the new image tag.
+
+```bash
+# 1. Deploy the canary: 1 replica, same image, new message.
+#    The label app: web-canary keeps it out of the stable Service and
+#    Deployment selectors (app: web), so neither touches the other's pods.
+kubectl apply -f - <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-canary
+  namespace: taskr
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web-canary
+  template:
+    metadata:
+      labels:
+        app: web-canary
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+      containers:
+        - name: web
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
+          ports:
+            - containerPort: 9898
+          env:
+            - name: PODINFO_UI_MESSAGE
+              value: "taskr canary"
+            - name: PODINFO_CACHE_SERVER   # the same redis as stable
+              valueFrom:
+                secretKeyRef:
+                  name: taskr-secrets
+                  key: redis-url
+          readinessProbe:
+            httpGet: {path: /readyz, port: 9898}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 9898}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-canary
+  namespace: taskr
+spec:
+  selector:
+    app: web-canary
+  ports:
+    - port: 80
+      targetPort: 9898
+EOF
+kubectl rollout status deployment/web-canary -n taskr --timeout=180s
+
+# 2. Weighted route: 90 % to web, 10 % to web-canary.
+#    It uses the plain-HTTP entrypoint "web", so it does not clash with the
+#    HTTPS IngressRoute taskr-web; in production you would put the weights
+#    on that route instead.
+kubectl apply -f - <<'EOF'
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: taskr-canary
   namespace: taskr
 spec:
-  entryPoints: [websecure]
+  entryPoints: [web]
   routes:
   - match: Host(`taskr.example.com`)
     kind: Rule
     services:
-    - name: web-stable
+    - name: web
       port: 80
-      weight: 90      # 90% of traffic to stable
+      weight: 90
     - name: web-canary
       port: 80
-      weight: 10      # 10% to canary
-    middlewares:
-    - name: security-headers
-  tls:
-    secretName: taskr-tls   # Secret issued by a cert-manager Certificate
+      weight: 10
+EOF
+sleep 3
+
+# 3. Send 50 requests through Traefik (port 80 on the node) and count
+#    who answered. podinfo returns JSON with a "message" field to curl.
+NODE_IP=$(hostname -I | awk '{print $1}')
+for i in $(seq 1 50); do
+  curl -s -H 'Host: taskr.example.com' "http://${NODE_IP}/" | grep -o '"message": *"[^"]*"'
+done | sort | uniq -c
+#  ~45 "message": "taskr on k3s"
+#   ~5 "message": "taskr canary"
+
+# 4. Writes from either version land in the same redis
+curl -s -X POST -d 'from the canary test' -H 'Host: taskr.example.com' "http://${NODE_IP}/cache/canary1"
+kubectl exec -n taskr deployment/web -- curl -s http://localhost:9898/cache/canary1; echo
 ```
+
+Watch error rates and logs for a while (`kubectl logs deployment/web-canary -n taskr --tail=50`). To shift more traffic, change the weights (for example 50/50) and apply the IngressRoute again. When you are happy, promote and remove the canary:
 
 ```bash
-# 1. Deploy canary (1 replica)
-kubectl apply -f canary-deployment.yaml   # image: ghcr.io/myorg/taskr-web:2.2.0
+# 5. Promote: give stable the canary's change, wait for it to roll out
+kubectl set env deployment/web -n taskr PODINFO_UI_MESSAGE="taskr canary"
+kubectl rollout status deployment/web -n taskr --timeout=180s
 
-# 2. Verify canary health
-kubectl rollout status deployment/web-canary -n taskr --timeout=180s
-kubectl logs deployment/web-canary -n taskr --tail=50
-
-# 3. Monitor error rates for 30 min — then increase traffic
-# Edit the IngressRoute to weight: 50/50, then 0/100
-
-# 4. Promote: remove canary Service from IngressRoute and point fully to web-stable
-kubectl set image deployment/web-stable web=ghcr.io/myorg/taskr-web:2.2.0 -n taskr
-kubectl rollout status deployment/web-stable -n taskr --timeout=180s
-
-# 5. Delete canary after promotion
+# 6. Remove the canary route first (so no traffic goes to a deleted
+#    Service), then the canary itself
+kubectl delete ingressroute taskr-canary -n taskr
 kubectl delete deployment web-canary -n taskr
-kubectl delete svc web-canary -n taskr
+kubectl delete service web-canary -n taskr
+kubectl wait pod -n taskr -l app=web-canary --for=delete --timeout=120s
 ```
+
+To abort instead, run step 6 without step 5: stable never changed, and the writes the canary made are already in the shared Redis.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -1403,8 +1545,9 @@ kubectl delete svc web-canary -n taskr
 ```bash
 # --- Functional checks ---
 curl -s https://taskr.example.com/healthz
-curl -s https://taskr.example.com/api/tasks
-# Test user login, task creation, data persistence
+curl -s https://taskr.example.com/api/info          # podinfo version and hostname
+curl -s https://taskr.example.com/cache/task1       # data migrated from Podman
+# With your own app: test user login, task creation, data persistence
 
 # --- Infrastructure checks ---
 kubectl get all -n taskr
@@ -1534,20 +1677,33 @@ kubectl apply -f k8s/overlays/production/sealed-secret-prod.yaml
 
 Document and test your rollback BEFORE cutting over. The Podman stack (containers and volumes) stays in place during the migration window, so you can bring it back quickly.
 
-> **Warning: a rollback after cutover loses every write made on k3s, unless you copy it back.** Once users have written to the k3s database, the Podman database is out of date. Steps 1 and 2 below stop writers on k3s and dump the k3s database; step 4 restores that dump into the Podman PostgreSQL. Skip step 4 only if you have confirmed k3s never took a write.
+> **Warning: a rollback after cutover loses every write made on k3s, unless you copy it back.** Once users have written on k3s, the Podman data is out of date.
+> - **PostgreSQL:** steps 1 and 2 stop every writer on k3s and dump the k3s database; step 4 restores that dump into the Podman PostgreSQL. Skip step 4 only if you have confirmed k3s never took a write.
+> - **Redis:** step 2 also saves the k3s Redis data (`dump.rdb`) to `$HOME/backup`, but this procedure does **not** load it into the Podman Redis. Podman comes back with the Redis data it had at cutover, so cache entries written on k3s are missing there. To carry them back, load the saved `dump.rdb` into the `taskr_redisdata` volume with AOF off, as in Phase 5 Step 7.
 
 ```bash
 # --- ROLLBACK PROCEDURE ---
 
-# 1. Stop writers on k3s (scale down, don't delete)
+# 1. Stop every writer on k3s (scale down, don't delete): the web app,
+#    a canary if one is running, and the nightly export CronJob
 kubectl scale deployment/web --replicas=0 -n taskr
-kubectl wait pod -n taskr -l app=web --for=delete --timeout=120s
+kubectl scale deployment/web-canary --replicas=0 -n taskr 2>/dev/null || true
+kubectl patch cronjob taskr-nightly-export -n taskr -p '{"spec":{"suspend":true}}' 2>/dev/null || true
+kubectl wait pod -n taskr -l 'app in (web,web-canary)' --for=delete --timeout=120s
 
 # 2. Reverse dump: copy the k3s data out before you switch back
 mkdir -p "$HOME/backup"
 kubectl exec -n taskr statefulset/postgres -- \
   pg_dump -U taskr -d taskr -F c > "$HOME/backup/taskr-from-k3s.pgdump"
 ls -lh "$HOME/backup/taskr-from-k3s.pgdump"   # must not be 0 bytes
+# Redis: write a fresh snapshot, then copy it out
+kubectl exec -n taskr deployment/redis -- redis-cli BGSAVE
+until kubectl exec -n taskr deployment/redis -- redis-cli INFO persistence | grep -q 'rdb_bgsave_in_progress:0'; do
+  sleep 1
+done
+REDIS_POD=$(kubectl get pod -n taskr -l app=redis -o jsonpath='{.items[0].metadata.name}')
+kubectl cp "taskr/${REDIS_POD}:/data/dump.rdb" "$HOME/backup/taskr-redis-from-k3s.rdb"
+ls -lh "$HOME/backup/taskr-redis-from-k3s.rdb"
 
 # 3. Start only the Podman database and cache
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d db cache
@@ -1561,14 +1717,15 @@ podman exec taskr-postgres \
 # 5. Start the Podman web and proxy, and check them
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d
 podman ps
-curl -s http://localhost:8080/healthz
+for i in $(seq 1 60); do curl -fs http://localhost:8080/healthz >/dev/null && break; sleep 2; done
+curl -s http://localhost:8080/healthz; echo
 
 # 6. Switch DNS back to the Podman host
 # Change the taskr.example.com A record back to the Podman host's IP
 
 # 7. Archive the k3s namespace for post-mortem, then scale down the rest
 kubectl get all,pvc,configmaps -n taskr -o yaml \
-  > "$HOME/backup/taskr-k3s-state-$(date +%Y%m%d-%H%M).yaml"
+  > "$HOME/backup/taskr-k3s-state-$(date -u +%Y%m%d-%H%M%S).yaml"
 kubectl scale deployment/redis --replicas=0 -n taskr
 
 # 8. Document what went wrong and re-attempt after fixing
@@ -1617,12 +1774,12 @@ timeline
 | Issue | Symptom | Fix |
 |---|---|---|
 | Migration Job runs again on redeploy | Duplicate data / schema errors | Use versioned Job names (`taskr-migrate-v2-2-0`) — immutable |
-| Rollback wipes migrated DB | Data from k3s session lost | Always restore from pre-migration backup, not live DB |
+| Rollback loses writes made on k3s | Data created after cutover is missing on Podman | Stop all k3s writers first, then `pg_dump` k3s and restore it into Podman (see [Rollback Plan](#rollback-plan)); save Redis `dump.rdb` too |
 | SealedSecret decryption fails after cluster rebuild | `secret not found` | Restore the sealed-secrets master key backup before applying |
 | NetworkPolicy blocks DNS | All pods: `CrashLoopBackOff`, `nslookup` fails | Add `allow-dns-egress` NetworkPolicy (port 53 UDP/TCP) |
 | Caddy → Traefik TLS gap | `ERR_CONNECTION_REFUSED` during cutover | Pre-issue cert with cert-manager before DNS flip |
 | `kubectl cp` fails for large dumps | Timeout or partial file | Use `kubectl exec ... pg_dump > /tmp/...` + `kubectl cp` in chunks |
-| Canary ingressroute weight not splitting | All traffic goes to stable | Traefik requires both services to be healthy; check canary pod readiness |
+| Canary ingressroute weight not splitting | All traffic goes to stable | Traefik only sends to ready endpoints: check canary pod readiness, and that the NetworkPolicies list `web-canary` |
 | Quadlet `localhost` DB URL in env | `connection refused` — wrong hostname | Replace `localhost` with k8s Service DNS name (e.g., `postgres`) |
 | StatefulSet PVC not deleted on `kubectl delete ns` | PVC stuck in Terminating | PVCs have a finalizer — delete them explicitly: `kubectl delete pvc -n taskr --all` |
 | Job completes but `kubectl wait` times out | CI hangs | Add `--timeout` and check `kubectl describe job` for events |
@@ -1659,13 +1816,14 @@ timeline
 mkdir -p /tmp/taskr-html
 echo "<h1>Hello from Podman!</h1>" > /tmp/taskr-html/index.html
 
+# Port 8081: the Taskr stack's Caddy may still hold 8080
 podman run -d \
   --name legacy-web \
-  -p 8080:80 \
+  -p 8081:80 \
   -v /tmp/taskr-html:/usr/share/nginx/html:ro,z \
   docker.io/library/nginx:1.30-alpine
 
-curl http://localhost:8080/
+curl http://localhost:8081/
 # <h1>Hello from Podman!</h1>
 
 # ============================================================
@@ -1755,7 +1913,7 @@ curl http://localhost:${K3S_PORT}/
 # ============================================================
 
 echo "=== k3s serving on port ${K3S_PORT} ==="
-echo "=== Podman serving on port 8080 ==="
+echo "=== Podman serving on port 8081 ==="
 echo "=== In production: update DNS here ==="
 
 # Stop Podman

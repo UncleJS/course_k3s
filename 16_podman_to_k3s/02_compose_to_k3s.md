@@ -94,6 +94,8 @@ graph TD
 
 Here is the starting point — a three-tier web application ("Taskr"):
 
+> The snippets in this lesson show a custom Node.js image (`ghcr.io/myorg/taskr-web`, port 3000) to illustrate the translation of a typical app. That image does not exist. The runnable lab files use the public podinfo image (port 9898) instead: [`labs/podman-compose-example.yml`](labs/podman-compose-example.yml) and [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml).
+
 ```yaml
 # podman-compose.yml (BEFORE) - no "version:" key needed in current Compose
 services:
@@ -1075,7 +1077,9 @@ sudo dnf install -y podman-compose
 # Caddy publishes 8080/8443: rootless Podman cannot bind 80/443, and Traefik holds them.
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d
 podman-compose -p taskr -f labs/podman-compose-example.yml ps
-curl -s http://localhost:8080/ | head -5
+# Wait up to 120 s for Caddy -> podinfo to answer (images may still be pulling)
+for i in $(seq 1 60); do curl -fs http://localhost:8080/healthz >/dev/null && break; sleep 2; done
+curl -s http://localhost:8080/ | head -5      # podinfo answers with JSON (port 8080 is local only, no firewall change needed)
 podman-compose -p taskr -f labs/podman-compose-example.yml down
 
 # ── Part 2: Auto-convert with kompose ─────────────────────────────────────
@@ -1122,6 +1126,7 @@ kubectl rollout status deployment/web -n taskr --timeout=180s
 
 # Undo the rollout
 kubectl rollout undo deployment/web -n taskr
+kubectl rollout status deployment/web -n taskr --timeout=180s
 kubectl rollout history deployment/web -n taskr
 
 # ── Part 7: HPA in action ──────────────────────────────────────────────────

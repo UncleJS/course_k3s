@@ -62,8 +62,10 @@ prometheusOperator:
 prometheus:
   prometheusSpec:
     # ---- Retention ----
-    retention: 30d          # keep 30 days of metrics
-    retentionSize: "8GiB"   # cap by size (whichever limit is hit first applies)
+    # Sized for the course's single 4 GB RAM / 20 GB disk node. For a real
+    # cluster use e.g. retention: 30d, retentionSize: "8GiB" and a 10Gi volume.
+    retention: 7d           # keep 7 days of metrics
+    retentionSize: "2GiB"   # cap by size (whichever limit is hit first applies)
 
     # ---- Scrape intervals (increase to reduce load on small clusters) ----
     scrapeInterval: "60s"
@@ -78,7 +80,7 @@ prometheus:
           accessModes: ["ReadWriteOnce"]
           resources:
             requests:
-              storage: 10Gi
+              storage: 3Gi   # local-path doesn't enforce it; retentionSize does
 
     # ---- Resource limits (suitable for small clusters) ----
     resources:
@@ -201,7 +203,7 @@ grafana:
     storageClassName: local-path
     accessModes:
       - ReadWriteOnce
-    size: 5Gi
+    size: 1Gi     # dashboards and settings only; plenty for the course
 
   # ---- Resource limits ----
   resources:

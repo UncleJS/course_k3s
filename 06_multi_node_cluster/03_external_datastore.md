@@ -523,56 +523,118 @@ kubectl apply -f cluster-backup/
 
 ### Prerequisites
 
-- A MariaDB or MySQL server reachable from your k3s host (or run one locally)
+- A MariaDB or MySQL server reachable from your k3s host, or run one locally as in Option A (MariaDB 12.3 LTS in a rootless Podman Quadlet unit)
 - A **fresh VM where k3s is not installed yet**. On your existing cluster, use the migration procedure above instead.
 
 > **Warning: fresh VM only.** If k3s already runs on this host, the config below switches it to an empty MariaDB datastore: every workload seems to vanish, and the old config.yaml is overwritten. The first block below refuses to run where k3s is installed.
 
 ### Option A: Quick lab with local MariaDB container
 
-Install the tools first (minimal RHEL has neither podman nor the MariaDB client):
+MariaDB runs as a **rootless Podman Quadlet** unit owned by your normal user: systemd starts it at boot, restarts it if it fails, and keeps its data in a named Podman volume. The image is the current MariaDB LTS release, pinned to its major.minor version.
+
+```mermaid
+flowchart LR
+    subgraph VM["Lab VM"]
+        subgraph USER["systemd --user (rootless Podman)"]
+            DB["mariadb-k3s.container<br/>mariadb:12.3"]
+            VOL[("mariadb-k3s.volume<br/>named volume")]
+            DB --- VOL
+        end
+        K3S["k3s server<br/>(system service, root)"]
+        K3S -->|"mysql://k3s@tcp(127.0.0.1:3306)/k3s"| DB
+    end
+```
+
+> **Lab exception: port 3306 is published on the host.** A database normally stays private inside a pod with its app. Here k3s runs directly on the host as a system service, not in a pod, so it can only reach MariaDB through a published port. The unit publishes it on **127.0.0.1 only**, so nothing outside this VM can connect. For a real multi-server setup, run the database on its own host (or use a managed one) and open 3306 in firewalld **only** to the server IPs, for example `sudo firewall-cmd --permanent --zone=public --add-rich-rule='rule family="ipv4" source address="SERVER_IP/32" port port="3306" protocol="tcp" accept'`.
+
+Run these blocks as your **normal user**, logged in directly over SSH (not through `sudo su` or `su -`: `systemctl --user` needs your own login session).
+
+**Step A1: install the tools and let your user services run at boot.**
 
 ```bash
 sudo dnf install -y podman mariadb openssl
+# Start your user's systemd instance at boot, even when you are not logged in
+sudo loginctl enable-linger "$USER"
+loginctl show-user "$USER" --property=Linger   # expect: Linger=yes
 ```
+
+**Step A2: create the secrets and the Quadlet units, then start MariaDB.** The k3s user's password is saved to `~/.mariadb-k3s.pass` (mode 600), because k3s needs it in its config file; the root password goes only into a Podman secret. A re-run reuses both, so they keep matching the data in the volume.
+
+```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
+set -euo pipefail
+
+# 1. Passwords as Podman secrets (not in the unit files, not on the command line)
+[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 > ~/.mariadb-k3s.pass )
+podman secret exists mariadb-k3s-pass || podman secret create mariadb-k3s-pass ~/.mariadb-k3s.pass
+podman secret exists mariadb-k3s-root || openssl rand -hex 16 | podman secret create mariadb-k3s-root -
+
+# 2. Quadlet units (rootless, under your home directory)
+mkdir -p ~/.config/containers/systemd
+cat > ~/.config/containers/systemd/mariadb-k3s.volume <<'EOF'
+[Volume]
+VolumeName=mariadb-k3s-data
+EOF
+cat > ~/.config/containers/systemd/mariadb-k3s.container <<'EOF'
+[Unit]
+Description=MariaDB datastore for the k3s external-datastore lab
+
+[Container]
+ContainerName=mariadb-k3s
+Image=docker.io/library/mariadb:12.3
+Volume=mariadb-k3s.volume:/var/lib/mysql
+Environment=MARIADB_DATABASE=k3s
+Environment=MARIADB_USER=k3s
+Secret=mariadb-k3s-pass,type=env,target=MARIADB_PASSWORD
+Secret=mariadb-k3s-root,type=env,target=MARIADB_ROOT_PASSWORD
+# Lab exception: k3s runs on the host, so publish to loopback only
+PublishPort=127.0.0.1:3306:3306
+HealthCmd=healthcheck.sh --connect --innodb_initialized
+HealthInterval=10s
+HealthStartPeriod=60s
+# "systemctl --user start" returns only once MariaDB is healthy
+Notify=healthy
+
+[Service]
+Restart=on-failure
+# the first start pulls the image and initialises the data directory
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target
+EOF
+
+# 3. Generate the services and start MariaDB
+systemctl --user daemon-reload
+systemctl --user start mariadb-k3s.service
+systemctl --user is-active mariadb-k3s.service
+
+# 4. Verify connectivity as the k3s user (expected: 1)
+mysql -h 127.0.0.1 -u k3s -p"$(cat ~/.mariadb-k3s.pass)" k3s -e "SELECT 1"
+)
+```
+
+Quadlet units are started at boot through their `[Install]` section: there is no `systemctl --user enable` step (the unit is generated, so `enable` would fail).
+
+**Step A3: install k3s on this fresh VM, pointed at MariaDB.**
 
 ```bash
 (
 [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
 [ ! -e /etc/rancher/k3s/config.yaml ] || { echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1; }
 set -euo pipefail
-# 1. Run MariaDB locally (for testing only — use a real DB for production).
-#    Random passwords, port bound to localhost only, data in a named volume.
-#    DB_PASS is saved to ~/.mariadb-k3s.pass (mode 600): later blocks read it.
-#    A re-run reuses the saved password, so it keeps matching the container.
-DB_ROOT_PASS="$(openssl rand -hex 16)"
-[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 > ~/.mariadb-k3s.pass )
+systemctl --user is-active --quiet mariadb-k3s.service || { echo "MariaDB is not running: do Step A2 first"; exit 1; }
 DB_PASS="$(cat ~/.mariadb-k3s.pass)"
-podman container exists mariadb-k3s || podman run -d --name mariadb-k3s \
-  -e MARIADB_ROOT_PASSWORD="$DB_ROOT_PASS" \
-  -e MARIADB_DATABASE=k3s \
-  -e MARIADB_USER=k3s \
-  -e MARIADB_PASSWORD="$DB_PASS" \
-  -v mariadb-k3s-data:/var/lib/mysql \
-  -p 127.0.0.1:3306:3306 \
-  docker.io/library/mariadb:11.8
 
-# 2. Wait for MariaDB to be ready (the first start initialises the data dir)
-for _ in $(seq 60); do
-  podman exec mariadb-k3s healthcheck.sh --connect >/dev/null 2>&1 && break; sleep 2
-done
-
-# 3. Verify connectivity
-mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "SELECT 1"
-
-# 4. Configure k3s to use it (unquoted EOF so $DB_PASS is expanded)
+# Configure k3s to use MariaDB (unquoted EOF so $DB_PASS is expanded; mode 600)
 sudo mkdir -p /etc/rancher/k3s
+sudo install -m 600 /dev/null /etc/rancher/k3s/config.yaml
 sudo tee /etc/rancher/k3s/config.yaml > /dev/null <<EOF
 datastore-endpoint: "mysql://k3s:${DB_PASS}@tcp(127.0.0.1:3306)/k3s"
 EOF
-sudo chmod 600 /etc/rancher/k3s/config.yaml
 
-# 5. Install k3s on this fresh VM (reads config.yaml)
+# Install k3s (reads config.yaml)
 curl -sfL https://get.k3s.io | sh -
 )
 ```
@@ -583,19 +645,39 @@ Verify that the cluster uses the database:
 # Wait for the node to register, then to be Ready
 timeout 180 sh -c 'until sudo /usr/local/bin/k3s kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
 sudo /usr/local/bin/k3s kubectl wait --for=condition=Ready node --all --timeout=180s
-DB_PASS="$(cat ~/.mariadb-k3s.pass)"
-mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "SELECT COUNT(*) AS row_count FROM kine;"
+sudo /usr/local/bin/k3s kubectl get nodes   # ROLES: control-plane
+mysql -h 127.0.0.1 -u k3s -p"$(cat ~/.mariadb-k3s.pass)" k3s -e "SELECT COUNT(*) AS row_count FROM kine;"
 # row_count should be > 100 (all the default k3s API objects)
 ```
 
-> **Warning: this lab cluster does not survive a reboot as is.** The MariaDB container is not managed by systemd, so it does not start at boot, and k3s cannot start without its datastore. After a reboot, run `podman start mariadb-k3s` and then `sudo systemctl restart k3s`. For anything longer-lived than a quick test, run MariaDB as a Quadlet (systemd) unit or use a managed database. To remove the lab: `sudo /usr/local/bin/k3s-uninstall.sh`, then `podman rm -f mariadb-k3s`, `podman volume rm mariadb-k3s-data` and `rm ~/.mariadb-k3s.pass`.
+> **After a reboot:** your user's systemd instance (thanks to linger) starts MariaDB, and the k3s system service starts on its own. If k3s comes up before MariaDB is ready, it fails to reach the datastore and systemd restarts it every few seconds until MariaDB answers, so give it a minute. Check both with `systemctl --user status mariadb-k3s` and `systemctl status k3s`.
+
+**Remove the lab.** Warning: the first block **uninstalls k3s and deletes the cluster** on this VM; run it only on the lab VM, when you are done.
+
+```bash
+sudo /usr/local/bin/k3s-uninstall.sh
+```
+
+Then remove MariaDB, its data and its secrets (this deletes the lab database for good):
+
+```bash
+systemctl --user stop mariadb-k3s.service
+rm -f ~/.config/containers/systemd/mariadb-k3s.container ~/.config/containers/systemd/mariadb-k3s.volume
+systemctl --user daemon-reload
+systemctl --user reset-failed 2>/dev/null || true
+podman volume rm -f mariadb-k3s-data
+podman secret rm mariadb-k3s-pass mariadb-k3s-root
+podman image rm docker.io/library/mariadb:12.3
+rm -f ~/.mariadb-k3s.pass
+# Optional, if no other user service needs to run at boot:
+# sudo loginctl disable-linger "$USER"
+```
 
 ### Option B: Inspect the kine table
 
 ```bash
 # See what Kubernetes objects look like in the database
-DB_PASS="$(cat ~/.mariadb-k3s.pass)"
-mysql -h 127.0.0.1 -u k3s -p"$DB_PASS" k3s -e "
+mysql -h 127.0.0.1 -u k3s -p"$(cat ~/.mariadb-k3s.pass)" k3s -e "
 SELECT name, LENGTH(value) as size_bytes
 FROM kine
 WHERE name LIKE '/registry/pods/%'

@@ -30,7 +30,7 @@
   - [HelmRepository + HelmRelease](#helmrepository--helmrelease)
 - [Watching for Changes](#watching-for-changes)
   - [Polling (default)](#polling-default)
-  - [Webhook-triggered reconciliation (recommended)](#webhook-triggered-reconciliation-recommended)
+  - [Webhook-triggered reconciliation (needs a public endpoint)](#webhook-triggered-reconciliation-needs-a-public-endpoint)
 - [Useful Flux CLI Commands](#useful-flux-cli-commands)
   - [Viewing status](#viewing-status)
   - [Triggering reconciliation](#triggering-reconciliation)
@@ -298,6 +298,8 @@ flux check --pre
 
 ### Prerequisites
 
+> **4 GB node:** Flux needs about 0.3-0.4 GB. If kube-prometheus-stack from Module 10 is still installed, uninstall it first, and don't install Argo CD (Lesson 03) while Flux is running: uninstall Flux at the end of this lesson ([Uninstalling Flux](#uninstalling-flux)). See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
+
 1. A GitHub repository (can be empty or existing).
 2. A GitHub Personal Access Token (PAT) with `repo` scope.
 
@@ -499,11 +501,13 @@ spec:
 
 ### Polling (default)
 
-By default Flux polls the Git repository every `interval` (e.g., `1m`). This works everywhere but adds latency.
+By default Flux polls the Git repository every `interval` (e.g., `1m`). This works everywhere, including a lab VM on a private LAN, because the cluster makes outbound connections only. **Polling is the setting to use on the course VM.** To pick up a push at once without a webhook, run `flux reconcile source git flux-system`.
 
-### Webhook-triggered reconciliation (recommended)
+### Webhook-triggered reconciliation (needs a public endpoint)
 
-For instant reconciliation on push. This only works when GitHub can reach the cluster over the internet (public IP or tunnel, with a real DNS name). A lab VM on a private `192.168.x.x` network can't receive GitHub webhooks: keep the default polling there. The Ingress below is HTTP-only; for an `https://` payload URL, add TLS to it as in [Module 07](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md).
+> **Optional, not for the course VM.** A Receiver needs an endpoint that GitHub can reach from the internet. Skip this section on a LAN-only VM.
+
+For instant reconciliation on push in production. This only works when GitHub can reach the cluster over the internet (public IP or tunnel, with a real DNS name). A lab VM on a private `192.168.x.x` network can't receive GitHub webhooks: keep the default polling there. The Ingress below is HTTP-only; for an `https://` payload URL, add TLS to it as in [Module 07](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md).
 
 1. Create a Receiver in the cluster:
 
@@ -569,7 +573,7 @@ spec:
 
 4. Add the webhook in GitHub:
    - Repository → Settings → Webhooks → Add webhook
-   - Payload URL: `https://flux.example.com/hook/sha256:<hash>`
+   - Payload URL: `https://flux.example.com` followed by the path from step 2 (`/hook/sha256...`). The `https://` form needs TLS on the Ingress (Module 07); with plain `http://` the hook path and payloads cross the internet unencrypted
    - Content type: `application/json`
    - Secret: your token value
    - Events: Just the push event

@@ -599,6 +599,8 @@ k3s reads `/etc/rancher/k3s/registries.yaml` at startup. This is the equivalent 
 
 ```yaml
 # /etc/rancher/k3s/registries.yaml
+# Holds credentials in plain text: keep it root-only (sudo chmod 600) and
+# prefer read-only tokens (GHCR PAT with read:packages, Harbor robot accounts).
 
 mirrors:
   # Mirror Docker Hub through a local proxy to avoid rate limits
@@ -868,26 +870,36 @@ trivy image --severity HIGH,CRITICAL taskr-web:lab
 ### Exercise 2: Multi-Arch Build and Push to GHCR
 
 ```bash
-# Requires: GitHub account + PAT with write:packages scope
-export GITHUB_USER=yourusername
-export GITHUB_TOKEN=ghp_your_token_here
+# Requires: GitHub account + PAT with write:packages scope.
+# Run in ~/lab-taskr-web from Exercise 1. Set your GitHub login first.
+GITHUB_USER="REPLACE_ME"
+if [ "$GITHUB_USER" = "REPLACE_ME" ]; then
+  echo "Set GITHUB_USER first"
+else
+  # GHCR image names must be lower case
+  GHCR_OWNER=$(printf '%s' "$GITHUB_USER" | tr '[:upper:]' '[:lower:]')
+  # Read the token without echoing it or saving it in shell history
+  read -rsp "GHCR token (write:packages): " GITHUB_TOKEN; echo
 
-# Login to GHCR
-echo $GITHUB_TOKEN | docker login ghcr.io -u $GITHUB_USER --password-stdin
+  # Login to GHCR
+  echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
+  unset GITHUB_TOKEN
 
-# Create a multi-arch builder
-docker buildx create --name lab-builder --driver docker-container --bootstrap
-docker buildx use lab-builder
+  # Create a multi-arch builder (once)
+  docker buildx inspect lab-builder >/dev/null 2>&1 || \
+    docker buildx create --name lab-builder --driver docker-container --bootstrap
+  docker buildx use lab-builder
 
-# Build and push multi-arch
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --tag ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0 \
-  --push \
-  .
+  # Build and push multi-arch (arm64 builds use QEMU emulation and are slow)
+  docker buildx build \
+    --platform linux/amd64,linux/arm64 \
+    --tag "ghcr.io/$GHCR_OWNER/taskr-web:lab-1.0.0" \
+    --push \
+    .
 
-# Verify the manifest list
-docker buildx imagetools inspect ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
+  # Verify the manifest list
+  docker buildx imagetools inspect "ghcr.io/$GHCR_OWNER/taskr-web:lab-1.0.0"
+fi
 ```
 
 ### Exercise 3: Import Image into k3s Without a Registry
@@ -903,7 +915,7 @@ sudo /usr/local/bin/k3s ctr -n k8s.io images import /tmp/taskr-web-lab.tar
 sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep taskr-web
 
 # Deploy using the local image
-kubectl create namespace taskr-lab 2>/dev/null || true
+kubectl create namespace taskr-lab --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl run taskr-web-test \
   --image=docker.io/library/taskr-web:lab \
@@ -911,35 +923,67 @@ kubectl run taskr-web-test \
   -n taskr-lab \
   --port=3000
 
-# Check it started
+# Check it started (Never = no pull: it must come from the import above)
+kubectl wait pod/taskr-web-test -n taskr-lab --for=condition=Ready --timeout=60s
 kubectl get pod taskr-web-test -n taskr-lab
+```
 
-# Clean up
-kubectl delete pod taskr-web-test -n taskr-lab
-kubectl delete namespace taskr-lab
+**Warning: the next block deletes the `taskr-lab` namespace.** Run it when you are done with Exercise 3.
+
+```bash
+kubectl get namespace taskr-lab >/dev/null 2>&1 && \
+  kubectl delete namespace taskr-lab --timeout=120s
+rm -f /tmp/taskr-web-lab.tar
 ```
 
 ### Exercise 4: Configure a Private Registry in k3s
 
+**Warning: the next block overwrites `/etc/rancher/k3s/registries.yaml` and restarts k3s.** It backs up an existing file first, and the block after it puts the backup back. `registries.yaml` stores the token in plain text, so use a **read-only** token here (a PAT with only `read:packages`).
+
 ```bash
-# Add GHCR credentials to k3s registries.yaml (back up any existing file first)
-[ -f /etc/rancher/k3s/registries.yaml ] && sudo cp /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
-sudo tee /etc/rancher/k3s/registries.yaml <<EOF
+GITHUB_USER="REPLACE_ME"
+if [ "$GITHUB_USER" = "REPLACE_ME" ]; then
+  echo "Set GITHUB_USER first"
+else
+  GHCR_OWNER=$(printf '%s' "$GITHUB_USER" | tr '[:upper:]' '[:lower:]')
+  read -rsp "GHCR read-only token (read:packages): " GHCR_READ_TOKEN; echo
+
+  # Back up an existing file (once: never overwrite an earlier backup)
+  if [ -f /etc/rancher/k3s/registries.yaml ] && [ ! -f /etc/rancher/k3s/registries.yaml.bak ]; then
+    sudo cp -p /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
+  fi
+  # Write the file root-only (umask 077 → mode 600), then drop the token
+  sudo sh -c 'umask 077; cat > /etc/rancher/k3s/registries.yaml' <<EOF
 configs:
   "ghcr.io":
     auth:
       username: $GITHUB_USER
-      password: $GITHUB_TOKEN
+      password: $GHCR_READ_TOKEN
 EOF
+  unset GHCR_READ_TOKEN
+  sudo ls -l /etc/rancher/k3s/registries.yaml   # expect -rw-------
 
-# Restart k3s to pick up new config
+  # Restart k3s to pick up the new config, then wait for the API and node
+  sudo systemctl restart k3s
+  timeout 120 sh -c 'until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done'
+  kubectl wait --for=condition=Ready nodes --all --timeout=120s
+
+  # Pull using the registry config (no imagePullSecret needed)
+  sudo /usr/local/bin/k3s crictl pull "ghcr.io/$GHCR_OWNER/taskr-web:lab-1.0.0"
+fi
+```
+
+When you are done, take the token off the node again: put back the backup (or remove the file if there was none) and restart k3s.
+
+```bash
+if [ -f /etc/rancher/k3s/registries.yaml.bak ]; then
+  sudo mv /etc/rancher/k3s/registries.yaml.bak /etc/rancher/k3s/registries.yaml
+else
+  sudo rm -f /etc/rancher/k3s/registries.yaml
+fi
 sudo systemctl restart k3s
-
-# Wait for k3s to be ready
-kubectl wait --for=condition=Ready nodes --all --timeout=60s
-
-# Pull using the registry config (no imagePullSecret needed)
-sudo /usr/local/bin/k3s crictl pull ghcr.io/$GITHUB_USER/taskr-web:lab-1.0.0
+timeout 120 sh -c 'until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done'
+kubectl wait --for=condition=Ready nodes --all --timeout=120s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

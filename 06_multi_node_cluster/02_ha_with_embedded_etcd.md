@@ -138,7 +138,7 @@ curl -sfL https://get.k3s.io | sh -s - \
 Verify all servers joined:
 ```bash
 kubectl get nodes
-# All three should show ROLES: control-plane,etcd,master
+# All three should show ROLES: control-plane,etcd
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

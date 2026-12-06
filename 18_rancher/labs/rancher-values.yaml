@@ -10,6 +10,8 @@
 #
 # Requires cert-manager v1.21.3 for the "rancher" and "letsEncrypt" TLS sources.
 
+# REPLACE the IP with your management VM's IP (hostname -I | awk '{print $1}').
+# sslip.io resolves rancher.<ip>.sslip.io to <ip>.
 hostname: rancher.192.168.1.10.sslip.io
 
 # First-login password for the 'admin' user.

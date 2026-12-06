@@ -2,7 +2,7 @@
 # Used by: Module 17 Lesson 02 (Compose translation) and Lesson 05 (Migration walkthrough)
 #
 # This file intentionally uses Docker-specific fields that have no Podman equivalent:
-#   - build:          (build image from local Dockerfile)
+#   - build:          (build image from local Dockerfile; shown commented out on web)
 #   - profiles:       (service groups)
 #   - secrets:        (Docker swarm-style secrets)
 #   - configs:        (Docker swarm-style configs)
@@ -20,8 +20,11 @@
 #   printf 'change-me-db'    > secrets/postgres_password.txt
 #   printf 'change-me-redis' > secrets/redis_password.txt
 #   printf 'change-me-key'   > secrets/app_secret_key.txt
-#   printf 'server {\n  listen 80;\n  location / { proxy_pass http://web:3000; }\n}\n' > config/nginx.conf
-# The web/ directory (Dockerfile + app) is your own application source.
+#   printf 'server {\n  listen 80;\n  location / { proxy_pass http://web:9898; }\n}\n' > config/nginx.conf
+#
+# The web tier is the public podinfo demo app (ghcr.io/stefanprodan/podinfo),
+# so there is nothing to build. podinfo uses Redis (its /cache API) but not
+# PostgreSQL: the database holds data you move to k3s in the migration lesson.
 
 # ─────────────────────────────────────────────
 # Named volumes (Docker manages paths automatically)
@@ -70,56 +73,51 @@ networks:
 # ─────────────────────────────────────────────
 services:
 
-  # ── Web (Node.js app) ──────────────────────
-  # Uses build: to build from local Dockerfile
-  # This is a Docker-only feature (Kompose ignores it; must pre-build for k3s)
+  # ── Web (podinfo demo app) ─────────────────
+  # podinfo is a public image, so no build: is needed. For your own app you
+  # would build from a local Dockerfile, a Docker-only feature that Kompose
+  # ignores (pre-build and push the image for k3s):
+  #   build:
+  #     context: ./web
+  #     dockerfile: Dockerfile
+  #     args:
+  #       APP_VERSION: "1.0.0"
   web:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-      args:
-        NODE_ENV: production
-        APP_VERSION: "1.0.0"
-      cache_from:
-        - ghcr.io/myorg/taskr-web:cache
-    image: ghcr.io/myorg/taskr-web:1.0.0   # also tag with registry image name
+    image: ghcr.io/stefanprodan/podinfo:6.17.0
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
       cache:
         condition: service_started
+    # podinfo has no option to read a password from a file, so build the
+    # cache-server URL from the secret file at start-up ($$ = literal $).
+    command:
+      - sh
+      - -c
+      - exec ./podinfo --cache-server "tcp://:$$(cat /run/secrets/redis_password)@cache:6379"
     environment:
-      NODE_ENV: production
-      PORT: "3000"
-      DATABASE_HOST: db
-      DATABASE_PORT: "5432"
-      DATABASE_NAME: taskr
-      DATABASE_USER: taskr
-      REDIS_HOST: cache
-      REDIS_PORT: "6379"
-      LOG_LEVEL: info
+      PODINFO_PORT: "9898"            # podinfo default HTTP port
+      PODINFO_UI_MESSAGE: "taskr on Docker Compose"
+      PODINFO_LEVEL: info             # log level
     secrets:
-      - source: postgres_password
-        target: /run/secrets/postgres_password   # mounted as file
       - source: redis_password
-        target: /run/secrets/redis_password
-      - source: app_secret_key
-        target: /run/secrets/app_secret_key
+        target: /run/secrets/redis_password   # mounted as file
     networks:
       - frontend
       - backend
-    ports:
-      - "3000:3000"
+    # No "ports:" here. With deploy.replicas: 2, a fixed host port such as
+    # "9898:9898" would make the second replica fail (port already allocated).
+    # The proxy service below is the single published entry point.
+    expose:
+      - "9898"
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      test: ["CMD", "curl", "-fs", "http://localhost:9898/healthz"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 20s
     deploy:
       replicas: 2
-      update_config:
+      update_config:          # Swarm only: Compose v2 ignores it
         parallelism: 1
         delay: 10s
         failure_action: rollback
@@ -212,22 +210,21 @@ services:
           memory: 128M
 
   # ── Database migration (one-shot) ─────────
-  # Runs once and exits; depends_on ensures DB is ready
+  # Runs once and exits; depends_on ensures DB is ready. It creates the
+  # tasks table (the data you carry over to k3s in Lesson 05).
   migrate:
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    image: ghcr.io/myorg/taskr-web:1.0.0
+    image: postgres:18-alpine
     container_name: taskr_migrate
-    command: ["node", "scripts/migrate.js"]
+    command:
+      - sh
+      - -c
+      - >-
+        PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+        psql -h db -U taskr -d taskr -v ON_ERROR_STOP=1
+        -c "CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false)"
     depends_on:
       db:
         condition: service_healthy
-    environment:
-      DATABASE_HOST: db
-      DATABASE_PORT: "5432"
-      DATABASE_NAME: taskr
-      DATABASE_USER: taskr
     secrets:
       - postgres_password
     networks:

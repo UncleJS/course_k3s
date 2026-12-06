@@ -16,7 +16,7 @@
 - [Prerequisites](#prerequisites)
 - [Installing Longhorn](#installing-longhorn)
   - [Method 1: Helm (recommended)](#method-1-helm-recommended)
-  - [Method 2: kubectl apply](#method-2-kubectl-apply)
+  - [Method 2: kubectl apply (multi-node clusters only)](#method-2-kubectl-apply-multi-node-clusters-only)
   - [Method 3: k3s HelmChart CRD (auto-deploy)](#method-3-k3s-helmchart-crd-auto-deploy)
 - [Accessing the Longhorn UI](#accessing-the-longhorn-ui)
 - [Creating Volumes with Longhorn](#creating-volumes-with-longhorn)
@@ -26,6 +26,7 @@
   - [Backups to S3](#backups-to-s3)
 - [Monitoring Longhorn](#monitoring-longhorn)
 - [Upgrading Longhorn](#upgrading-longhorn)
+- [Uninstalling Longhorn](#uninstalling-longhorn)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
 
@@ -235,25 +236,46 @@ Longhorn spreads replicas across nodes by default. If a node fails, the affected
 
 > **Version note:** This lesson uses Longhorn 1.13.0, which requires Kubernetes 1.34 or newer (k3s v1.34+). The V2 data engine is generally available since 1.12 but has extra node requirements (hugepages, NVMe kernel modules); this course uses the default V1 engine.
 
+> **Resource warning: read before you install.** Longhorn's own minimum is **3 nodes with 4 vCPU and 4 GiB RAM each**. On the course's single VM (2 vCPU, 4 GB RAM, 20 GB disk) it runs, but only with the single-node settings below: **one replica per volume** and small volumes. Longhorn adds about 10 to 15 pods (manager, CSI, instance manager, UI) and reserves 12% of the node's CPU for its instance manager. Expect the node to be busy for a few minutes during the install. If `kubectl top node` (or `free -m`) shows less than about 1 GB of free memory before you start, read this lesson instead of running it, or uninstall other lab workloads first. On a 20 GB disk, keep Longhorn volumes at 1 to 2 GiB: Longhorn stops scheduling on a disk once less than 25% of it is free.
+
+Install the node packages on **every** node (here: your one VM). `iscsi-initiator-utils` provides `iscsid`, which Longhorn uses to attach volumes; `nfs-utils` is needed for RWX volumes and NFS backups.
+
 ```bash
-# Required packages on each node (RHEL/Rocky; Ubuntu/Debian: open-iscsi nfs-common)
-sudo dnf install -y iscsi-initiator-utils nfs-utils
+# RHEL/Rocky/Alma (Ubuntu/Debian: sudo apt-get install -y open-iscsi nfs-common cryptsetup)
+sudo dnf install -y iscsi-initiator-utils nfs-utils cryptsetup device-mapper
+
+# Load iscsi_tcp now and at every boot, before iscsid starts
+sudo modprobe iscsi_tcp
+echo iscsi_tcp | sudo tee /etc/modules-load.d/longhorn.conf >/dev/null
 
 # Enable and start iscsid
 sudo systemctl enable --now iscsid
+systemctl is-active iscsid   # expect: active
 
-# Verify open-iscsi
-sudo iscsiadm -m session
-
-# Check kernel modules
-lsmod | grep dm_multipath
-# If not loaded (and needed):
-# sudo modprobe dm_multipath
-
-# Longhorn's old environment_check.sh is no longer published for 1.13. Use the
-# longhornctl preflight check instead (see "Further Reading" / the Longhorn docs:
-# https://longhorn.io/docs/1.13.0/deploy/install/)
+# multipathd can grab Longhorn's block devices; if it runs, see
+# https://longhorn.io/kb/troubleshooting-volume-with-multipath/
+systemctl is-active multipathd || true   # "inactive" is what you want
 ```
+
+Then run Longhorn's **preflight check**. `longhornctl` runs a short-lived check DaemonSet in the cluster and reports missing packages, modules or services on each node. Download it and verify its checksum first:
+
+```bash
+(
+set -euo pipefail
+cd ~
+V=v1.13.0
+curl -fsSL -o longhornctl "https://github.com/longhorn/cli/releases/download/${V}/longhornctl-linux-amd64"
+curl -fsSL -o longhornctl.sha256 "https://github.com/longhorn/cli/releases/download/${V}/longhornctl-linux-amd64.sha256"
+# the .sha256 file names 'longhornctl-linux-amd64'; we saved it as 'longhornctl'
+sed 's/ \*longhornctl-linux-amd64$/ *longhornctl/' longhornctl.sha256 | sha256sum -c -
+chmod +x longhornctl
+)
+~/longhornctl --kubeconfig ~/.kube/config check preflight
+```
+
+Every node should report no errors. Fix anything listed under `error` (for example a stopped `iscsid`) and run the check again. Warnings about multipathd or the V2 engine do not block the V1 install.
+
+> The old `environment_check.sh` script is no longer published for Longhorn 1.13 (its URL returns 404); `longhornctl check preflight` replaces it.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -261,46 +283,69 @@ lsmod | grep dm_multipath
 
 ## Installing Longhorn
 
-> **Single small node?** Longhorn runs a manager, engine and CSI pods on every node and keeps 3 replicas of each volume by default. On the course's one node with 4 GB RAM, volumes stay **Degraded** (only one replica can be placed) and memory gets tight. Read this lesson, or try it on a 3-node cluster from Module 06. The three install methods below are **alternatives: choose ONE**.
+The install methods below are **alternatives: choose ONE**. Method 1 is the one to use on the course VM. All methods leave `local-path` as the only **default** StorageClass, so the PVCs from earlier lessons keep working.
 
 ### Method 1: Helm (recommended)
 
+This is the single-node install: one replica per volume, `longhorn` not the default StorageClass. It needs `helm` (installed below if missing; Module 08 covers Helm in detail).
+
 ```bash
-# Needs helm: install it first if "helm version" fails
-# (https://helm.sh/docs/intro/install/, or see Module 08)
-# Add Longhorn Helm repo
+# Install helm if "helm version" fails
+command -v helm >/dev/null || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
+
+# Single-node values: 1 replica for the 'longhorn' StorageClass and for volumes
+# created in the UI. On a 3+ node cluster, use 3 instead of 1 in both places.
+cat > ~/longhorn-values.yaml <<'EOF'
+persistence:
+  defaultClass: false            # keep local-path as the only default StorageClass
+  defaultClassReplicaCount: 1    # replicas for the 'longhorn' StorageClass
+defaultSettings:
+  defaultReplicaCount:           # replicas for volumes created in the Longhorn UI
+    v1: "1"
+    v2: "1"
+EOF
+
 helm repo add longhorn https://charts.longhorn.io
 helm repo update
-
-# Install Longhorn
-# persistence.defaultClass=false keeps local-path as the only default StorageClass
 helm install longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --create-namespace \
   --version 1.13.0 \
-  --set persistence.defaultClass=false
+  -f ~/longhorn-values.yaml
 
-# Wait for the pods to come up
+# Wait for the pods to come up (takes 3-5 minutes on a small VM)
+kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=600s
 kubectl wait --for=condition=Available deploy --all -n longhorn-system --timeout=600s
 kubectl get pods -n longhorn-system
-# All pods should reach Running state (takes 2-3 minutes)
+kubectl get storageclass   # local-path (default) and longhorn
 ```
 
-### Method 2: kubectl apply
+### Method 2: kubectl apply (multi-node clusters only)
+
+> **Multi-node only.** The plain manifest has no single-node settings: its `longhorn` StorageClass keeps **3 replicas** (volumes stay `Degraded` on one node), and it is marked as a **second default** StorageClass next to `local-path`. Use Method 1 on the course VM.
 
 ```bash
 kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 
 # Wait for the manager (a DaemonSet: one pod per node)
-kubectl rollout status daemonset/longhorn-manager -n longhorn-system
-```
+kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=600s
 
-> **Two defaults:** this manifest marks the `longhorn` StorageClass as default, and k3s already marks `local-path` as default. With two defaults, a PVC with no `storageClassName` lands on either one. Set `storageclass.kubernetes.io/is-default-class: "false"` in the `longhorn-storageclass` ConfigMap (Longhorn builds the StorageClass from it), or make `local-path` non-default if you want Longhorn to be the default.
+# Keep local-path as the only default: Longhorn rebuilds the StorageClass
+# from this ConfigMap, so change it there
+kubectl -n longhorn-system get configmap longhorn-storageclass -o yaml \
+  | sed 's/storageclass.kubernetes.io\/is-default-class: "true"/storageclass.kubernetes.io\/is-default-class: "false"/' \
+  | kubectl apply -f -
+kubectl patch storageclass longhorn \
+  -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+kubectl get storageclass
+```
 
 ### Method 3: k3s HelmChart CRD (auto-deploy)
 
-```yaml
-# /var/lib/rancher/k3s/server/manifests/longhorn.yaml
+k3s's built-in Helm controller installs the chart for you, so you do not need the `helm` CLI. This uses the same single-node values as Method 1. Apply it with `kubectl` (instead of dropping it into `/var/lib/rancher/k3s/server/manifests/`), so that removing it later is a normal `kubectl delete`:
+
+```bash
+kubectl apply -f - <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -314,7 +359,17 @@ spec:
   version: "1.13.0"
   valuesContent: |-
     persistence:
-      defaultClass: false   # keep local-path as the only default StorageClass
+      defaultClass: false          # keep local-path as the only default StorageClass
+      defaultClassReplicaCount: 1  # single node; use 3 on a 3+ node cluster
+    defaultSettings:
+      defaultReplicaCount:
+        v1: "1"
+        v2: "1"
+EOF
+
+# The helm-install job runs first, then the Longhorn pods start
+kubectl wait --for=condition=complete job/helm-install-longhorn -n kube-system --timeout=600s
+kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=600s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -369,6 +424,8 @@ kubectl get storageclass
 # longhorn               driver.longhorn.io     Delete       Immediate
 ```
 
+With the Method 1 or Method 3 values, the `longhorn` StorageClass keeps **one replica** per volume, which is right for a single node. Keep lab volumes small (2 GiB here) on a 20 GB disk.
+
 ```yaml
 # pvc-longhorn.yaml
 apiVersion: v1
@@ -381,13 +438,18 @@ spec:
   storageClassName: longhorn
   resources:
     requests:
-      storage: 5Gi
+      storage: 2Gi
 ```
+
+Save the YAML above as `pvc-longhorn.yaml`, then:
 
 ```bash
 kubectl apply -f pvc-longhorn.yaml
 kubectl get pvc longhorn-data
 # STATUS: Bound immediately (Immediate binding mode)
+kubectl get volumes.longhorn.io -n longhorn-system
+# ROBUSTNESS shows "unknown" until a pod attaches the volume, then "healthy"
+# (with 3 replicas on one node it would show "degraded")
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -413,7 +475,9 @@ flowchart TD
     style R4 fill:#22c55e,color:#fff
 ```
 
-Configure replication per StorageClass or per volume. The same StorageClass is in [labs/longhorn-storageclass.yaml](labs/longhorn-storageclass.yaml) (`kubectl apply -f labs/longhorn-storageclass.yaml`). It uses its own name, because the Helm chart already owns the `longhorn` StorageClass and StorageClass parameters cannot be changed after creation.
+> **Multi-node only.** The 3-replica StorageClass below needs **at least 3 nodes** with Longhorn (Module 06). On the single course VM, its volumes are created but stay `Degraded` forever, because Longhorn never places two replicas of a volume on the same node by default. Read it, but do not apply it on one node; use the single-replica `longhorn` class from the install instead.
+
+Configure replication per StorageClass or per volume. The same StorageClass is in [labs/longhorn-storageclass.yaml](labs/longhorn-storageclass.yaml) (on a 3+ node cluster, from the `05_storage` folder of the course: `kubectl apply -f labs/longhorn-storageclass.yaml`). It uses its own name, because the Helm chart already owns the `longhorn` StorageClass and StorageClass parameters cannot be changed after creation.
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -542,12 +606,80 @@ kubectl rollout status daemonset/longhorn-manager -n longhorn-system
 
 ---
 
+## Uninstalling Longhorn
+
+> **Warning: this deletes every Longhorn volume and its data.** Run it only when you are done with Longhorn, on the cluster where you installed it. First delete the workloads and PVCs that use Longhorn (Longhorn recommends this; volumes that are still attached can make the uninstall hang). Longhorn also refuses to uninstall until you set its `deleting-confirmation-flag` setting, which protects against an accidental uninstall.
+
+Step 1: delete what uses Longhorn and set the confirmation flag (same for every install method):
+
+```bash
+sudo dnf install -y jq   # if jq is missing
+# PVCs on a Longhorn StorageClass, in every namespace (review the list first)
+kubectl get pvc -A -o json \
+  | jq -r '.items[] | select((.spec.storageClassName // "") | startswith("longhorn")) | "\(.metadata.namespace) \(.metadata.name)"'
+```
+
+Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
+
+```bash
+kubectl get volumes.longhorn.io -n longhorn-system   # expect: No resources found
+kubectl -n longhorn-system patch settings.longhorn.io deleting-confirmation-flag \
+  --type merge -p '{"value":"true"}'
+```
+
+Step 2: remove Longhorn. **Choose ONE**, matching how you installed it.
+
+If you used **Method 1 (Helm)**:
+
+```bash
+# runs Longhorn's uninstall job as a hook, then removes the release
+helm uninstall longhorn -n longhorn-system
+kubectl delete namespace longhorn-system
+kubectl delete storageclass longhorn-3-replicas --ignore-not-found
+rm -f ~/longhorn-values.yaml
+```
+
+If you used **Method 3 (HelmChart CRD)**: deleting the HelmChart makes k3s run `helm uninstall` for you.
+
+```bash
+# kubectl waits until k3s's helm-delete job has finished
+kubectl delete helmchart longhorn -n kube-system --timeout=10m
+kubectl delete namespace longhorn-system
+kubectl delete storageclass longhorn-3-replicas --ignore-not-found
+```
+
+If you used **Method 2 (kubectl apply)**: run the uninstall job, wait for it, then delete the manifests.
+
+```bash
+kubectl create -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
+kubectl wait --for=condition=complete job/longhorn-uninstall -n longhorn-system --timeout=600s
+kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
+kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
+```
+
+Finally, check that nothing is left. Longhorn's data stays on disk in `/var/lib/longhorn/` until you delete it:
+
+```bash
+kubectl get ns longhorn-system 2>&1 | grep -q NotFound && echo "namespace gone"
+kubectl get crd | grep longhorn.io || echo "no Longhorn CRDs left"
+sudo du -sh /var/lib/longhorn 2>/dev/null   # leftover replica data, if any
+# Only after the checks above, to free the disk space:
+# sudo rm -rf /var/lib/longhorn
+```
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
 ## Common Pitfalls
 
 | Pitfall | Symptom | Fix |
 |---------|---------|-----|
-| open-iscsi not installed | Longhorn pods CrashLoopBackOff | Install `open-iscsi` on every node |
-| Not enough nodes for replicas | Volumes stuck Degraded | Use `numberOfReplicas: 1` for single-node clusters |
+| iSCSI tools not installed or `iscsid` stopped | Longhorn pods CrashLoopBackOff, volumes fail to attach | Install `iscsi-initiator-utils` (Ubuntu: `open-iscsi`) on every node, `sudo systemctl enable --now iscsid`, then `longhornctl check preflight` |
+| Not enough nodes for replicas | Volumes stuck Degraded | Use 1 replica on a single node (`persistence.defaultClassReplicaCount: 1`, or `numberOfReplicas: "1"` in the StorageClass) |
+| Two default StorageClasses | New PVCs land on the wrong class | Keep `persistence.defaultClass: false`, or set `storageclass.kubernetes.io/is-default-class: "false"` on one of them |
+| Uninstall job fails | `longhorn-uninstall` pod logs mention the confirmation flag | Set `deleting-confirmation-flag` to `true` first ([Uninstalling Longhorn](#uninstalling-longhorn)) |
+| Node runs out of memory | Pods evicted, node NotReady during the install | Longhorn needs about 4 GiB per node; free memory first or use a bigger node |
 | Disk space exhaustion | Volumes stuck Degraded or read-only | Add disk space or evict data |
 | Node drain without Longhorn-aware drain | Volumes lose replicas | Use `kubectl cordon` + wait for replica rebuilds before drain |
 | Large volume rebuild after node failure | High network I/O | Expected — Longhorn rebuilds replicas; wait for completion |

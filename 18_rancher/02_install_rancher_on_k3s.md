@@ -4,8 +4,26 @@
 [![Course Index](https://img.shields.io/badge/Course-Index-0f766e)](../README.md)
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey)](../LICENSE.md)
 
+> **Optional module: it needs extra hardware. Do not install Rancher on the 4 GB course VM.**
+> Upstream sizes the Rancher v2.16 server on K3s at **4 vCPUs and 16 GB RAM per node** as its
+> smallest tier, with three nodes for production
+> ([Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements)).
+> To run the labs you need:
+> - a separate **management VM** (Rocky/RHEL 10) with at least 4 vCPUs, 16 GB RAM and an SSD, for Rancher
+>   ([Lesson 02](02_install_rancher_on_k3s.md#set-up-the-management-vm)), and
+> - for Lessons 03 and 04, a second, small **downstream VM** running its own single-node k3s
+>   (k3s server minimum: 2 cores, 2 GB RAM;
+>   [Lesson 03](03_import_existing_clusters.md#set-up-the-downstream-vm)). Lessons 03 and 04
+>   **cannot** be done with one cluster: Rancher must not import the cluster it runs on.
+>
+> **If you skip the labs**, you miss hands-on time with the Rancher UI, importing a cluster and
+> Fleet multi-cluster GitOps. Lesson 01 and the explanations in Lessons 02-04 still make sense
+> without any VM. **Nothing later depends on this module:** Module 19 uses Flux
+> ([Module 11](../11_gitops/02_flux_install_and_setup.md)), not Rancher or Fleet.
+
 ## Table of Contents
 - [Prerequisites](#prerequisites)
+  - [Set up the management VM](#set-up-the-management-vm)
   - [Resource Sizing Quick Reference](#resource-sizing-quick-reference)
 - [Choosing Rancher Version for Your k3s Cluster](#choosing-rancher-version-for-your-k3s-cluster)
   - [Determine Your k3s Version](#determine-your-k3s-version)
@@ -52,19 +70,49 @@ Before installing Rancher, confirm these components are in place:
 
 Recommended: install Rancher on a **dedicated management cluster** separate from production workloads. This keeps the Rancher blast radius isolated and simplifies version management.
 
-> **Memory warning for the course VM (4 GB RAM).** The upstream Rancher v2.16
+> **Use a separate management VM, not the 4 GB course VM.** The upstream Rancher v2.16
 > [installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements) list **4 vCPUs and 16 GB RAM per node** as the
 > smallest K3s tier ("Small"), and three nodes for production. Upstream gives no smaller lab
-> minimum. Rancher, `rancher-webhook` and Fleet together need well over 1 GB on their own, and the
-> course node already runs kube-prometheus-stack, Flux, Velero and cert-manager from earlier modules.
-> On a 4 GB VM expect OOMKilled or evicted pods, or a node that stops responding. Before you install:
-> - give the VM at least 8 GB RAM if you can (a lab compromise, still far below upstream), **or**
-> - remove what you do not need right now (for example `velero uninstall`, Module 13), and check
->   free memory with `free -m` and `kubectl top nodes`.
->
-> **Remove Rancher again before Module 19.** The end-to-end lab needs the memory. Use
-> [`uninstall-rancher.sh`](labs/uninstall-rancher.sh) (see [Uninstall](#uninstall)); optionally
-> remove Velero too if memory is still tight.
+> minimum. On the course VM, which already runs kube-prometheus-stack, Flux, Velero and
+> cert-manager, Rancher, `rancher-webhook` and Fleet cause OOMKilled or evicted pods, or a node that
+> stops responding. If you installed Rancher there anyway, remove it with
+> [`uninstall-rancher.sh`](labs/uninstall-rancher.sh) (see [Uninstall](#uninstall)) before
+> Module 19.
+
+### Set up the management VM
+
+Every command in Lessons 02-04 runs on this VM unless a step says otherwise.
+
+- **Size:** at least 4 vCPUs and 16 GB RAM (upstream minimum), SSD disk. Upstream gives no disk
+  figure; 40 GB is a practical lab size, not an upstream number.
+- **OS:** Rocky/RHEL 10 with firewalld, like the course VM.
+- **Kubernetes version:** Rancher 2.16 supports Kubernetes 1.35-1.37, and its Helm chart refuses
+  1.38 or newer (`kubeVersion: < 1.38.0-0`). Pin k3s instead of taking the latest release.
+
+Open the ports and install k3s (run ON THE MANAGEMENT VM):
+
+```bash
+# API server, plus HTTP/HTTPS for the Rancher ingress (browser and downstream agents use 443)
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --add-service=http --add-service=https
+# Pod and Service networks, as in Module 02
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --reload
+
+# k3s pinned to a version Rancher 2.16 supports (the course version)
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -
+```
+
+Then set up `kubectl` as in Module 02,
+[Configure kubectl Access, Option C](../02_installation/01_single_node_quickstart.md#configure-kubectl-access),
+and install Helm as in [Module 08](../08_helm/01_helm_basics.md#installing-helm). Check:
+
+```bash
+kubectl get nodes          # one node, Ready, VERSION v1.37.3+k3s1
+helm version --short
+free -h                    # expect about 15 GB total
+```
 
 ### Resource Sizing Quick Reference
 
@@ -76,7 +124,7 @@ Upstream K3s figures for Rancher v2.16 (per node of the management cluster; SSD 
 | Medium | 300 | 3,000 | 8 | 32 GB |
 | Large | 500 | 5,000 | 16 | 64 GB |
 
-Source: [Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements). For this course's single node, use `replicas=1` and treat it as a short-lived lab install.
+Source: [Rancher installation requirements](https://ranchermanager.docs.rancher.com/getting-started/installation-and-upgrade/installation-requirements). For the single-node management VM, use `replicas=1`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -172,7 +220,8 @@ flowchart TD
 If you are using `ingress.tls.source=secret`, create the Secret before running Helm:
 
 ```bash
-kubectl create namespace cattle-system
+# Idempotent: does not fail if the namespace already exists
+kubectl create namespace cattle-system --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl create secret tls tls-rancher-ingress \
   --cert=/path/to/tls.crt \
@@ -251,7 +300,8 @@ The `rancher-stable` channel receives thoroughly tested releases. The `rancher-l
 ### 2. Create the Rancher Namespace
 
 ```bash
-kubectl create namespace cattle-system
+# Idempotent: does not fail if the namespace already exists (for example from the BYO step)
+kubectl create namespace cattle-system --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 ### 3. Install Using Helm
@@ -316,14 +366,13 @@ helm upgrade --install rancher rancher-stable/rancher \
 | Value | Default | Description |
 |-------|---------|-------------|
 | `hostname` | *(required)* | FQDN for Rancher ingress; must resolve to your ingress IP |
-| `bootstrapPassword` | *(required)* | First-login password; Rancher forces a change after use |
+| `bootstrapPassword` | *(empty)* | First-login password; if unset, Rancher generates a random one in the `bootstrap-secret` Secret. Rancher forces a change after use |
 | `replicas` | `3` | Number of Rancher server pods; use `1` for labs |
 | `ingress.tls.source` | `rancher` | TLS certificate source |
 | `privateCA` | `false` | Set `true` if using a private/enterprise CA |
 | `auditLog.enabled` | `false` | Turn on the API audit log |
 | `auditLog.level` | `0` | Audit log detail when enabled (0=metadata only, 1-3=more detail) |
-| `resources.requests.cpu` | `250m` | CPU request per Rancher pod |
-| `resources.requests.memory` | `512Mi` | Memory request per Rancher pod |
+| `resources` | `{}` | Requests and limits for the Rancher pods (none set by default) |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -544,7 +593,7 @@ A single script that drives the entire install flow from preflight through to a 
 
 #### Preflight Checks
 
-The script runs seven checks plus a Kubernetes version check (Rancher 2.16 supports k8s 1.35–1.37; an unsupported version is flagged before anything is installed) before touching anything on the cluster:
+The script runs seven checks plus a Kubernetes version check (Rancher 2.16 supports k8s 1.35–1.37; an unsupported version is flagged before anything is installed) and a resource check (a warning when the node has fewer than 4 vCPUs or about 16 GB RAM, the upstream minimum) before touching anything on the cluster:
 
 | # | Check | Pass | Fail |
 |---|-------|------|------|

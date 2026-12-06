@@ -803,13 +803,13 @@ dramatically cheaper to run while still enabling powerful log queries via LogQL.
 
 ### Installing Loki + Alloy on k3s
 
-> **RAM:** on the 4 GB course node, Loki and Alloy on top of the Module 10 monitoring stack are tight. The values below turn off the chart's memcached caches (the chunks cache alone requests several GB by default) and run one Loki replica.
+> **RAM:** on the 4 GB course node, Loki and Alloy on top of the Module 10 monitoring stack are tight. The values below run Loki as one small pod: they turn off the chart's memcached caches (the chunks cache alone requests several GB by default), the gateway, the canary, the Helm test pod and the rules sidecar, and cap Loki at 1 GiB of RAM with a 5 GiB volume.
 
-Recent Loki charts default to the scalable (read/write/backend) mode and need a `schemaConfig`, so plain `--set` flags are not enough. Write a values file first:
+Loki chart 7.x defaults to the scalable (read/write/backend) mode and refuses to render without a `schemaConfig`, so plain `--set` flags are not enough. Write a values file first (checked with `helm template` against chart 7.7.0):
 
 ```bash
 cat > loki-values.yaml <<'EOF'
-deploymentMode: SingleBinary   # newer charts call this "Monolithic"; SingleBinary is still accepted
+deploymentMode: SingleBinary   # one pod runs every Loki target (chart default: SimpleScalable)
 loki:
   auth_enabled: false
   commonConfig:
@@ -827,6 +827,14 @@ loki:
     type: filesystem
 singleBinary:
   replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  persistence:
+    size: 5Gi              # the course VM has a 20 GB disk
 # No scalable-mode components
 backend:
   replicas: 0
@@ -839,6 +847,17 @@ chunksCache:
   enabled: false
 resultsCache:
   enabled: false
+# Extras a one-node lab does not need. Alloy writes straight to the loki
+# Service on port 3100, so no gateway is needed. The Helm test needs the canary.
+gateway:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+sidecar:
+  rules:
+    enabled: false
 EOF
 ```
 
@@ -857,13 +876,15 @@ kubectl -n monitoring rollout status statefulset/loki --timeout=300s
 
 Install Grafana Alloy after you have written `alloy-values.yaml` in [Alloy Configuration for k3s](#alloy-configuration-for-k3s) below.
 
-> **Note:** Promtail reached end-of-life; Grafana Alloy is the supported collector. Alloy is configured with its own River-style syntax instead of Promtail's YAML. The Loki chart settings above vary between chart majors, so check `helm show values grafana/loki --version 7.7.0` if an option is rejected (see the [monolithic install guide](https://grafana.com/docs/loki/latest/setup/install/helm/install-monolithic/)).
+> **Note:** Promtail reached end-of-life; Grafana Alloy is the supported collector. Alloy is configured with its own River-style syntax instead of Promtail's YAML. The Loki chart settings above vary between chart majors. They match chart 7.7.0; with another chart version, run `helm show values grafana/loki --version VERSION` if an option is rejected (see the [monolithic install guide](https://grafana.com/docs/loki/latest/setup/install/helm/install-monolithic/)).
 
 ### Querying Logs with LogQL
 
 ```bash
-# Port-forward to Loki or use logcli
-kubectl port-forward svc/loki -n monitoring 3100:3100 &
+# Port-forward to Loki in the background (stopped at the end of this block)
+kubectl port-forward svc/loki -n monitoring 3100:3100 >/dev/null &
+PF_PID=$!
+sleep 3
 
 # Install logcli
 LOKI_VERSION=v3.7.11   # newer: https://github.com/grafana/loki/releases
@@ -884,7 +905,10 @@ logcli query '{namespace="my-app", app="my-api"} |= "ERROR"' --since=2h
 logcli query '{namespace="my-app"} | json | level="error"' --since=1h
 
 # Query: metric — log rate per second by namespace
-logcli query 'sum by(namespace) (rate({job="containerd"}[5m]))'
+logcli query 'sum by(namespace) (rate({namespace=~".+"}[5m]))'
+
+# Stop the port-forward
+kill "$PF_PID"
 ```
 
 ### Alloy Configuration for k3s
