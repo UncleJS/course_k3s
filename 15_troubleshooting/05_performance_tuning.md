@@ -569,15 +569,22 @@ Go's `pprof` profiler can identify CPU and memory bottlenecks.
 
 ### Accessing pprof on k3s Components
 
+In k3s the API server is not a pod: it runs inside the k3s server process. k3s has an experimental flag that serves pprof on the supervisor port (6443). It is not meant for production and it restarts k3s, so the block does nothing until you set `ENABLE_PPROF=yes` in its first line; remove the drop-in when you are done (block below).
+
 ```bash
-# In k3s the API server is not a pod: it runs inside the k3s server process.
-# k3s has an experimental flag that serves pprof on the supervisor port (6443).
-# Not recommended for production; remove the drop-in when you are done.
+( ENABLE_PPROF=REPLACE_ME   # set to yes to turn on pprof (restarts k3s)
+[ "$ENABLE_PPROF" = yes ] || { echo "Skipped: set ENABLE_PPROF=yes"; exit 0; }
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 sudo tee /etc/rancher/k3s/config.yaml.d/90-pprof.yaml > /dev/null <<'EOF'
 enable-pprof: true
 EOF
 sudo systemctl restart k3s
+)
+```
+
+Collect profiles on the server node. The files are analysed with `go tool pprof`, which needs a Go toolchain: the course node has none, so copy the files to a machine with Go.
+
+```bash
 
 # Collect profiles on the server node, using the admin client cert
 TLS=/var/lib/rancher/k3s/server/tls
@@ -587,18 +594,28 @@ PPROF="https://127.0.0.1:6443/debug/pprof"
 sudo curl -s --cacert "$TLS/server-ca.crt" \
   --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
   "$PPROF/profile?seconds=30" -o cpu.pprof
-go tool pprof cpu.pprof
+# On a machine with Go: go tool pprof cpu.pprof
 
 # Heap memory profile
 sudo curl -s --cacert "$TLS/server-ca.crt" \
   --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
   "$PPROF/heap" -o heap.pprof
-go tool pprof heap.pprof
+# On a machine with Go: go tool pprof heap.pprof
 
 # Goroutine dump
 sudo curl -s --cacert "$TLS/server-ca.crt" \
   --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
   "$PPROF/goroutine?debug=1" | head -50
+```
+
+When you are done, turn pprof off again:
+
+```bash
+( sudo test -f /etc/rancher/k3s/config.yaml.d/90-pprof.yaml || { echo "pprof is not enabled: nothing to undo"; exit 0; }
+sudo rm -f /etc/rancher/k3s/config.yaml.d/90-pprof.yaml
+sudo systemctl restart k3s
+)
+sudo rm -f cpu.pprof heap.pprof
 ```
 
 ### Profiling Your Own Go Applications
