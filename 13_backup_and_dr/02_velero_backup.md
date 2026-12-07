@@ -316,14 +316,20 @@ For on-premises k3s clusters without cloud storage, SeaweedFS (Apache-2.0) is a 
 The manifest below is a single-pod lab deployment. For production use the official chart (`helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm`, chart `seaweedfs` version 4.56.0) and its distributed topology.
 
 ```bash
-kubectl create namespace seaweedfs
+kubectl create namespace seaweedfs --dry-run=client -o yaml | kubectl apply -f -
 
-# S3 identity (access key pair) for Velero. Generated here; keep them for the Velero install below.
+# S3 identity (access key pair) for Velero. A re-run reuses the key already stored in
+# the seaweedfs-s3-config Secret, so SeaweedFS and Velero keep the same one; a new key
+# is generated only the first time.
 export S3_ACCESS_KEY=velero-access
-export S3_SECRET_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
+export S3_SECRET_KEY="$(kubectl -n seaweedfs get secret seaweedfs-s3-config \
+  -o jsonpath='{.data.s3\.json}' 2>/dev/null | base64 -d \
+  | sed -n 's/.*"secretKey":"\([^"]*\)".*/\1/p')"
+[ -n "$S3_SECRET_KEY" ] || export S3_SECRET_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
 
 kubectl -n seaweedfs create secret generic seaweedfs-s3-config \
-  --from-literal=s3.json="{\"identities\":[{\"name\":\"velero\",\"credentials\":[{\"accessKey\":\"${S3_ACCESS_KEY}\",\"secretKey\":\"${S3_SECRET_KEY}\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\",\"Tagging\"]}]}"
+  --from-literal=s3.json="{\"identities\":[{\"name\":\"velero\",\"credentials\":[{\"accessKey\":\"${S3_ACCESS_KEY}\",\"secretKey\":\"${S3_SECRET_KEY}\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\",\"Tagging\"]}]}" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl apply -f - <<'EOF'
 apiVersion: v1
@@ -403,13 +409,16 @@ kubectl rollout status deployment/seaweedfs -n seaweedfs
 kubectl -n seaweedfs create secret generic s3-client \
   --from-literal=AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY}" \
   --from-literal=AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY}" \
-  --from-literal=AWS_DEFAULT_REGION=us-east-1
+  --from-literal=AWS_DEFAULT_REGION=us-east-1 \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-# Create the velero bucket with a one-off AWS CLI pod
-kubectl run s3-setup --rm -it --restart=Never -n seaweedfs \
+# Create the velero bucket with a one-off AWS CLI pod (skipped if it already exists)
+kubectl run s3-setup --rm --attach --restart=Never -n seaweedfs \
   --image=amazon/aws-cli:2.43.3 \
-  --overrides='{"spec":{"containers":[{"name":"s3-setup","image":"amazon/aws-cli:2.43.3","stdin":true,"tty":true,"envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
-  --command -- aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3 mb s3://velero-backups
+  --overrides='{"spec":{"containers":[{"name":"s3-setup","image":"amazon/aws-cli:2.43.3","envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
+  --command -- sh -c 'aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api head-bucket --bucket velero-backups 2>/dev/null \
+    && echo "bucket velero-backups exists" \
+    || aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3 mb s3://velero-backups'
 ```
 
 ### Install Velero via CLI (Recommended for k3s)
@@ -417,6 +426,10 @@ kubectl run s3-setup --rm -it --restart=Never -n seaweedfs \
 Choose ONE install path: this CLI install, or the [Helm install](#install-via-helm-infrastructure-as-code) below. Running both makes the second one collide with the first.
 
 ```bash
+# Read the S3 keys back from the s3-client Secret (works in a new shell too)
+S3_ACCESS_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_ACCESS_KEY_ID}' | base64 -d)
+S3_SECRET_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d)
+
 # Write credentials to a temp file (delete immediately after install)
 (umask 077; cat > /tmp/velero-credentials) <<EOF
 [default]
@@ -456,6 +469,10 @@ Choose ONE: use this path only if you did **not** run the CLI install above.
 ```bash
 helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts
 helm repo update
+
+# Read the S3 keys back from the s3-client Secret (works in a new shell too)
+S3_ACCESS_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_ACCESS_KEY_ID}' | base64 -d)
+S3_SECRET_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d)
 
 # Create namespace and credentials secret first
 kubectl create namespace velero
