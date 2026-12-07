@@ -443,8 +443,8 @@ kubectl top nodes   # doesn't show disk, only CPU/memory
 
 # For disk monitoring, you need a DaemonSet (node-exporter) or
 # check the node directly:
-df -h /var/lib/rancher/k3s/storage/
-du -sh /var/lib/rancher/k3s/storage/*/
+sudo df -h /var/lib/rancher/k3s/storage/
+sudo sh -c 'du -sh /var/lib/rancher/k3s/storage/*/'   # the folder is root-only
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
