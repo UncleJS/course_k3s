@@ -325,6 +325,12 @@ kubectl get storageclass   # local-path (default) and longhorn
 > **Multi-node only.** The plain manifest has no single-node settings: its `longhorn` StorageClass keeps **3 replicas** (volumes stay `Degraded` on one node), and it is marked as a **second default** StorageClass next to `local-path`. Use Method 1 on the course VM.
 
 ```bash
+(
+METHOD=REPLACE_ME   # set to 2 to install with the plain manifest (3+ node clusters only)
+[ "$METHOD" = 2 ] || { echo "Skipped: set METHOD=2"; exit 0; }
+[ "$(kubectl get nodes --no-headers | wc -l)" -ge 3 ] || { echo "Fewer than 3 nodes: use Method 1"; exit 1; }
+! kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . \
+  || { echo "Longhorn is already installed with Helm (Method 1 or 3): not applying the manifest over it"; exit 1; }
 kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 
 # Wait for the manager (a DaemonSet: one pod per node)
@@ -338,6 +344,7 @@ kubectl -n longhorn-system get configmap longhorn-storageclass -o yaml \
 kubectl patch storageclass longhorn \
   -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
 kubectl get storageclass
+)
 ```
 
 ### Method 3: k3s HelmChart CRD (auto-deploy)
@@ -345,6 +352,12 @@ kubectl get storageclass
 k3s's built-in Helm controller installs the chart for you, so you do not need the `helm` CLI. This uses the same single-node values as Method 1. Apply it with `kubectl` (instead of dropping it into `/var/lib/rancher/k3s/server/manifests/`), so that removing it later is a normal `kubectl delete`:
 
 ```bash
+(
+METHOD=REPLACE_ME   # set to 3 to install with the k3s HelmChart CRD instead of Method 1
+[ "$METHOD" = 3 ] || { echo "Skipped: set METHOD=3"; exit 0; }
+kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 \
+  || ! kubectl get ns longhorn-system >/dev/null 2>&1 \
+  || { echo "Longhorn is already installed another way (Method 1 or 2): not installing it twice"; exit 1; }
 kubectl apply -f - <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
@@ -368,6 +381,7 @@ EOF
 # The helm-install job runs first, then the Longhorn pods start
 kubectl wait --for=condition=complete job/helm-install-longhorn -n kube-system --timeout=600s
 kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=600s
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
