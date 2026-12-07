@@ -683,9 +683,9 @@ sequenceDiagram
     K3S-->>Op: all workloads healthy
 ```
 
-**Step-by-step procedure:**
+**Step-by-step procedure (explanation only):** this runbook is for new machines after a real total loss, so it is shown as text. Do not paste it on your course node: step 2 reinstalls k3s over the running server, step 3 resets the datastore, step 4 rewrites the service to join a `server-1` that does not exist, and step 9 deletes `my-app`. To practise a restore onto a fresh cluster, use the [Lesson 02 DR drill](02_velero_backup.md#step-by-step-dr-drill) on a throwaway VM.
 
-```bash
+```text
 # 1. Provision new infrastructure (same VM specs, same hostnames if possible)
 # Use Terraform/Ansible — this is why IaC matters
 
