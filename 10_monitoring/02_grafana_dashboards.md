@@ -79,11 +79,13 @@ kubectl get secret -n monitoring kube-prometheus-stack-grafana \
 
 ### NodePort access (useful for remote clusters)
 
-If you enabled NodePort in your values file (port 30300), access via:
+The lab values (`labs/prometheus-values.yaml`) expose Grafana as a NodePort on 30300, so from another machine open:
 
-```
+```text
 http://<node-ip>:30300
 ```
+
+firewalld usually lets NodePort traffic through without a rule (see [Module 02](../02_installation/01_single_node_quickstart.md) and [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If the page doesn't load, open the port: `sudo firewall-cmd --permanent --add-port=30300/tcp && sudo firewall-cmd --reload`. A NodePort is reachable from every network the node is on, so on a shared network use the port-forward instead.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

@@ -92,7 +92,7 @@ sudo ufw allow from 10.42.0.0/16 to any
 sudo ufw allow from 10.43.0.0/16 to any
 ```
 
-> If you change `--cluster-cidr` or `--service-cidr`, change these rules to match. To reach NodePort services (30000-32767/tcp) from other machines, also open that range (`sudo firewall-cmd --permanent --add-port=30000-32767/tcp && sudo firewall-cmd --reload`). Multi-node ports are covered in [Module 06](../06_multi_node_cluster/01_adding_agent_nodes.md).
+> If you change `--cluster-cidr` or `--service-cidr`, change these rules to match. NodePort services (30000-32767/tcp) are usually reachable from other machines without a rule, because firewalld accepts traffic that kube-proxy has already DNAT'd (see [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If another machine can't reach a NodePort on your node, open the range: `sudo firewall-cmd --permanent --add-port=30000-32767/tcp && sudo firewall-cmd --reload`. Multi-node ports are covered in [Module 06](../06_multi_node_cluster/01_adding_agent_nodes.md).
 
 ### Supported Operating Systems
 
