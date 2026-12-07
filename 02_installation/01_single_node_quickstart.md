@@ -659,10 +659,10 @@ Let's deploy nginx to verify the cluster works end-to-end:
 
 ```bash
 # Create a simple nginx deployment
-kubectl create deployment nginx --image=nginx:1.30-alpine
+kubectl create deployment nginx --image=nginx:1.30-alpine --dry-run=client -o yaml | kubectl apply -f -
 
 # Expose it
-kubectl expose deployment nginx --port=80 --type=NodePort
+kubectl expose deployment nginx --port=80 --type=NodePort --dry-run=client -o yaml | kubectl apply -f -
 
 # Wait for the pod to come up
 kubectl rollout status deployment/nginx --timeout=120s
