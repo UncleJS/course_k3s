@@ -650,8 +650,14 @@ kubectl run -it --rm dnstest --image=registry.k8s.io/e2e-test-images/agnhost:2.6
 ### Clean up
 
 ```bash
-kubectl delete deployment echo
-kubectl delete svc echo-clusterip echo-nodeport echo-lb echo-headless
+kubectl delete deployment echo --ignore-not-found
+kubectl delete svc echo-clusterip echo-nodeport echo-lb echo-headless --ignore-not-found
+
+# Also remove the services and the demo Deployment applied from labs/ earlier in this lesson.
+# This frees NodePort 30080, which the Argo CD install in Module 11 needs.
+kubectl delete svc demo-clusterip demo-nodeport my-app-lb --ignore-not-found
+kubectl delete deployment demo --ignore-not-found
+rm -f my-app-lb.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
