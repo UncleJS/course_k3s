@@ -264,17 +264,30 @@ ip link show flannel.1 | grep mtu
 ping -c3 -M do -s 1400 "${POD_IP}"  # 1400 bytes + 28 header = 1428
 ```
 
-**Fix:** flannel takes its MTU from the interface it uses (minus 50 for VXLAN). Point flannel at the right NIC with a config drop-in, then restart k3s (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it in the host network configuration first. Run this only if you diagnosed an MTU problem: it restarts k3s. Rocky/RHEL names NICs `ens*`/`enp*`, not `eth0`, so the block uses the interface of the default route.
+**Fix:** flannel takes its MTU from the interface it uses (minus 50 for VXLAN). Point flannel at the right NIC with a config drop-in, then restart k3s (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it in the host network configuration first. Run this only if you diagnosed an MTU problem: it restarts k3s. Rocky/RHEL names NICs `ens*`/`enp*`, not `eth0`, so the block uses the interface of the default route. It does nothing until you set `FIX_MTU=yes` in its first line, and it only sets the interface: the flannel backend you chose in Module 02 stays as it is.
 
 ```bash
+( FIX_MTU=REPLACE_ME   # set to yes only if you diagnosed an MTU problem (restarts k3s)
+[ "$FIX_MTU" = yes ] || { echo "Skipped: set FIX_MTU=yes"; exit 0; }
 IFACE=$(ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
 echo "Using interface: ${IFACE:-NONE}"
-[ -n "$IFACE" ] && ip link show "$IFACE" >/dev/null && {
-  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-  printf 'flannel-iface: %s\nflannel-backend: vxlan\n' "$IFACE" | \
-    sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
-  sudo systemctl restart k3s
-}
+[ -n "$IFACE" ] && ip link show "$IFACE" >/dev/null || { echo "no default-route interface found: nothing changed"; exit 0; }
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+printf 'flannel-iface: %s\n' "$IFACE" | \
+  sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
+sudo systemctl restart k3s
+)
+```
+
+To undo it, remove the drop-in and restart k3s:
+
+```bash
+( FIX_MTU=REPLACE_ME   # set to yes to remove the 60-flannel.yaml drop-in (restarts k3s)
+[ "$FIX_MTU" = yes ] || { echo "Skipped: set FIX_MTU=yes"; exit 0; }
+sudo test -f /etc/rancher/k3s/config.yaml.d/60-flannel.yaml || { echo "no 60-flannel.yaml drop-in: nothing to undo"; exit 0; }
+sudo rm -f /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
+sudo systemctl restart k3s
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
