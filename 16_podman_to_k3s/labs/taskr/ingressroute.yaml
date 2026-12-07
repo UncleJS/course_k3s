@@ -1,0 +1,38 @@
+# ingressroute.yaml: Module 16, Lesson 04
+# Traefik IngressRoute (replaces Caddy) plus the cert-manager Certificate
+# that issues its taskr-tls Secret from the lab-ca ClusterIssuer (Module 07).
+# taskr.example.com is a placeholder: test with curl -k --resolve, or
+# change it to a name that resolves to your node.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: taskr-web
+  namespace: taskr
+  labels:
+    app.kubernetes.io/part-of: taskr
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`taskr.example.com`)
+      kind: Rule
+      services:
+        - name: web
+          port: 80
+  tls:
+    secretName: taskr-tls   # Secret issued by the Certificate below
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: taskr-tls
+  namespace: taskr
+  labels:
+    app.kubernetes.io/part-of: taskr
+spec:
+  secretName: taskr-tls
+  dnsNames:
+    - taskr.example.com
+  issuerRef:
+    name: lab-ca            # ClusterIssuer from Module 07
+    kind: ClusterIssuer

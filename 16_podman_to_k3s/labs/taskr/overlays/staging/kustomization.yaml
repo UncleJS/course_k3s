@@ -1,0 +1,9 @@
+# overlays/staging/kustomization.yaml: Module 16, Lesson 04
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: taskr-staging
+resources:
+  - ../..
+replicas:
+  - name: web
+    count: 1

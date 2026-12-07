@@ -1,0 +1,7 @@
+# namespace.yaml: Module 16, Lesson 04
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: taskr
+  labels:
+    app.kubernetes.io/part-of: taskr

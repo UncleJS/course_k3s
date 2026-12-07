@@ -1,0 +1,73 @@
+# web-deployment.yaml: Module 16, Lesson 04
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: taskr
+  labels:
+    app: web
+    app.kubernetes.io/part-of: taskr
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      # podinfo is public. For a private image, add a pull secret:
+      # imagePullSecrets:
+      #   - name: ghcr-creds
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100          # the "app" user in the podinfo image
+        runAsGroup: 101
+      initContainers:
+        # Wait for redis (podinfo's data store) before starting the web pod
+        - name: wait-for-redis
+          image: docker.io/library/busybox:1.38
+          command:
+            - sh
+            - -c
+            - |
+              until nc -z redis 6379; do
+                echo "Waiting for redis..."; sleep 2
+              done
+      containers:
+        - name: web
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
+          ports:
+            - containerPort: 9898
+          env:
+            - name: PODINFO_PORT
+              value: "9898"
+            - name: PODINFO_UI_MESSAGE
+              value: "taskr on k3s"
+            - name: PODINFO_CACHE_SERVER   # was cache:6379 in Compose
+              valueFrom:
+                secretKeyRef:
+                  name: taskr-secrets
+                  key: redis-url
+            # Your own app would also read DATABASE_URL and SESSION_SECRET
+            # from taskr-secrets here. podinfo does not use them.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9898
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9898
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
