@@ -202,10 +202,15 @@ kubectl -n flux-system get deploy
 # source-controller             1/1
 ```
 
-With the optional `flux` CLI. Install it first if you do not have it (the [upstream script](https://fluxcd.io/flux/installation/#install-the-flux-cli) puts it in `/usr/local/bin`):
+With the optional `flux` CLI. Install it first if you do not have it (from the checksummed release tarball, into `/usr/local/bin`, as in [Module 11](../11_gitops/02_flux_install_and_setup.md#lab)):
 
 ```bash
-command -v flux >/dev/null || curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash   # matches the controllers
+command -v flux >/dev/null || ( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )   # matches the controllers
 flux check
 # ✔ all checks passed
 ```

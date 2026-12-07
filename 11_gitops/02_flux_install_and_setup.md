@@ -254,9 +254,14 @@ The Flux CLI (`flux`) is used to bootstrap Flux into your cluster and interact w
 ### Linux / macOS
 
 ```bash
-# Official install script, pinned to a version (find newer ones at
-# https://github.com/fluxcd/flux2/releases)
-curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
+# Release tarball, pinned to a version and checked against the release
+# checksums (find newer ones at https://github.com/fluxcd/flux2/releases)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )
 
 # Verify
 flux --version
@@ -693,8 +698,14 @@ flux uninstall --namespace=flux-system --silent
 ```bash
 cd ~/course_k3s/11_gitops   # the lab files are in labs/
 
-# 1. Install the Flux CLI
-curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
+# 1. Install the Flux CLI from the release tarball, checked against its checksum
+command -v flux >/dev/null || (
+  cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )
 flux --version
 
 # 2. Pre-flight check
