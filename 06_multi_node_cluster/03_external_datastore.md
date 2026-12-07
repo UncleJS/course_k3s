@@ -240,8 +240,8 @@ sudo chmod 600 /etc/rancher/k3s/config.yaml
 curl -sfL https://get.k3s.io | sh -
 )
 
-# Verify the kine table was created
-mysql -h 192.168.1.50 -u k3s -p k3s -e "SHOW TABLES;"   # asks for the password
+# Verify the kine table was created (on that VM, with your DB host; asks for the password)
+# mysql -h 192.168.1.50 -u k3s -p k3s -e "SHOW TABLES;"
 # +-------------------+
 # | Tables_in_k3s     |
 # +-------------------+
