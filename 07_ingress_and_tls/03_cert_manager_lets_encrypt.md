@@ -82,15 +82,17 @@ kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/
 **Method 2 (choose ONE): Helm (recommended for production).** Helm is installed in [Module 08](../08_helm/01_helm_basics.md), so skip this method for now unless you already have it.
 
 ```bash
-helm repo add jetstack https://charts.jetstack.io
-helm repo update
+( CERT_MANAGER_HELM=REPLACE_ME   # set to yes only on a cluster where you did NOT run Method 1
+[ "$CERT_MANAGER_HELM" = yes ] || { echo "Skipped: set CERT_MANAGER_HELM=yes to install with Helm"; exit 0; }
+helm repo add jetstack https://charts.jetstack.io --force-update
 
-helm install cert-manager jetstack/cert-manager \
+helm upgrade --install cert-manager jetstack/cert-manager \
   --namespace cert-manager \
   --create-namespace \
   --version v1.21.3 \
   --set crds.enabled=true \
   --set global.leaderElection.namespace=cert-manager
+)
 ```
 
 Then, whichever method you used:
