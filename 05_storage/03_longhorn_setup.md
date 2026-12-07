@@ -504,10 +504,30 @@ allowVolumeExpansion: true       # ← Longhorn supports volume expansion!
 ```bash
 # Via UI: Volume → Create Snapshot
 # Via kubectl, for the longhorn-data PVC above. The Longhorn volume is named
-# after the PV, and it must be attached (used by a running pod) to snapshot.
+# after the PV, and Longhorn only snapshots an attached volume, so a small pod
+# mounts it first (deleted in Lab Cleanup).
 (
 VOL="$(kubectl get pvc longhorn-data -o jsonpath='{.spec.volumeName}')"
 [ -n "$VOL" ] || { echo "PVC longhorn-data not found or not bound: create it first"; exit 1; }
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: longhorn-data-user
+spec:
+  containers:
+  - name: sh
+    image: docker.io/library/busybox:1.38
+    command: ["sh", "-c", "date -u > /data/hello.txt && sleep 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: /data
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: longhorn-data
+EOF
+kubectl wait --for=condition=Ready pod/longhorn-data-user --timeout=180s || exit 1
 kubectl apply -f - <<EOF
 apiVersion: longhorn.io/v1beta2
 kind: Snapshot
@@ -623,7 +643,7 @@ kubectl get pvc -A -o json \
   | jq -r '.items[] | select((.spec.storageClassName // "") | startswith("longhorn")) | "\(.metadata.namespace) \(.metadata.name)"'
 ```
 
-Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
+Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pod longhorn-data-user --ignore-not-found` and `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
 
 ```bash
 kubectl get volumes.longhorn.io -n longhorn-system   # expect: No resources found
