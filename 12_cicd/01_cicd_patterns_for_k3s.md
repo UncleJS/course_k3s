@@ -152,13 +152,14 @@ helm upgrade --install my-app ./charts/my-app \
 The CI pipeline updates an image tag in the Git repository. The GitOps agent (Flux/ArgoCD) does the actual deployment.
 
 ```bash
-# After pushing the image
+( # After pushing the image
 NEW_TAG="ghcr.io/my-org/my-app:$GIT_SHA"
 
 # Update the image tag in the kustomize overlay
 # (uses kustomize CLI or sed/yq to update the file)
 # (kustomize edit works on the kustomization.yaml in the current directory)
-cd infra-repo/overlays/production
+# Stop here if the directory is missing, so git never commits in another checkout
+cd infra-repo/overlays/production || { echo "infra-repo/overlays/production not found: nothing committed"; exit 0; }
 kustomize edit set image my-app=$NEW_TAG
 # OR: yq -i ".images[0].newTag = \"$GIT_SHA\"" kustomization.yaml
 
@@ -167,6 +168,7 @@ git commit -m "chore: update my-app to $GIT_SHA"
 git push
 
 # The GitOps agent detects the commit and deploys automatically
+)
 ```
 
 **Pros:** Full GitOps benefits, pipeline has no cluster access.
