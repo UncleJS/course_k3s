@@ -158,13 +158,13 @@ spec:
 ```
 
 ```bash
-# Put your real email address into the lab file first
+# Create the issuers with your real email address
 LE_EMAIL="REPLACE_ME"
 if [ "$LE_EMAIL" = REPLACE_ME ]; then
   echo "set LE_EMAIL first"
 else
-  sed -i "s/you@example.com/$LE_EMAIL/g" labs/cert-manager-issuer.yaml
-  kubectl apply -f labs/cert-manager-issuer.yaml
+  # The address goes into the applied copy only; the lab file stays unchanged
+  sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
 fi
 
 # Verify
@@ -565,13 +565,13 @@ curl -v --resolve myapp.example.com:443:"$NODE_IP" --cacert lab-ca.crt \
 **Path B (choose ONE): Let's Encrypt.** Only if you own a real domain whose DNS points at a public IP of this node, with port 80 reachable from the internet. Replace `myapp.example.com` in `labs/ingressroute-tls.yaml` with that domain first.
 
 ```bash
-# Put your real email address into the issuer file, then create the issuers
+# Create the issuers with your real email address
 LE_EMAIL="REPLACE_ME"
 if [ "$LE_EMAIL" = REPLACE_ME ]; then
   echo "set LE_EMAIL first"
 else
-  sed -i "s/you@example.com/$LE_EMAIL/g" labs/cert-manager-issuer.yaml
-  kubectl apply -f labs/cert-manager-issuer.yaml
+  # The address goes into the applied copy only; the lab file stays unchanged
+  sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
 fi
 
 # Deploy app with TLS IngressRoute
