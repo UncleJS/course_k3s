@@ -324,14 +324,18 @@ If you want to keep data even after PVC deletion, you have two options:
 
 ### Change the default storage path
 
-> **k3s re-applies its packaged manifests on every start.** The `local-path-config` ConfigMap comes from `/var/lib/rancher/k3s/server/manifests/local-storage.yaml`, so a `kubectl edit` is reverted the next time k3s restarts. To change only the default path, use the k3s flag instead:
+> **k3s re-applies its packaged manifests on every start.** The `local-path-config` ConfigMap comes from `/var/lib/rancher/k3s/server/manifests/local-storage.yaml`, so a `kubectl edit` is reverted the next time k3s restarts. To change only the default path, use the k3s flag instead. **Explanation only:** this moves every new volume of the cluster, so don't run it on the course node. On an SELinux host, give the new folder the same label as the default path first:
 >
-> ```bash
+> ```text
 > # On each server node
+> sudo mkdir -p /var/k3s-storage
+> sudo semanage fcontext -a -e /var/lib/rancher/k3s/storage /var/k3s-storage
+> sudo restorecon -R /var/k3s-storage
 > sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 > echo 'default-local-storage-path: "/var/k3s-storage"' | \
 >   sudo tee /etc/rancher/k3s/config.yaml.d/50-storage.yaml
 > sudo systemctl restart k3s
+> # Undo: sudo rm /etc/rancher/k3s/config.yaml.d/50-storage.yaml; sudo systemctl restart k3s
 > ```
 >
 > For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The `kubectl edit` steps below show what the config looks like, but they do not survive a restart on their own.
