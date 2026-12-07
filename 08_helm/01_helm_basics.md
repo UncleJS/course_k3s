@@ -193,7 +193,7 @@ helm show readme podinfo/podinfo
 
 ## Installing a Chart
 
-The blocks below are **alternative forms of the same install: choose ONE** to run. They all use the release name `my-podinfo`, so a second `helm install my-podinfo` in the same namespace fails with `cannot re-use a name that is still in use`. To try another form, first run `helm uninstall my-podinfo` (add `-n web` for the namespaced one).
+The blocks below are **alternative forms of the same install: choose ONE** to run. They all use the release name `my-podinfo`, so a second `helm install my-podinfo` in the same namespace fails with `cannot re-use a name that is still in use`. To try another form, first run `helm uninstall my-podinfo` (add `-n web` for the namespaced one). The basic install runs as pasted; the other forms are commented out, so remove the `#` from the one you want to try.
 
 Basic install (choose ONE). Release name `my-podinfo`; use `--generate-name` for a random name:
 
@@ -204,24 +204,24 @@ helm install my-podinfo podinfo/podinfo
 In a specific namespace, created if needed (choose ONE):
 
 ```bash
-helm install my-podinfo podinfo/podinfo \
-  --namespace web \
-  --create-namespace
+# helm install my-podinfo podinfo/podinfo \
+#   --namespace web \
+#   --create-namespace
 ```
 
 A specific chart version (choose ONE):
 
 ```bash
-helm install my-podinfo podinfo/podinfo \
-  --version 6.17.0
+# helm install my-podinfo podinfo/podinfo \
+#   --version 6.17.0
 ```
 
 Custom values via `--set` (choose ONE):
 
 ```bash
-helm install my-podinfo podinfo/podinfo \
-  --set service.type=NodePort \
-  --set replicaCount=3
+# helm install my-podinfo podinfo/podinfo \
+#   --set service.type=NodePort \
+#   --set replicaCount=3
 ```
 
 Custom values from a file (choose ONE). The block writes a small values file first; [Helm Values](#helm-values) explains the format:
@@ -230,8 +230,8 @@ Custom values from a file (choose ONE). The block writes a small values file fir
 cat > my-values.yaml <<'EOF'
 replicaCount: 2
 EOF
-helm install my-podinfo podinfo/podinfo \
-  --values my-values.yaml
+# helm install my-podinfo podinfo/podinfo \
+#   --values my-values.yaml
 ```
 
 A dry-run is safe to run at any time, because it only previews the manifests and installs nothing:
@@ -359,8 +359,8 @@ Helm stores each release as a Kubernetes `Secret` in the same namespace as the r
 # Uninstall (removes all Kubernetes resources)
 helm uninstall my-podinfo
 
-# Keep history for potential rollback tracking
-helm uninstall my-podinfo --keep-history
+# Alternative: keep history for potential rollback tracking
+# helm uninstall my-podinfo --keep-history
 
 # Uninstall from a specific namespace
 helm uninstall my-podinfo --namespace web
