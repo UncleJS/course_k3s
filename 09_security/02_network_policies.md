@@ -1179,9 +1179,11 @@ flowchart TD
 # Apply all demo resources. The manifest creates nginx (unprivileged, port 8080),
 # a busybox client, and the policies deny-all, allow-dns, allow-internal
 # (ingress to nginx) and allow-client-egress (egress from the client).
+cd ~/course_k3s/09_security
 kubectl apply -f labs/network-policy-deny-all.yaml
 
-# Verify the pods are running
+# Wait until both deployments are ready (the images may still be pulling)
+kubectl wait --for=condition=Available deploy --all -n netpol-demo --timeout=120s
 kubectl get pods -n netpol-demo
 
 # Test 1: DNS works (allow-dns is active)
@@ -1210,7 +1212,7 @@ kubectl exec -n netpol-demo deploy/client -- \
 kubectl get networkpolicy -n netpol-demo
 
 # Clean up
-kubectl delete namespace netpol-demo
+kubectl delete namespace netpol-demo --ignore-not-found
 ```
 
 See [`labs/network-policy-deny-all.yaml`](labs/network-policy-deny-all.yaml) for the full manifest.
