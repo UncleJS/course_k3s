@@ -550,14 +550,21 @@ flowchart LR
 
 ### Quick example with Vault
 
+ESO is optional here: the example needs a real Vault, and the course node has no spare memory for it. The block only runs if you set `INSTALL_ESO=yes`.
+
 ```bash
-# Install ESO
-helm repo add external-secrets https://charts.external-secrets.io
-helm install external-secrets external-secrets/external-secrets \
+( INSTALL_ESO=REPLACE_ME   # set to yes to install ESO (needs Helm, Module 08)
+[ "$INSTALL_ESO" = yes ] || { echo "Skipped: set INSTALL_ESO=yes"; exit 0; }
+helm repo add external-secrets https://charts.external-secrets.io --force-update
+helm upgrade --install external-secrets external-secrets/external-secrets \
   --version 2.15.0 \
   --namespace external-secrets \
-  --create-namespace
+  --create-namespace \
+  --wait --timeout 300s
+)
 ```
+
+To remove it again: `helm uninstall external-secrets -n external-secrets --ignore-not-found; kubectl delete namespace external-secrets --ignore-not-found`.
 
 ```yaml
 # SecretStore — how to authenticate to Vault
