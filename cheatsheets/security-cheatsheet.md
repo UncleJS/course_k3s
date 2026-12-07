@@ -407,29 +407,35 @@ trivy image --exit-code 1 --severity HIGH,CRITICAL myapp:1.0.0
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 kubectl wait --for=condition=complete job/kube-bench --timeout=300s
 kubectl logs job/kube-bench
-
-# k3s: use the native k3s benchmark (binary install; full path because of sudo's secure_path)
-sudo /usr/local/bin/kube-bench --benchmark k3s-cis-1.11
+kubectl delete job kube-bench --ignore-not-found
 
 # Run specific checks
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job-master.yaml
 kubectl wait --for=condition=complete job/kube-bench-master --timeout=300s
 kubectl logs job/kube-bench-master
+kubectl delete job kube-bench-master --ignore-not-found
 
-# Run locally (must be on cluster node)
-kube-bench run --targets node
-kube-bench run --targets master
-kube-bench run --targets etcd
+# Local runs (on a cluster node) use the release tarball extracted into
+# ~/kube-bench, as in Module 09 Lesson 05: the binary plus its cfg/ directory
+kb() { sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml "$@"; }
+
+# k3s: use the native k3s benchmark
+kb --benchmark k3s-cis-1.11
+
+# Run one target at a time
+kb run --benchmark k3s-cis-1.11 --targets node
+kb run --benchmark k3s-cis-1.11 --targets master
+kb run --benchmark k3s-cis-1.11 --targets etcd
 
 # Check specific CIS section
-kube-bench run --check 4.2.1
+kb run --benchmark k3s-cis-1.11 --check 4.2.1
 
 # Output as JSON
 # needs jq on the host: sudo dnf install -y jq
-kube-bench run --json | jq '.Controls[].tests[].results[]|select(.status=="FAIL")'
+kb run --benchmark k3s-cis-1.11 --json | jq '.Controls[].tests[].results[]|select(.status=="FAIL")'
 
 # Remediation report only
-kube-bench run --targets master 2>&1 | grep -A3 '\[FAIL\]'
+kb run --benchmark k3s-cis-1.11 --targets master 2>&1 | grep -A3 '\[FAIL\]'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
