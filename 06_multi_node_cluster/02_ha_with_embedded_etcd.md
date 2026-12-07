@@ -282,11 +282,16 @@ k3s-api.example.com.   300   IN   A   192.168.1.12
 # Which nodes run an etcd member (from your workstation)
 kubectl get nodes -l node-role.kubernetes.io/etcd=true
 
-# etcdctl is NOT shipped with k3s. Install it once on a server node:
-ETCD_VER=v3.6.17
-curl -sSfL "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-amd64.tar.gz" | \
-  tar -xz -C /tmp
-sudo install -m 0755 "/tmp/etcd-${ETCD_VER}-linux-amd64/etcdctl" /usr/local/bin/etcdctl
+# etcdctl is NOT shipped with k3s. Install it once on a server node that runs embedded etcd
+# (the course node uses SQLite: there is no etcd to talk to, so this is skipped)
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "No embedded etcd on this host: skipped"; exit 0; }
+  ETCD_VER=v3.6.17
+  cd "$(mktemp -d)" &&
+  curl -fsSLO "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-amd64.tar.gz" &&
+  curl -fsSLO "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/SHA256SUMS" &&
+  grep " etcd-${ETCD_VER}-linux-amd64.tar.gz\$" SHA256SUMS | sha256sum -c - &&
+  tar -xzf "etcd-${ETCD_VER}-linux-amd64.tar.gz" &&
+  sudo install -m 0755 "etcd-${ETCD_VER}-linux-amd64/etcdctl" /usr/local/bin/etcdctl )
 
 # The etcd client certs are readable by root only, so run etcdctl with sudo
 etcdctl_k3s() {
@@ -297,9 +302,11 @@ etcdctl_k3s() {
     --endpoints=https://127.0.0.1:2379 "$@"
 }
 
-etcdctl_k3s member list --write-out=table
-etcdctl_k3s endpoint health --cluster
-etcdctl_k3s endpoint status --cluster --write-out=table
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then
+  etcdctl_k3s member list --write-out=table
+  etcdctl_k3s endpoint health --cluster
+  etcdctl_k3s endpoint status --cluster --write-out=table
+fi
 ```
 
 > `sudo /usr/local/bin/k3s etcd-snapshot ls` lists **snapshots**, not etcd members or their health.
