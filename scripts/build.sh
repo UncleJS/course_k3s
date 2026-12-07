@@ -22,7 +22,10 @@ rm_working_containers
 LABEL_LINE='LABEL io.unclejs.repo="course_k3s"'
 grep -qxF "$LABEL_LINE" Containerfile || die "Containerfile has no line: $LABEL_LINE"
 podman image exists "$BASE_IMAGE" || podman pull "$BASE_IMAGE"
-podman tag "$BASE_IMAGE" "$BASE_TAG"
+# Another setup's uninstall may remove the base image between the check above
+# and the tag (when no other name holds it): pull again and retry once.
+podman tag "$BASE_IMAGE" "$BASE_TAG" 2>/dev/null \
+  || { podman pull "$BASE_IMAGE" && podman tag "$BASE_IMAGE" "$BASE_TAG"; }
 
 log "building $IMAGE"
 # Run podman in the background and wait for it, so a signal to this script is
