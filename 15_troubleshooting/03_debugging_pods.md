@@ -1011,12 +1011,14 @@ kubectl debug node/"${NODE}" \
   -it \
   --image=ubuntu:26.04
 
-# Inside the debug pod, the node's filesystem is at /host:
-chroot /host
-# Now you are in a shell on the node's root filesystem
-journalctl -u k3s -n 50
-ls /var/lib/rancher/k3s/
-dmesg -T | tail -20
+# Type these inside the debug pod (the node's filesystem is at /host), then exit:
+#   chroot /host
+#   journalctl -u k3s -n 50
+#   ls /var/lib/rancher/k3s/
+#   dmesg -T | tail -20
+
+# kubectl debug node/ leaves a finished node-debugger-* pod behind; delete it:
+kubectl get pods -o name | grep '^pod/node-debugger-' | xargs -r kubectl delete
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1091,17 +1093,20 @@ kubectl port-forward -n my-app svc/my-api 8080:80
 ### Examples
 
 ```bash
-# Debug a web app
-kubectl port-forward pod/my-api-xxxx 8080:8080 &
+# Debug a web app (replace my-api-xxxx with a real pod name)
+kubectl port-forward pod/my-api-xxxx 8080:8080 >/dev/null & PF_PID=$!
+sleep 3
 curl http://localhost:8080/healthz
+kill "$PF_PID"
 
-# Debug a database
-kubectl port-forward pod/postgres-0 5432:5432 -n my-app &
-psql -h localhost -U postgres
+# Debug a database (needs a psql client, which the course node does not have):
+#   kubectl port-forward pod/postgres-0 5432:5432 -n my-app &
+#   psql -h localhost -U postgres
+#   kill %1
 
-# Access Prometheus
-kubectl port-forward svc/prometheus -n monitoring 9090:9090
-# Then open http://localhost:9090 in your browser
+# Access Prometheus (kube-prometheus-stack from Module 10). It runs in the
+# foreground until Ctrl+C, so run it on its own, then open http://localhost:9090:
+#   kubectl port-forward svc/kube-prometheus-stack-prometheus -n monitoring 9090:9090
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1287,6 +1292,9 @@ kubectl debug node/"${NODE}" \
   -it \
   --image=ubuntu:26.04 \
   --profile=sysadmin
+
+# kubectl debug node/ leaves a finished node-debugger-* pod behind; delete it:
+kubectl get pods -o name | grep '^pod/node-debugger-' | xargs -r kubectl delete
 ```
 
 ### Step-by-Step Debug Workflow Example
@@ -1312,8 +1320,10 @@ kubectl debug -it my-api-xxxx \
   --target=api
 
 # Step 5: Port-forward and test locally
-kubectl port-forward pod/my-api-xxxx 8080:8080 &
+kubectl port-forward pod/my-api-xxxx 8080:8080 >/dev/null & PF_PID=$!
+sleep 3
 curl -v http://localhost:8080/api/v1/health
+kill "$PF_PID"
 
 # Step 6: Copy config/log files for analysis
 kubectl cp my-api-xxxx:/app/logs/app.log ./app.log
