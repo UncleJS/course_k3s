@@ -347,6 +347,18 @@ rpm -q container-selinux k3s-selinux
 getenforce   # Enforcing is fine: the policy now covers k3s
 ```
 
+**Firewall and kernel modules (firewalld hosts).** A fresh VM (option 1 in [Lab Setup](#lab-setup-on-one-vm)) does not have the rules from [Lesson 01](01_single_node_quickstart.md#firewall-and-kernel-modules-before-the-first-install) yet. Without them CoreDNS stays at `0/1` and the Step 6 wait times out. Re-running these on the course VM is harmless:
+
+```bash
+# On the AIR-GAPPED host, before Step 5 (kernel-modules-extra comes from your mirror)
+sudo dnf install -y kernel-modules-extra
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone=trusted --list-sources   # expect: 10.42.0.0/16 10.43.0.0/16
+```
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
