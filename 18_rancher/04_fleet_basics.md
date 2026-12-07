@@ -770,6 +770,7 @@ creates `production-app` and `edge-app` GitRepos and a ClusterGroup, so Steps 3-
 Step 5 Fleet only reports the drift and does not undo it):
 
 ```bash
+command -v git >/dev/null || sudo dnf install -y git   # Ubuntu/Debian: sudo apt-get install -y git
 [ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
 kubectl apply -f ~/course_k3s/18_rancher/labs/fleet-multi-cluster.yaml
 ```

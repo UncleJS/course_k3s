@@ -841,6 +841,7 @@ Rancher.
 
 ```bash
 sudo dnf install -y jq
+command -v git >/dev/null || sudo dnf install -y git   # Ubuntu/Debian: sudo apt-get install -y git
 [ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
 cd ~/course_k3s
 

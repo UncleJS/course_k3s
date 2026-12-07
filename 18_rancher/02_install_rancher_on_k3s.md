@@ -641,6 +641,7 @@ The scripts run on the management VM, which does not have the course yet. Clone 
 
 ```bash
 # Get the course on this VM (skipped if it is already there), then go to the scripts
+command -v git >/dev/null || sudo dnf install -y git   # Ubuntu/Debian: sudo apt-get install -y git
 [ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
 cd ~/course_k3s/18_rancher/labs
 ```
