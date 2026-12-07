@@ -291,7 +291,7 @@ This is the single-node install: one replica per volume, `longhorn` not the defa
 
 ```bash
 # Install helm if "helm version" fails
-command -v helm >/dev/null || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
+command -v helm >/dev/null || curl -fsSL https://raw.githubusercontent.com/helm/helm/v4.3.2/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
 
 # Single-node values: 1 replica for the 'longhorn' StorageClass and for volumes
 # created in the UI. On a 3+ node cluster, use 3 instead of 1 in both places.
@@ -305,9 +305,9 @@ defaultSettings:
   defaultReplicaCount: '{"v1":"1","v2":"1"}'
 EOF
 
-helm repo add longhorn https://charts.longhorn.io
+helm repo add longhorn https://charts.longhorn.io --force-update
 helm repo update
-helm install longhorn longhorn/longhorn \
+helm upgrade --install longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --create-namespace \
   --version 1.13.0 \
@@ -325,6 +325,12 @@ kubectl get storageclass   # local-path (default) and longhorn
 > **Multi-node only.** The plain manifest has no single-node settings: its `longhorn` StorageClass keeps **3 replicas** (volumes stay `Degraded` on one node), and it is marked as a **second default** StorageClass next to `local-path`. Use Method 1 on the course VM.
 
 ```bash
+(
+METHOD=REPLACE_ME   # set to 2 to install with the plain manifest (3+ node clusters only)
+[ "$METHOD" = 2 ] || { echo "Skipped: set METHOD=2"; exit 0; }
+[ "$(kubectl get nodes --no-headers | wc -l)" -ge 3 ] || { echo "Fewer than 3 nodes: use Method 1"; exit 1; }
+! kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . \
+  || { echo "Longhorn is already installed with Helm (Method 1 or 3): not applying the manifest over it"; exit 1; }
 kubectl apply -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 
 # Wait for the manager (a DaemonSet: one pod per node)
@@ -338,6 +344,7 @@ kubectl -n longhorn-system get configmap longhorn-storageclass -o yaml \
 kubectl patch storageclass longhorn \
   -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
 kubectl get storageclass
+)
 ```
 
 ### Method 3: k3s HelmChart CRD (auto-deploy)
@@ -345,6 +352,12 @@ kubectl get storageclass
 k3s's built-in Helm controller installs the chart for you, so you do not need the `helm` CLI. This uses the same single-node values as Method 1. Apply it with `kubectl` (instead of dropping it into `/var/lib/rancher/k3s/server/manifests/`), so that removing it later is a normal `kubectl delete`:
 
 ```bash
+(
+METHOD=REPLACE_ME   # set to 3 to install with the k3s HelmChart CRD instead of Method 1
+[ "$METHOD" = 3 ] || { echo "Skipped: set METHOD=3"; exit 0; }
+kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 \
+  || ! kubectl get ns longhorn-system >/dev/null 2>&1 \
+  || { echo "Longhorn is already installed another way (Method 1 or 2): not installing it twice"; exit 1; }
 kubectl apply -f - <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
@@ -368,6 +381,7 @@ EOF
 # The helm-install job runs first, then the Longhorn pods start
 kubectl wait --for=condition=complete job/helm-install-longhorn -n kube-system --timeout=600s
 kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=600s
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -377,10 +391,15 @@ kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=6
 ## Accessing the Longhorn UI
 
 ```bash
-# Port-forward the Longhorn UI
-kubectl port-forward svc/longhorn-frontend -n longhorn-system 8080:80
+# Port-forward the Longhorn UI in the background, check it answers, then stop it
+kubectl port-forward svc/longhorn-frontend -n longhorn-system 8080:80 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
+curl -s -o /dev/null -w 'Longhorn UI: HTTP %{http_code}\n' http://localhost:8080/
+kill "$PF_PID"
 
-# Open in browser: http://localhost:8080
+# To use it in a browser, run the port-forward on its own (Ctrl-C to stop) and
+# open http://localhost:8080 (from your workstation: ssh -L 8080:localhost:8080 to the VM)
 ```
 
 For persistent access, create an Ingress:
@@ -424,8 +443,8 @@ kubectl get storageclass
 
 With the Method 1 or Method 3 values, the `longhorn` StorageClass keeps **one replica** per volume, which is right for a single node. Keep lab volumes small (2 GiB here) on a 20 GB disk.
 
-```yaml
-# pvc-longhorn.yaml
+```bash
+cat > pvc-longhorn.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -437,11 +456,7 @@ spec:
   resources:
     requests:
       storage: 2Gi
-```
-
-Save the YAML above as `pvc-longhorn.yaml`, then:
-
-```bash
+EOF
 kubectl apply -f pvc-longhorn.yaml
 kubectl get pvc longhorn-data
 # STATUS: Bound immediately (Immediate binding mode)
@@ -505,7 +520,7 @@ allowVolumeExpansion: true       # ← Longhorn supports volume expansion!
 # Via UI: Volume → Create Snapshot
 # Via kubectl, for the longhorn-data PVC above. The Longhorn volume is named
 # after the PV, and Longhorn only snapshots an attached volume, so a small pod
-# mounts it first (deleted in Lab Cleanup).
+# mounts it first (deleted in Step 1 of "Uninstalling Longhorn").
 (
 VOL="$(kubectl get pvc longhorn-data -o jsonpath='{.spec.volumeName}')"
 [ -n "$VOL" ] || { echo "PVC longhorn-data not found or not bound: create it first"; exit 1; }
@@ -615,9 +630,12 @@ flowchart TD
 
 ```bash
 # Upgrade via Helm (example: 1.12.2 -> 1.13.0; upgrade one minor version at a time)
+# Pass the install values again: without -f, Helm resets them to the chart defaults
+# (3 replicas, longhorn as a second default StorageClass)
 helm upgrade longhorn longhorn/longhorn \
   --namespace longhorn-system \
-  --version 1.13.0
+  --version 1.13.0 \
+  -f ~/longhorn-values.yaml
 
 # Check upgrade status (longhorn-manager is a DaemonSet)
 kubectl rollout status daemonset/longhorn-manager -n longhorn-system
@@ -643,12 +661,21 @@ kubectl get pvc -A -o json \
   | jq -r '.items[] | select((.spec.storageClassName // "") | startswith("longhorn")) | "\(.metadata.namespace) \(.metadata.name)"'
 ```
 
-Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pod longhorn-data-user --ignore-not-found` and `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
+Delete the pods/Deployments that mount those PVCs, then the PVCs themselves. The block below does this for the objects of this lesson (delete your own first if the list showed more), waits until no Longhorn volumes are left, and only then sets the flag:
 
 ```bash
-kubectl get volumes.longhorn.io -n longhorn-system   # expect: No resources found
+(
+kubectl delete snapshots.longhorn.io my-snapshot -n longhorn-system --ignore-not-found
+kubectl delete pod longhorn-data-user --ignore-not-found
+kubectl delete pvc longhorn-data --ignore-not-found
+rm -f pvc-longhorn.yaml
+# Longhorn detaches and deletes the volumes in the background
+timeout 300 sh -c 'while kubectl get volumes.longhorn.io -n longhorn-system --no-headers 2>/dev/null | grep -q .; do sleep 5; done' \
+  || { echo "Longhorn volumes are left: delete what still uses them, then run this block again"; kubectl get volumes.longhorn.io -n longhorn-system; exit 1; }
+echo "No Longhorn volumes left"
 kubectl -n longhorn-system patch settings.longhorn.io deleting-confirmation-flag \
   --type merge -p '{"value":"true"}'
+)
 ```
 
 Step 2: remove Longhorn. **Choose ONE**, matching how you installed it.
@@ -656,29 +683,44 @@ Step 2: remove Longhorn. **Choose ONE**, matching how you installed it.
 If you used **Method 1 (Helm)**:
 
 ```bash
+(
+! kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 || { echo "Installed with Method 3: use the HelmChart block below"; exit 0; }
+kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . || { echo "No Helm release 'longhorn': skipped"; exit 0; }
+[ "$(kubectl -n longhorn-system get settings.longhorn.io deleting-confirmation-flag -o jsonpath='{.value}' 2>/dev/null)" = true ] || { echo "Run Step 1 first: the deleting-confirmation-flag is not set"; exit 1; }
 # runs Longhorn's uninstall job as a hook, then removes the release
-helm uninstall longhorn -n longhorn-system
-kubectl delete namespace longhorn-system
+helm uninstall longhorn -n longhorn-system || { echo "helm uninstall failed: namespace kept"; exit 1; }
+kubectl delete namespace longhorn-system --ignore-not-found
 kubectl delete storageclass longhorn-3-replicas --ignore-not-found
 rm -f ~/longhorn-values.yaml
+)
 ```
 
 If you used **Method 3 (HelmChart CRD)**: deleting the HelmChart makes k3s run `helm uninstall` for you.
 
 ```bash
+(
+kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 || { echo "No HelmChart 'longhorn' (not Method 3): skipped"; exit 0; }
+[ "$(kubectl -n longhorn-system get settings.longhorn.io deleting-confirmation-flag -o jsonpath='{.value}' 2>/dev/null)" = true ] || { echo "Run Step 1 first: the deleting-confirmation-flag is not set"; exit 1; }
 # kubectl waits until k3s's helm-delete job has finished
-kubectl delete helmchart longhorn -n kube-system --timeout=10m
-kubectl delete namespace longhorn-system
+kubectl delete helmchart longhorn -n kube-system --timeout=10m || { echo "HelmChart delete did not finish: namespace kept"; exit 1; }
+kubectl delete namespace longhorn-system --ignore-not-found
 kubectl delete storageclass longhorn-3-replicas --ignore-not-found
+)
 ```
 
 If you used **Method 2 (kubectl apply)**: run the uninstall job, wait for it, then delete the manifests.
 
 ```bash
+(
+kubectl get ns longhorn-system >/dev/null 2>&1 || { echo "Namespace longhorn-system is gone: skipped"; exit 0; }
+! kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . || { echo "Installed with Helm (Method 1 or 3): use that block instead"; exit 0; }
+[ "$(kubectl -n longhorn-system get settings.longhorn.io deleting-confirmation-flag -o jsonpath='{.value}' 2>/dev/null)" = true ] || { echo "Run Step 1 first: the deleting-confirmation-flag is not set"; exit 1; }
 kubectl create -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
-kubectl wait --for=condition=complete job/longhorn-uninstall -n longhorn-system --timeout=600s
+kubectl wait --for=condition=complete job/longhorn-uninstall -n longhorn-system --timeout=600s \
+  || { echo "The uninstall job did not complete: manifests kept"; exit 1; }
 kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
+)
 ```
 
 Finally, check that nothing is left. Longhorn's data stays on disk in `/var/lib/longhorn/` until you delete it:
@@ -687,6 +729,7 @@ Finally, check that nothing is left. Longhorn's data stays on disk in `/var/lib/
 kubectl get ns longhorn-system 2>&1 | grep -q NotFound && echo "namespace gone"
 kubectl get crd | grep longhorn.io || echo "no Longhorn CRDs left"
 sudo du -sh /var/lib/longhorn 2>/dev/null   # leftover replica data, if any
+rm -f ~/longhornctl ~/longhornctl.sha256    # the preflight CLI from the Prerequisites
 # Only after the checks above, to free the disk space:
 # sudo rm -rf /var/lib/longhorn
 ```

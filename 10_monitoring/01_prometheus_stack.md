@@ -601,11 +601,17 @@ helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --version 94.5.0 \
   --namespace monitoring \
-  --values labs/prometheus-values.yaml
+  --values labs/prometheus-values.yaml \
+  --wait --timeout 10m
 
-# 4. Wait for pods
-kubectl rollout status deployment/kube-prometheus-stack-grafana -n monitoring
-kubectl rollout status statefulset/prometheus-kube-prometheus-stack-prometheus -n monitoring
+# 4. Wait for pods. The operator creates the Prometheus StatefulSet after Helm
+#    returns, so first wait (up to 5 min) for it to exist.
+kubectl rollout status deployment/kube-prometheus-stack-grafana -n monitoring --timeout=300s
+for i in $(seq 60); do
+  kubectl get statefulset/prometheus-kube-prometheus-stack-prometheus -n monitoring >/dev/null 2>&1 && break
+  sleep 5
+done
+kubectl rollout status statefulset/prometheus-kube-prometheus-stack-prometheus -n monitoring --timeout=300s
 
 # 5. Open Prometheus UI
 kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090 &

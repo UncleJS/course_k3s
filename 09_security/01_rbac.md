@@ -217,8 +217,9 @@ sequenceDiagram
 ### Creating and using a ServiceAccount
 
 ```bash
-# Create a ServiceAccount
-kubectl create serviceaccount my-app -n my-namespace
+# Create a ServiceAccount. --dry-run=client only prints it, because the example
+# namespace my-namespace does not exist; drop it to create one in a real namespace
+kubectl create serviceaccount my-app -n my-namespace --dry-run=client -o yaml
 
 # Reference it in a Pod/Deployment
 # spec:
@@ -359,9 +360,11 @@ kubectl auth can-i --list \
 
 Beyond `can-i`, several tools help you audit the full permission surface of your cluster.
 
+**Explanation only:** the plugins below install through [krew](https://krew.sigs.k8s.io/), the kubectl plugin manager, which the course does not install. The examples also use a `production` namespace and a `ci-bot` ServiceAccount from your own cluster.
+
 ### rakkess — access matrix
 
-```bash
+```text
 # Install
 kubectl krew install access-matrix
 
@@ -376,7 +379,7 @@ kubectl access-matrix \
 
 ### rbac-lookup
 
-```bash
+```text
 # Install
 kubectl krew install rbac-lookup
 

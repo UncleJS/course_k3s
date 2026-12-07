@@ -316,14 +316,20 @@ For on-premises k3s clusters without cloud storage, SeaweedFS (Apache-2.0) is a 
 The manifest below is a single-pod lab deployment. For production use the official chart (`helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm`, chart `seaweedfs` version 4.56.0) and its distributed topology.
 
 ```bash
-kubectl create namespace seaweedfs
+kubectl create namespace seaweedfs --dry-run=client -o yaml | kubectl apply -f -
 
-# S3 identity (access key pair) for Velero. Generated here; keep them for the Velero install below.
+# S3 identity (access key pair) for Velero. A re-run reuses the key already stored in
+# the seaweedfs-s3-config Secret, so SeaweedFS and Velero keep the same one; a new key
+# is generated only the first time.
 export S3_ACCESS_KEY=velero-access
-export S3_SECRET_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
+export S3_SECRET_KEY="$(kubectl -n seaweedfs get secret seaweedfs-s3-config \
+  -o jsonpath='{.data.s3\.json}' 2>/dev/null | base64 -d \
+  | sed -n 's/.*"secretKey":"\([^"]*\)".*/\1/p')"
+[ -n "$S3_SECRET_KEY" ] || export S3_SECRET_KEY="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')"
 
 kubectl -n seaweedfs create secret generic seaweedfs-s3-config \
-  --from-literal=s3.json="{\"identities\":[{\"name\":\"velero\",\"credentials\":[{\"accessKey\":\"${S3_ACCESS_KEY}\",\"secretKey\":\"${S3_SECRET_KEY}\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\",\"Tagging\"]}]}"
+  --from-literal=s3.json="{\"identities\":[{\"name\":\"velero\",\"credentials\":[{\"accessKey\":\"${S3_ACCESS_KEY}\",\"secretKey\":\"${S3_SECRET_KEY}\"}],\"actions\":[\"Admin\",\"Read\",\"Write\",\"List\",\"Tagging\"]}]}" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl apply -f - <<'EOF'
 apiVersion: v1
@@ -403,13 +409,16 @@ kubectl rollout status deployment/seaweedfs -n seaweedfs
 kubectl -n seaweedfs create secret generic s3-client \
   --from-literal=AWS_ACCESS_KEY_ID="${S3_ACCESS_KEY}" \
   --from-literal=AWS_SECRET_ACCESS_KEY="${S3_SECRET_KEY}" \
-  --from-literal=AWS_DEFAULT_REGION=us-east-1
+  --from-literal=AWS_DEFAULT_REGION=us-east-1 \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-# Create the velero bucket with a one-off AWS CLI pod
-kubectl run s3-setup --rm -it --restart=Never -n seaweedfs \
+# Create the velero bucket with a one-off AWS CLI pod (skipped if it already exists)
+kubectl run s3-setup --rm --attach --restart=Never -n seaweedfs \
   --image=amazon/aws-cli:2.43.3 \
-  --overrides='{"spec":{"containers":[{"name":"s3-setup","image":"amazon/aws-cli:2.43.3","stdin":true,"tty":true,"envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
-  --command -- aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3 mb s3://velero-backups
+  --overrides='{"spec":{"containers":[{"name":"s3-setup","image":"amazon/aws-cli:2.43.3","envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
+  --command -- sh -c 'aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api head-bucket --bucket velero-backups 2>/dev/null \
+    && echo "bucket velero-backups exists" \
+    || aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3 mb s3://velero-backups'
 ```
 
 ### Install Velero via CLI (Recommended for k3s)
@@ -417,6 +426,10 @@ kubectl run s3-setup --rm -it --restart=Never -n seaweedfs \
 Choose ONE install path: this CLI install, or the [Helm install](#install-via-helm-infrastructure-as-code) below. Running both makes the second one collide with the first.
 
 ```bash
+# Read the S3 keys back from the s3-client Secret (works in a new shell too)
+S3_ACCESS_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_ACCESS_KEY_ID}' | base64 -d)
+S3_SECRET_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d)
+
 # Write credentials to a temp file (delete immediately after install)
 (umask 077; cat > /tmp/velero-credentials) <<EOF
 [default]
@@ -456,6 +469,10 @@ Choose ONE: use this path only if you did **not** run the CLI install above.
 ```bash
 helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts
 helm repo update
+
+# Read the S3 keys back from the s3-client Secret (works in a new shell too)
+S3_ACCESS_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_ACCESS_KEY_ID}' | base64 -d)
+S3_SECRET_KEY=$(kubectl -n seaweedfs get secret s3-client -o jsonpath='{.data.AWS_SECRET_ACCESS_KEY}' | base64 -d)
 
 # Create namespace and credentials secret first
 kubectl create namespace velero
@@ -529,16 +546,21 @@ SeaweedFS provides an S3-compatible API (gateway port 8333) for on-premises depl
 deployment above is a single pod; for multi-node production clusters use the official chart, which
 runs master, volume, filer and S3 components separately and can replicate data across volume servers.
 
+The chart install below is for a production cluster **instead of** the lab deployment, not on top of it: both use the `seaweedfs` namespace and names. The block does nothing until you set `USE_SEAWEEDFS_CHART=yes` in its first line.
+
 ```bash
+( USE_SEAWEEDFS_CHART=REPLACE_ME   # set to yes on a cluster without the lab SeaweedFS
+[ "$USE_SEAWEEDFS_CHART" = yes ] || { echo "Skipped: set USE_SEAWEEDFS_CHART=yes"; exit 0; }
 helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm
 helm repo update
 
 # Review `helm show values seaweedfs/seaweedfs --version 4.56.0` for the S3
 # authentication and replication settings before production use.
-helm install seaweedfs seaweedfs/seaweedfs \
-  --namespace seaweedfs \
+helm upgrade --install seaweedfs seaweedfs/seaweedfs \
+  --namespace seaweedfs --create-namespace \
   --version 4.56.0 \
   --set s3.enabled=true
+)
 ```
 
 > MinIO's community repository is archived, so it is no longer a recommended choice for new clusters.
@@ -549,7 +571,11 @@ Needs the AWS CLI v2 and AWS credentials on the machine you run it from (see the
 
 ```bash
 # Create bucket (IAM permissions required separately)
-aws s3 mb s3://my-cluster-velero-backups --region us-east-1
+if command -v aws >/dev/null; then
+  aws s3 mb s3://my-cluster-velero-backups --region us-east-1
+else
+  echo "AWS CLI not installed: skipped the bucket"
+fi
 
 # Recommended IAM policy (attach to an IAM user or role):
 cat <<'EOF'
@@ -587,8 +613,8 @@ EOF
 A `BackupStorageLocation` (BSL) tells Velero where to store backup files — the serialised Kubernetes
 manifests and metadata. You can define multiple BSLs for redundancy (primary + offsite).
 
-```yaml
-# backupstoragelocation-seaweedfs.yaml
+```bash
+cat > backupstoragelocation-seaweedfs.yaml <<'EOF'
 apiVersion: velero.io/v1
 kind: BackupStorageLocation
 metadata:
@@ -607,6 +633,7 @@ spec:
   # credential:                 # Optional: reference a specific Secret for credentials
   #   name: my-backup-credentials
   #   key: cloud
+EOF
 ```
 
 ```bash
@@ -740,7 +767,9 @@ An install upgraded from an old Velero that still has `--uploader-type=restic` m
 because Velero 1.17+ rejects that value. Edit the argument on the Deployment:
 
 ```bash
-kubectl edit deploy velero -n velero
+# Only on an install that shows --uploader-type=restic. kubectl edit opens an
+# editor, so run it on its own:
+#   kubectl edit deploy velero -n velero
 # change  - --uploader-type=restic  to  - --uploader-type=kopia
 ```
 
@@ -1006,8 +1035,8 @@ hooks:
 
 Use `Schedule` resources to run backups automatically on a cron schedule.
 
-```yaml
-# daily-full-backup.yaml
+```bash
+cat > daily-full-backup.yaml <<'EOF'
 apiVersion: velero.io/v1
 kind: Schedule
 metadata:
@@ -1032,6 +1061,7 @@ spec:
     defaultVolumesToFsBackup: true
     # Optional: also send to offsite
     # storageLocation: offsite
+EOF
 ```
 
 ```bash
@@ -1114,9 +1144,9 @@ kubectl get backup my-app-backup -n velero -w
 ```bash
 # List what Velero wrote to the bucket (using the AWS CLI against SeaweedFS)
 # (uses the s3-client Secret created in the SeaweedFS section)
-kubectl run s3-ls --rm -it --restart=Never -n seaweedfs \
+kubectl run s3-ls --rm --attach --restart=Never -n seaweedfs \
   --image=amazon/aws-cli:2.43.3 \
-  --overrides='{"spec":{"containers":[{"name":"s3-ls","image":"amazon/aws-cli:2.43.3","stdin":true,"tty":true,"envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
+  --overrides='{"spec":{"containers":[{"name":"s3-ls","image":"amazon/aws-cli:2.43.3","envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
   --command -- aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 \
     s3 ls s3://velero-backups/prod-cluster/backups/my-app-backup/
 
@@ -1172,9 +1202,14 @@ echo "OK: Latest backup $BACKUP completed successfully"
 Velero never overwrites objects that still exist: by default it **skips** them and reports a warning. Restoring `my-app-backup` while `my-app` is intact therefore changes nothing. To see a real restore, first simulate the disaster by deleting the demo namespace (it holds only the demo app from [Create a Demo Workload](#create-a-demo-workload)):
 
 ```bash
-# Simulate the disaster: delete the demo namespace and wait until it is gone
+# Simulate the disaster: delete the demo namespace and wait until it is gone,
+# but only when there is a completed backup to restore it from
+(
+[ "$(kubectl get backups.velero.io my-app-backup -n velero -o jsonpath='{.status.phase}' 2>/dev/null)" = Completed ] \
+  || { echo "No completed my-app-backup: my-app not deleted"; exit 0; }
 kubectl delete namespace my-app --wait=true
 kubectl get namespace my-app    # Error from server (NotFound)
+)
 ```
 
 ```bash
@@ -1210,6 +1245,10 @@ velero restore create "partial-restore-$(date +%Y%m%d-%H%M)" \
   --include-namespaces my-app --wait
 
 # Restore a single ConfigMap by label: delete it, then restore just that type
+# (only when the full-cluster backup completed, so there is something to restore)
+(
+[ "$(kubectl get backups.velero.io full-cluster -n velero -o jsonpath='{.status.phase}' 2>/dev/null)" = Completed ] \
+  || { echo "No completed full-cluster backup: my-config not deleted"; exit 0; }
 kubectl delete configmap my-config -n my-app
 velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --from-backup full-cluster \
@@ -1217,6 +1256,7 @@ velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --include-namespaces my-app \
   --selector "app=my-api" --wait
 kubectl get configmap my-config -n my-app
+)
 
 # Restore a single resource type across all namespaces in a backup
 velero restore create "secrets-only-$(date +%Y%m%d-%H%M)" \
@@ -1231,7 +1271,8 @@ deletion without overwriting a running namespace.
 
 ```bash
 # Restore my-app into my-app-restored (new namespace, must not exist yet)
-velero restore create ns-migration \
+kubectl delete namespace my-app-restored --ignore-not-found --wait=true
+velero restore create "ns-migration-$(date +%Y%m%d-%H%M%S)" \
   --from-backup my-app-backup \
   --namespace-mappings my-app:my-app-restored --wait
 
@@ -1284,14 +1325,12 @@ The new cluster must reach the object store over the network. The in-cluster nam
 Then, with kubectl pointing at the **new** cluster:
 
 ```bash
+( # Steps 1-3 run only once S3_URL is set: they are meant for the NEW cluster
 # 1. Install Velero on the new cluster, pointing to the same object store
 #    (same bucket AND prefix the backups were written under)
 S3_URL="REPLACE_ME"    # e.g. http://192.168.1.50:30833 or https://s3.example.net
-if [ "$S3_URL" = REPLACE_ME ]; then
-  echo "set S3_URL to an S3 endpoint the new cluster can reach"
-elif [ ! -s /tmp/velero-credentials ]; then
-  echo "create /tmp/velero-credentials first (step 0)"
-else
+[ "$S3_URL" != REPLACE_ME ] || { echo "Skipped: set S3_URL to an S3 endpoint the new cluster can reach"; exit 0; }
+[ -s /tmp/velero-credentials ] || { echo "create /tmp/velero-credentials first (step 0)"; exit 0; }
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
@@ -1301,7 +1340,6 @@ velero install \
   --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
-fi
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
 # Velero discovers existing backups automatically from the BSL
@@ -1319,6 +1357,7 @@ else
   velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
     --from-backup "$BACKUP" --wait
 fi
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1408,7 +1447,7 @@ elif [ ! -s /tmp/velero-credentials ]; then
   echo "/tmp/velero-credentials is missing: copy it from your main cluster first"
 else
 mkdir -p ~/.kube
-sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/drill.yaml
+(umask 077; sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/drill.yaml)
 chmod 600 ~/.kube/drill.yaml
 export KUBECONFIG=~/.kube/drill.yaml
 kubectl config current-context   # must be the drill cluster
@@ -1584,10 +1623,11 @@ Daily incremental: 5 GB / 3           = ~1.7 GB
 # schedule): it is a safety net, not a replacement for Velero's own garbage
 # collection. Needs an identity with Admin. Run it where the endpoint resolves
 # (the *.svc name works only inside the cluster; see the s3-ls pod above).
-# Needs the AWS CLI (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html).
-echo '{"Rules":[{"ID":"expire-backups-120d","Status":"Enabled","Filter":{"Prefix":"prod-cluster/backups/"},"Expiration":{"Days":120}}]}' > lifecycle.json
-aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
-  --bucket velero-backups --lifecycle-configuration file://lifecycle.json
+# Needs the AWS CLI (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+# which the course node does not have, so the commands are shown as comments:
+#   echo '{"Rules":[{"ID":"expire-backups-120d","Status":"Enabled","Filter":{"Prefix":"prod-cluster/backups/"},"Expiration":{"Days":120}}]}' > lifecycle.json
+#   aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
+#     --bucket velero-backups --lifecycle-configuration file://lifecycle.json
 ```
 
 ### Best Practices Summary

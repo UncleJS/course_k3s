@@ -111,15 +111,21 @@ Files whose names begin with `_` (like `_helpers.tpl`) are never rendered direct
 ## Installing Helm
 
 ```bash
-# Method 1: Official install script (recommended)
-curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
+# Both methods are skipped if helm is already installed, so only the first one
+# that runs installs it. Pinned; newer releases: https://github.com/helm/helm/releases
 
-# Method 2: Manual binary install (pinned version; newer releases: https://github.com/helm/helm/releases)
-HELM_VERSION=v4.3.2
-curl -Lo helm.tar.gz \
-  "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-tar -xzf helm.tar.gz
-sudo mv linux-amd64/helm /usr/local/bin/helm
+# Method 1: Official install script, pinned (the script checks the checksum)
+command -v helm >/dev/null ||
+  curl -fsSL https://raw.githubusercontent.com/helm/helm/v4.3.2/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
+
+# Method 2: Manual binary install from the release tarball, checked against
+# its published checksum, in a temporary folder
+command -v helm >/dev/null || ( cd "$(mktemp -d)" &&
+  curl -fsSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz &&
+  curl -fsSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz.sha256sum &&
+  sha256sum -c helm-v4.3.2-linux-amd64.tar.gz.sha256sum &&
+  tar xzf helm-v4.3.2-linux-amd64.tar.gz linux-amd64/helm &&
+  sudo install -m 755 linux-amd64/helm /usr/local/bin/helm )
 
 # Verify
 helm version
@@ -154,8 +160,8 @@ helm repo update
 # List configured repositories
 helm repo list
 
-# Remove a repository
-helm repo remove podinfo
+# Remove a repository (shown commented out: the rest of this module uses podinfo)
+# helm repo remove podinfo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -187,7 +193,7 @@ helm show readme podinfo/podinfo
 
 ## Installing a Chart
 
-The blocks below are **alternative forms of the same install: choose ONE** to run. They all use the release name `my-podinfo`, so a second `helm install my-podinfo` in the same namespace fails with `cannot re-use a name that is still in use`. To try another form, first run `helm uninstall my-podinfo` (add `-n web` for the namespaced one).
+The blocks below are **alternative forms of the same install: choose ONE** to run. They all use the release name `my-podinfo`, so a second `helm install my-podinfo` in the same namespace fails with `cannot re-use a name that is still in use`. To try another form, first run `helm uninstall my-podinfo` (add `-n web` for the namespaced one). The basic install runs as pasted; the other forms are commented out, so remove the `#` from the one you want to try.
 
 Basic install (choose ONE). Release name `my-podinfo`; use `--generate-name` for a random name:
 
@@ -198,24 +204,24 @@ helm install my-podinfo podinfo/podinfo
 In a specific namespace, created if needed (choose ONE):
 
 ```bash
-helm install my-podinfo podinfo/podinfo \
-  --namespace web \
-  --create-namespace
+# helm install my-podinfo podinfo/podinfo \
+#   --namespace web \
+#   --create-namespace
 ```
 
 A specific chart version (choose ONE):
 
 ```bash
-helm install my-podinfo podinfo/podinfo \
-  --version 6.17.0
+# helm install my-podinfo podinfo/podinfo \
+#   --version 6.17.0
 ```
 
 Custom values via `--set` (choose ONE):
 
 ```bash
-helm install my-podinfo podinfo/podinfo \
-  --set service.type=NodePort \
-  --set replicaCount=3
+# helm install my-podinfo podinfo/podinfo \
+#   --set service.type=NodePort \
+#   --set replicaCount=3
 ```
 
 Custom values from a file (choose ONE). The block writes a small values file first; [Helm Values](#helm-values) explains the format:
@@ -224,8 +230,8 @@ Custom values from a file (choose ONE). The block writes a small values file fir
 cat > my-values.yaml <<'EOF'
 replicaCount: 2
 EOF
-helm install my-podinfo podinfo/podinfo \
-  --values my-values.yaml
+# helm install my-podinfo podinfo/podinfo \
+#   --values my-values.yaml
 ```
 
 A dry-run is safe to run at any time, because it only previews the manifests and installs nothing:
@@ -353,8 +359,8 @@ Helm stores each release as a Kubernetes `Secret` in the same namespace as the r
 # Uninstall (removes all Kubernetes resources)
 helm uninstall my-podinfo
 
-# Keep history for potential rollback tracking
-helm uninstall my-podinfo --keep-history
+# Alternative: keep history for potential rollback tracking
+# helm uninstall my-podinfo --keep-history
 
 # Uninstall from a specific namespace
 helm uninstall my-podinfo --namespace web
@@ -409,7 +415,10 @@ ingress:
 ```
 
 ### `--set` Syntax Quick Reference
-```bash
+
+**Explanation only:** `chart/name` is a placeholder for a real chart.
+
+```text
 # --set key=value                  simple value
 # --set 'a.b.c=value'              nested: a.b.c
 # --set 'list[0]=a'                list index (quoted so the shell does not glob it)
@@ -442,8 +451,8 @@ EOF
 # Inspect the podinfo chart
 helm show values podinfo/podinfo | head -50
 
-# Install with override values
-helm install podinfo-demo podinfo/podinfo \
+# Install with override values (upgrade --install: safe to run again)
+helm upgrade --install podinfo-demo podinfo/podinfo \
   --namespace helm-demo \
   --create-namespace \
   --values my-values.yaml
@@ -462,8 +471,10 @@ helm upgrade podinfo-demo podinfo/podinfo \
 helm history podinfo-demo -n helm-demo
 helm rollback podinfo-demo 1 -n helm-demo
 
-# Clean up
+# Clean up, including the files and the web namespace from the lesson
 helm uninstall podinfo-demo -n helm-demo
+kubectl delete namespace helm-demo web --ignore-not-found
+rm -f my-values.yaml podinfo-defaults.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

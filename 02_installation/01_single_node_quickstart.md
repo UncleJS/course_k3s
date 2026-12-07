@@ -63,7 +63,9 @@ stat -fc %T /sys/fs/cgroup/   # must print "cgroup2fs": k3s v1.35+ needs cgroup 
 # Older k3s/kubelet versions require swap off.
 sudo swapoff -a
 # Optional: make it permanent if this host is dedicated to k3s.
-sudo sed -i '/ swap / s/^\(.*\)$/#\1/' /etc/fstab
+( SWAP_OFF_PERMANENT=REPLACE_ME   # set to yes to comment out swap in /etc/fstab
+  [ "$SWAP_OFF_PERMANENT" = yes ] || { echo "Skipped: set SWAP_OFF_PERMANENT=yes"; exit 0; }
+  sudo sed -i '/^[^#].* swap / s/^\(.*\)$/#\1/' /etc/fstab )
 ```
 
 ### Firewall and kernel modules (before the first install)
@@ -423,16 +425,20 @@ fi
 > # Add to config.yaml first (edit with: sudo vi /etc/rancher/k3s/config.yaml):
 > # tls-san:
 > #   - 203.0.113.10        # your server's address
-> sudo systemctl stop k3s        # rotate requires the service stopped
-> sudo /usr/local/bin/k3s certificate rotate
-> sudo systemctl start k3s
+> ( ROTATE=REPLACE_ME   # set to yes once tls-san is in config.yaml (k3s restarts)
+>   [ "$ROTATE" = yes ] || { echo "Skipped: set ROTATE=yes"; exit 0; }
+>   sudo systemctl stop k3s        # rotate requires the service stopped
+>   sudo /usr/local/bin/k3s certificate rotate
+>   sudo systemctl start k3s
+>   # The admin client certificate changed: copy the new kubeconfig
+>   sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config )
 > ```
 
 ### Using Multiple Kubeconfigs
 
-If you manage multiple clusters, use `KUBECONFIG` with multiple files or merge them:
+If you manage multiple clusters, use `KUBECONFIG` with multiple files or merge them. **Explanation only:** the context names below are examples, so type the commands with your own names:
 
-```bash
+```text
 # Point to multiple kubeconfigs
 export KUBECONFIG=~/.kube/config:~/.kube/k3s-config
 
@@ -653,10 +659,10 @@ Let's deploy nginx to verify the cluster works end-to-end:
 
 ```bash
 # Create a simple nginx deployment
-kubectl create deployment nginx --image=nginx:1.30-alpine
+kubectl create deployment nginx --image=nginx:1.30-alpine --dry-run=client -o yaml | kubectl apply -f -
 
 # Expose it
-kubectl expose deployment nginx --port=80 --type=NodePort
+kubectl expose deployment nginx --port=80 --type=NodePort --dry-run=client -o yaml | kubectl apply -f -
 
 # Wait for the pod to come up
 kubectl rollout status deployment/nginx --timeout=120s

@@ -59,19 +59,20 @@ flowchart LR
 Creating a generic Secret imperatively:
 
 ```bash
-# From literal values
+# From literal values (dry-run + apply: safe to run again)
 kubectl create secret generic db-credentials \
   --from-literal=username=admin \
-  --from-literal=password='S3cur3P@ss!'
+  --from-literal=password='S3cur3P@ss!' \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-# From files
-kubectl create secret generic tls-config \
-  --from-file=tls.crt=./server.crt \
-  --from-file=tls.key=./server.key
+# From files (shown commented out: needs your own server.crt and server.key)
+# kubectl create secret generic tls-config \
+#   --from-file=tls.crt=./server.crt \
+#   --from-file=tls.key=./server.key
 
-# From an env file
-kubectl create secret generic app-config \
-  --from-env-file=.env.prod
+# From an env file (shown commented out: needs your own .env.prod)
+# kubectl create secret generic app-config \
+#   --from-env-file=.env.prod
 
 # Inspect (decoded for readability)
 kubectl get secret db-credentials -o jsonpath='{.data.password}' | base64 -d
@@ -160,13 +161,14 @@ data:
 ```
 
 ```bash
-# Create a registry pull secret imperatively (preferred for credentials)
+# Create a registry pull secret imperatively (preferred for credentials).
+# Example values, in the default namespace; the Lab cleanup deletes it
 kubectl create secret docker-registry registry-credentials \
   --docker-server=registry.example.com \
   --docker-username=my-user \
   --docker-password='my-password' \
   --docker-email=me@example.com \
-  -n my-app
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -354,9 +356,9 @@ On a multi-server (HA) cluster, rotation must be coordinated across all servers;
 
 The raw Kubernetes flag still exists, and is useful if you need a provider k3s does not manage (for example `kms`). For `aescbc` or `secretbox`, prefer the built-in option above: k3s supports both through `secrets-encryption-provider`. Do not combine the two.
 
-> **Explanation only: don't run this block if you used the built-in option above.** It writes a second, separate encryption config with a new key. Adding it on top of `secrets-encryption: true` gives the API server two competing encryption setups, and Secrets that were encrypted with one key may become unreadable. Try it only on a throwaway cluster that never had `secrets-encryption` turned on.
+> **Explanation only: don't run this block if you used the built-in option above.** It writes a second, separate encryption config with a new key. Adding it on top of `secrets-encryption: true` gives the API server two competing encryption setups, and Secrets that were encrypted with one key may become unreadable. Try it only on a throwaway cluster that never had `secrets-encryption` turned on. The block is shown as text so that pasting the lesson in order can't run it.
 
-```bash
+```text
 # Create the encryption configuration file
 sudo mkdir -p /etc/k3s
 sudo tee /etc/k3s/encryption-config.yaml <<EOF
@@ -445,7 +447,8 @@ The old Helm repo (`bitnami-labs.github.io/sealed-secrets`) is gone, so install 
 helm upgrade --install sealed-secrets \
   https://github.com/bitnami-labs/sealed-secrets/releases/download/helm-v2.22.0/sealed-secrets-2.22.0.tgz \
   --namespace kube-system \
-  --set fullnameOverride=sealed-secrets-controller
+  --set fullnameOverride=sealed-secrets-controller \
+  --wait --timeout 180s
 
 # Verify
 kubectl get pods -n kube-system -l app.kubernetes.io/name=sealed-secrets
@@ -454,13 +457,15 @@ kubectl get pods -n kube-system -l app.kubernetes.io/name=sealed-secrets
 ### Installing kubeseal CLI
 
 ```bash
-# Linux (amd64)
-# Pinned; newer releases: https://github.com/bitnami-labs/sealed-secrets/releases
-KUBESEAL_VERSION=0.41.2
-curl -Lo kubeseal.tar.gz \
-  "https://github.com/bitnami-labs/sealed-secrets/releases/download/v${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION}-linux-amd64.tar.gz"
-tar xzf kubeseal.tar.gz
-sudo install -m 755 kubeseal /usr/local/bin/kubeseal
+# Linux (amd64): release tarball, pinned and checked against the release
+# checksums (newer releases: https://github.com/bitnami-labs/sealed-secrets/releases)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/sealed-secrets_0.41.2_checksums.txt &&
+  grep ' kubeseal-0.41.2-linux-amd64.tar.gz$' sealed-secrets_0.41.2_checksums.txt | sha256sum -c - &&
+  tar xzf kubeseal-0.41.2-linux-amd64.tar.gz kubeseal &&
+  sudo install -m 755 kubeseal /usr/local/bin/kubeseal )
+kubeseal --version
 ```
 
 ### Sealing a secret
@@ -475,14 +480,23 @@ kubectl create secret generic db-credentials \
     --controller-name sealed-secrets-controller \
     --format yaml > sealed-db-credentials.yaml
 
-# Option B: seal from an existing file
-kubeseal --format yaml < plain-secret.yaml > sealed-secret.yaml
+# Option B: seal from an existing file (shown commented out: needs your own
+# plain-secret.yaml, which must never be committed)
+# kubeseal --format yaml < plain-secret.yaml > sealed-secret.yaml
+
+(
+[ -s sealed-db-credentials.yaml ] || { echo "kubeseal wrote nothing (is the controller running?): db-credentials kept"; exit 1; }
+# The plain db-credentials Secret from the start of this lesson is in the way:
+# the controller never overwrites a Secret it does not own, so delete it first
+kubectl delete secret db-credentials --ignore-not-found
 
 # Apply to the cluster
 kubectl apply -f sealed-db-credentials.yaml
 
 # The controller automatically creates the plain Secret
+kubectl wait --for=create secret/db-credentials --timeout=60s
 kubectl get secret db-credentials
+)
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for a complete annotated example.
@@ -540,14 +554,21 @@ flowchart LR
 
 ### Quick example with Vault
 
+ESO is optional here: the example needs a real Vault, and the course node has no spare memory for it. The block only runs if you set `INSTALL_ESO=yes`.
+
 ```bash
-# Install ESO
-helm repo add external-secrets https://charts.external-secrets.io
-helm install external-secrets external-secrets/external-secrets \
+( INSTALL_ESO=REPLACE_ME   # set to yes to install ESO (needs Helm, Module 08)
+[ "$INSTALL_ESO" = yes ] || { echo "Skipped: set INSTALL_ESO=yes"; exit 0; }
+helm repo add external-secrets https://charts.external-secrets.io --force-update
+helm upgrade --install external-secrets external-secrets/external-secrets \
   --version 2.15.0 \
   --namespace external-secrets \
-  --create-namespace
+  --create-namespace \
+  --wait --timeout 300s
+)
 ```
+
+To remove it again: `helm uninstall external-secrets -n external-secrets --ignore-not-found; kubectl delete namespace external-secrets --ignore-not-found`.
 
 ```yaml
 # SecretStore — how to authenticate to Vault
@@ -636,13 +657,13 @@ flowchart TD
 
 ```bash
 # Create a test namespace
-kubectl create namespace secrets-demo
+kubectl create namespace secrets-demo --dry-run=client -o yaml | kubectl apply -f -
 
 # Create a secret
 kubectl create secret generic app-secret \
   --from-literal=api-key='abc123' \
   --from-literal=db-password='hunter2' \
-  -n secrets-demo
+  -n secrets-demo --dry-run=client -o yaml | kubectl apply -f -
 
 # Deploy a pod that consumes the secret via volume mount
 kubectl apply -n secrets-demo -f - <<EOF
@@ -689,22 +710,32 @@ echo
 # Check audit logs for secret access (if enabled)
 # sudo grep '"resource":"secrets"' /var/lib/rancher/k3s/server/logs/audit.log
 
-# Sealed Secrets lab: the encryptedData values in the file are placeholders.
-# First install the controller and kubeseal (see the file header), then seal
-# real values for YOUR cluster and paste them into the file:
+# Sealed Secrets lab: needs the controller and kubeseal from the sections above.
+# Seal real values for YOUR cluster into a file (the encryptedData values in
+# labs/sealed-secret-example.yaml are only placeholders), then apply it
+kubectl create namespace sealed-demo --dry-run=client -o yaml | kubectl apply -f -
 kubectl create secret generic app-credentials \
   --namespace sealed-demo \
   --from-literal=api-key='demo-api-key' \
   --from-literal=db-password='demo-password' \
   --dry-run=client -o yaml \
 | kubeseal --controller-namespace kube-system \
-    --controller-name sealed-secrets-controller --format yaml
-# Then apply the edited file
-kubectl apply -f labs/sealed-secret-example.yaml
+    --controller-name sealed-secrets-controller --format yaml > sealed-app-credentials.yaml
+kubectl apply -f sealed-app-credentials.yaml
 
-# Clean up
-kubectl delete namespace secrets-demo
-kubectl delete namespace sealed-demo
+# The controller decrypts it and creates the plain Secret
+kubectl wait --for=create secret/app-credentials -n sealed-demo --timeout=60s
+kubectl get secret app-credentials -n sealed-demo -o jsonpath='{.data.api-key}' | base64 -d
+echo
+
+# Clean up (the sealed-secrets controller stays installed: Module 16 uses it)
+kubectl delete namespace secrets-demo --ignore-not-found
+kubectl delete namespace sealed-demo --ignore-not-found
+rm -f sealed-app-credentials.yaml
+# The examples from earlier in the lesson, in the default namespace
+kubectl delete sealedsecret db-credentials --ignore-not-found
+kubectl delete secret db-credentials registry-credentials --ignore-not-found
+rm -f sealed-db-credentials.yaml
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for the Sealed Secrets workflow.

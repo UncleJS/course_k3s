@@ -32,7 +32,7 @@ Install (choose ONE):
 
 ```bash
 # Option A: install script, pinned (newer releases: https://github.com/helm/helm/releases)
-curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
+curl -fsSL https://raw.githubusercontent.com/helm/helm/v4.3.2/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
 ```
 
 ```bash

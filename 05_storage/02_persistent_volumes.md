@@ -63,8 +63,9 @@ The separation of concerns:
 
 A PV is a piece of storage provisioned by an admin or dynamically by a StorageClass:
 
-```yaml
+```bash
 # manual-pv.yaml — manual (static) PV, hostPath example
+cat > manual-pv.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -81,9 +82,7 @@ spec:
   hostPath:
     path: /mnt/data/pv01
     type: DirectoryOrCreate
-```
-
-```bash
+EOF
 kubectl apply -f manual-pv.yaml
 kubectl get pv
 # NAME           CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS      STORAGECLASS   AGE
@@ -98,8 +97,8 @@ kubectl get pv
 
 A PVC requests storage from the cluster:
 
-```yaml
-# pvc.yaml
+```bash
+cat > pvc.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -118,15 +117,21 @@ spec:
   # selector:
   #   matchLabels:
   #     type: local
-```
-
-```bash
+EOF
 kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f pvc.yaml
 kubectl get pvc -n production
 # NAME       STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
 # app-data   Pending                                      local-path     10s
 # local-path uses WaitForFirstConsumer: the PVC binds once a pod uses it
+```
+
+Clean up these two examples (the PV keeps its `Retain` policy, so delete it by hand):
+
+```bash
+kubectl delete namespace production --ignore-not-found
+kubectl delete pv manual-pv-01 --ignore-not-found
+rm -f manual-pv.yaml pvc.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -161,9 +166,9 @@ kubectl get sc   # shorthand
 kubectl patch storageclass local-path \
   -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
 
-# Remove default from a StorageClass
-kubectl patch storageclass old-default \
-  -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+# Remove default from a StorageClass (old-default is a placeholder name)
+# kubectl patch storageclass old-default \
+#   -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -243,11 +248,16 @@ What happens to a PV when its PVC is deleted:
 
 ```bash
 # Check PV's reclaim policy
-PV_NAME=$(kubectl get pv -o jsonpath='{.items[0].metadata.name}')   # or pick one from: kubectl get pv
-kubectl get pv "$PV_NAME" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'; echo
+PV_NAME=$(kubectl get pv -o jsonpath='{.items[*].metadata.name}' | awk '{print $1}')   # or pick one from: kubectl get pv
+if [ -n "$PV_NAME" ]; then
+  kubectl get pv "$PV_NAME" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'; echo
+else
+  echo "No PVs in the cluster yet"
+fi
 
-# Change reclaim policy (e.g., protect critical data)
-kubectl patch pv my-pv -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+# Change reclaim policy (e.g., protect critical data). Not run here: a Retain PV
+# stays behind after its PVC is deleted, and you must delete it by hand.
+# kubectl patch pv "$PV_NAME" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -279,6 +289,7 @@ stateDiagram-v2
 
 ```bash
 # Full PVC lifecycle demo (labs/pvc-local-path.yaml holds a PVC and a pod that mounts it at /data)
+cd ~/course_k3s/05_storage
 kubectl apply -f labs/pvc-local-path.yaml
 
 # Check PVC status (Bound once the pod is scheduled)
@@ -286,7 +297,7 @@ kubectl get pvc local-path-pvc
 
 # Write to the volume from the pod
 kubectl wait --for=condition=Ready pod/test-local-path --timeout=120s
-kubectl exec -it test-local-path -- sh -c "echo data > /data/test.txt"
+kubectl exec test-local-path -- sh -c "echo data > /data/test.txt"
 
 # Delete the pod (data stays)
 kubectl delete pod test-local-path
@@ -438,6 +449,15 @@ kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snaps
 #    Without it, VolumeSnapshots never become ready.
 kubectl apply -k 'https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.7.1'
 kubectl -n kube-system rollout status deployment/snapshot-controller
+```
+
+Nothing else in this course needs them. To remove the controller and the CRDs again (this also deletes any VolumeSnapshots):
+
+```bash
+kubectl delete -k 'https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.7.1' --ignore-not-found
+kubectl delete crd volumesnapshotclasses.snapshot.storage.k8s.io \
+  volumesnapshotcontents.snapshot.storage.k8s.io \
+  volumesnapshots.snapshot.storage.k8s.io --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

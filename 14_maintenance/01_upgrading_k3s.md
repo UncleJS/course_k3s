@@ -782,8 +782,12 @@ sudo cat /var/lib/rancher/k3s/server/manifests/traefik.yaml | grep version
 
 # k3s rewrites its packaged manifests when the server starts. If the chart
 # did not update, restart k3s on a server so the manifest is re-applied;
-# helm-controller then runs a new helm-install-traefik Job
-sudo systemctl restart k3s
+# helm-controller then runs a new helm-install-traefik Job.
+# Only needed then, so it does nothing until you set RESTART_K3S=yes:
+( RESTART_K3S=REPLACE_ME   # set to yes if the Traefik chart did not update
+  [ "$RESTART_K3S" = yes ] || { echo "Skipped: set RESTART_K3S=yes"; exit 0; }
+  sudo systemctl restart k3s
+  kubectl wait --for=condition=Ready nodes --all --timeout=180s )
 kubectl get jobs -n kube-system | grep helm-install-traefik
 ```
 
@@ -803,7 +807,7 @@ kubectl get pods -n kube-system -l k8s-app=kube-dns
 kubectl get pods -n kube-system -l app=local-path-provisioner
 
 # Verify DNS resolution still works
-kubectl run dns-test --image=busybox:1.38 --rm -it \
+kubectl run dns-test --image=busybox:1.38 --rm --attach --restart=Never \
   -- nslookup kubernetes.default.svc.cluster.local
 ```
 
@@ -859,8 +863,12 @@ Kubernetes regularly removes deprecated API versions. Check the official migrati
 ```bash
 # Use pluto to detect deprecated APIs in your cluster before upgrading
 # Install a pinned pluto release (newer versions: https://github.com/FairwindsOps/pluto/releases)
-curl -fsSL https://github.com/FairwindsOps/pluto/releases/download/v5.24.6/pluto_5.24.6_linux_amd64.tar.gz | tar -xz pluto
-./pluto detect-all-in-cluster --target-versions k8s=v1.37.0
+# It is unpacked into a temporary directory and removed afterwards.
+( PLUTO_DIR=$(mktemp -d)
+  curl -fsSL https://github.com/FairwindsOps/pluto/releases/download/v5.24.6/pluto_5.24.6_linux_amd64.tar.gz \
+    | tar -xz -C "$PLUTO_DIR" pluto \
+    && "$PLUTO_DIR/pluto" detect-all-in-cluster --target-versions k8s=v1.37.0
+  rm -rf "$PLUTO_DIR" )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

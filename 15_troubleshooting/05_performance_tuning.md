@@ -120,8 +120,8 @@ kubectl top pods -A --containers
 # Filter to a specific namespace
 kubectl top pods -n my-app
 
-# Watch mode (re-run every 3 seconds)
-watch -n3 kubectl top pods -A --sort-by=cpu
+# Watch mode (re-run every 3 seconds; Ctrl+C to stop). Run it on its own:
+# watch -n3 kubectl top pods -A --sort-by=cpu
 ```
 
 ### Metrics Server Troubleshooting
@@ -166,13 +166,23 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "SELECT page_count * page_size / 1024 / 1024 AS size_mb FROM pragma_page_count(), pragma_page_size();"
 ```
 
-Vacuuming reclaims space and defragments the database. It is only safe with k3s stopped, so the API is down while it runs. Back up first:
+Vacuuming reclaims space and defragments the database. It is only safe with k3s stopped, so the API is down while it runs. The block backs up the database first, and does nothing until you set `VACUUM_DB=yes` in its first line:
 
 ```bash
+( VACUUM_DB=REPLACE_ME   # set to yes to stop k3s and vacuum state.db
+[ "$VACUUM_DB" = yes ] || { echo "Skipped: set VACUUM_DB=yes"; exit 0; }
+sudo test -f /var/lib/rancher/k3s/server/db/state.db || { echo "SQLite datastore only: skipped"; exit 0; }
 sudo systemctl stop k3s
-sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-vacuum-$(date +%Y%m%d-%H%M)"
-sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "VACUUM;"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-vacuum-$(date +%Y%m%d-%H%M%S)" \
+  && sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "VACUUM;"
 sudo systemctl start k3s
+)
+```
+
+Once the cluster works normally again, remove the backup copy (it is as large as the database):
+
+```bash
+sudo sh -c 'rm -rf /root/k3s-db-pre-vacuum-*'
 ```
 
 **Long-term fix:** Migrate to embedded etcd (`--cluster-init`) for clusters with > 100 nodes or
@@ -185,16 +195,27 @@ Traefik processes all ingress traffic and can become a bottleneck under high req
 ```bash
 # Check Traefik CPU/memory
 kubectl top pods -n kube-system -l app.kubernetes.io/name=traefik
+```
 
-# Increase Traefik replicas (horizontal scaling)
-kubectl scale deployment traefik --replicas=3 -n kube-system
+To scale Traefik, set the replica count in its `HelmChartConfig`. A plain `kubectl scale deployment traefik` does not last: the k3s Helm controller resets it on the next chart run. Module 07 (and Module 08) keep the one `traefik` HelmChartConfig in `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`, and k3s re-applies that file whenever it starts, so the change goes into that file too. The block below keeps every setting already in the file (Module 07's access logs, dashboard and resource limits, or Module 08's metrics) and only adds `deployment.replicas`. If the file does not exist yet, it starts from Module 07's settings. It saves the file as it was to `~/traefik-config-before-15-05.yaml` for the undo block, and does nothing until you set `SCALE_TRAEFIK=yes` in its first line.
 
-# Or configure via HelmChartConfig.
-# Warning: there is only one HelmChartConfig named "traefik". If you created
-# one in Module 07, applying this REPLACES its valuesContent. Check first and
-# merge these values into your existing file instead:
-kubectl -n kube-system get helmchartconfig traefik -o yaml 2>/dev/null | head -40
-cat <<EOF | kubectl apply -f -
+```bash
+( SCALE_TRAEFIK=REPLACE_ME   # set to yes to run 3 Traefik replicas (undo with the block below)
+[ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
+TCFG=/var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+# Save the file as it is now, once (an empty copy means there was no file)
+[ -f ~/traefik-config-before-15-05.yaml ] || \
+  { sudo cat "$TCFG" 2>/dev/null || true; } > ~/traefik-config-before-15-05.yaml
+if sudo grep -q '^    deployment:' "$TCFG" 2>/dev/null; then
+  echo "$TCFG already has a deployment: key: add replicas: 3 under it by hand"; exit 0
+fi
+if [ -s ~/traefik-config-before-15-05.yaml ]; then
+  # valuesContent is the last key in the file, so new values go at the end.
+  # sed adds a final newline if the file lacks one.
+  sed -e '$a\' ~/traefik-config-before-15-05.yaml > traefik-scaled.yaml
+else
+  # No file yet: start from the Module 07 settings
+  cat > traefik-scaled.yaml <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -202,16 +223,109 @@ metadata:
   namespace: kube-system
 spec:
   valuesContent: |-
-    deployment:
-      replicas: 3
+    # Enable access logs
+    logs:
+      access:
+        enabled: true
+
+    # Create the dashboard IngressRoute (on the internal "traefik" entrypoint)
+    ingressRoute:
+      dashboard:
+        enabled: true
+
+    # Optional: force an HTTP→HTTPS redirect on the web entrypoint.
+    # Left commented out: with it on, every plain-HTTP test in the labs
+    # (and in later modules) gets a 301 with an empty body instead of the app.
+    # Turn it on only after you have working certificates.
+    # ports:
+    #   web:
+    #     http:
+    #       redirections:
+    #         entryPoint:
+    #           to: websecure
+    #           scheme: https
+    #           permanent: true
+
+    # Set resource limits
     resources:
       requests:
-        cpu: 200m
-        memory: 128Mi
+        cpu: 100m
+        memory: 50Mi
       limits:
-        cpu: 2000m
-        memory: 512Mi
+        cpu: 300m
+        memory: 150Mi
 EOF
+fi
+# The one new setting (each replica keeps the small Module 07 requests,
+# which matters on the 4 GB course node)
+printf '\n    # Added in Module 15, Lesson 05\n    deployment:\n      replicas: 3\n' >> traefik-scaled.yaml
+sudo tee "$TCFG" < traefik-scaled.yaml >/dev/null
+rm -f traefik-scaled.yaml
+)
+```
+
+Check that three replicas come up (k3s applies the file within seconds, then the Helm controller needs a minute to run):
+
+```bash
+sleep 60
+kubectl -n kube-system get deploy traefik
+```
+
+Undo: write the file back as it was before the block above. If there was no file before the scaling, the block writes Module 07's original settings. Without a saved copy (the scaling never ran, or the undo already did) it changes nothing.
+
+```bash
+( SCALE_TRAEFIK=REPLACE_ME   # set to yes to undo the scaling above
+[ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
+TCFG=/var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+[ -f ~/traefik-config-before-15-05.yaml ] || { echo "No saved copy in ~/traefik-config-before-15-05.yaml: nothing to undo"; exit 0; }
+if [ -s ~/traefik-config-before-15-05.yaml ]; then
+  sudo tee "$TCFG" < ~/traefik-config-before-15-05.yaml >/dev/null
+else
+  sudo tee "$TCFG" >/dev/null <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    # Enable access logs
+    logs:
+      access:
+        enabled: true
+
+    # Create the dashboard IngressRoute (on the internal "traefik" entrypoint)
+    ingressRoute:
+      dashboard:
+        enabled: true
+
+    # Optional: force an HTTP→HTTPS redirect on the web entrypoint.
+    # Left commented out: with it on, every plain-HTTP test in the labs
+    # (and in later modules) gets a 301 with an empty body instead of the app.
+    # Turn it on only after you have working certificates.
+    # ports:
+    #   web:
+    #     http:
+    #       redirections:
+    #         entryPoint:
+    #           to: websecure
+    #           scheme: https
+    #           permanent: true
+
+    # Set resource limits
+    resources:
+      requests:
+        cpu: 100m
+        memory: 50Mi
+      limits:
+        cpu: 300m
+        memory: 150Mi
+EOF
+fi
+rm -f ~/traefik-config-before-15-05.yaml
+sleep 15
+kubectl rollout status deploy/traefik -n kube-system --timeout=180s
+)
 ```
 
 ### etcd Tuning (Embedded etcd Clusters)
@@ -222,6 +336,8 @@ For HA clusters with embedded etcd:
 # k3s does not ship etcdctl and has no `k3s etcdctl` subcommand.
 # Install etcdctl yourself (from the etcd release tarball), then point it
 # at the k3s etcd client certs:
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
+command -v etcdctl >/dev/null || { echo "etcdctl not installed: skipped"; exit 0; }
 export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
 export ETCDCTL_CACERT=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt
 export ETCDCTL_CERT=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt
@@ -232,6 +348,7 @@ sudo -E etcdctl endpoint status --write-out=table
 
 # Check etcd I/O latency
 sudo -E etcdctl check perf
+)
 
 # etcd tuning via a k3s config drop-in:
 # /etc/rancher/k3s/config.yaml.d/50-etcd.yaml
@@ -265,10 +382,11 @@ ps -o rss,args -C k3s-server
 
 ### Kernel Parameters (sysctl)
 
-```bash
-# Apply the following for production Kubernetes nodes
-# /etc/sysctl.d/99-k3s.conf
+These settings are for production nodes under heavy load; the course node does not need them. The block does nothing until you set `APPLY_SYSCTL=yes` in its first line, and the block after it removes them again.
 
+```bash
+( APPLY_SYSCTL=REPLACE_ME   # set to yes to write /etc/sysctl.d/99-k3s.conf
+[ "$APPLY_SYSCTL" = yes ] || { echo "Skipped: set APPLY_SYSCTL=yes"; exit 0; }
 cat <<'EOF' | sudo tee /etc/sysctl.d/99-k3s.conf
 # Network performance
 net.core.somaxconn = 32768
@@ -297,6 +415,17 @@ vm.dirty_background_ratio = 5
 EOF
 
 sudo sysctl --system
+)
+```
+
+Undo: remove the file and reload. Values that no other file sets keep their current value until the next reboot.
+
+```bash
+( APPLY_SYSCTL=REPLACE_ME   # set to yes to remove /etc/sysctl.d/99-k3s.conf
+[ "$APPLY_SYSCTL" = yes ] || { echo "Skipped: set APPLY_SYSCTL=yes"; exit 0; }
+sudo rm -f /etc/sysctl.d/99-k3s.conf
+sudo sysctl --system >/dev/null
+)
 ```
 
 ### CPU Governor
@@ -304,49 +433,83 @@ sudo sysctl --system
 Set the CPU scaling governor to `performance` to eliminate frequency scaling latency:
 
 ```bash
-# Check current governor
-cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+# Check current governor. Most VMs have no cpufreq: then there is nothing to tune.
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null \
+  || echo "no cpufreq on this machine (common on VMs): skip this section"
+```
 
-# Set to performance (apply to all CPUs)
-echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+The next block sets every CPU to `performance` now and at each boot, with a small systemd unit (`cpupower frequency-set -g performance` from the `kernel-tools` package does the same once, but does not persist). It does nothing until you set `SET_GOVERNOR=yes` in its first line, or if the machine has no cpufreq.
 
-# Persist across reboots (using cpupower)
-sudo dnf install -y kernel-tools   # provides cpupower on Rocky/RHEL
-sudo cpupower frequency-set -g performance
-
-# Or via systemd:
-cat <<'EOF' | sudo tee /etc/systemd/system/cpu-performance.service
+```bash
+( SET_GOVERNOR=REPLACE_ME   # set to yes to use the performance governor (undo with the next block)
+[ "$SET_GOVERNOR" = yes ] || { echo "Skipped: set SET_GOVERNOR=yes"; exit 0; }
+[ -e /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] || { echo "no cpufreq on this machine: nothing changed"; exit 0; }
+# One write per CPU: a redirect to a glob that matches several files fails.
+# $$ is how a systemd unit passes a literal $ to the shell.
+cat <<'EOF' | sudo tee /etc/systemd/system/cpu-performance.service >/dev/null
 [Unit]
 Description=Set CPU governor to performance
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'echo performance > /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$$f"; done'
 
 [Install]
 WantedBy=multi-user.target
 EOF
+sudo systemctl daemon-reload
 sudo systemctl enable --now cpu-performance
+cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort | uniq -c
+)
+```
+
+Undo: remove the unit. The governor goes back to the default at the next reboot.
+
+```bash
+( SET_GOVERNOR=REPLACE_ME   # set to yes to remove the cpu-performance unit
+[ "$SET_GOVERNOR" = yes ] || { echo "Skipped: set SET_GOVERNOR=yes"; exit 0; }
+sudo systemctl disable cpu-performance 2>/dev/null || true
+sudo rm -f /etc/systemd/system/cpu-performance.service
+sudo systemctl daemon-reload
+)
 ```
 
 ### Disk Scheduler
 
-For NVMe SSDs, use the `none` scheduler (no scheduling overhead):
+For NVMe SSDs, use the `none` scheduler (no scheduling overhead); for SATA SSDs, `mq-deadline`. Disk names differ per machine (`nvme0n1`, `sda`, and `vda` on a KVM VM such as the course node), so check yours first:
 
 ```bash
-# Check current scheduler
-cat /sys/block/nvme0n1/queue/scheduler
+# Current scheduler of every disk (the active one is in [brackets])
+for d in $(lsblk -dno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+  printf '%-10s %s\n' "$d" "$(cat /sys/block/$d/queue/scheduler)"
+done
+```
 
-# Set to none (NVMe) or mq-deadline (SATA SSD)
-echo none | sudo tee /sys/block/nvme0n1/queue/scheduler
-echo mq-deadline | sudo tee /sys/block/sda/queue/scheduler
+The next block applies that policy now and keeps it with a udev rule. It only touches `nvme*` disks and non-rotational `sd*` disks, so a VM's `vda` keeps its setting (the hypervisor schedules the real I/O). It does nothing until you set `SET_SCHEDULER=yes` in its first line.
 
-# Persist via udev rule
-cat <<'EOF' | sudo tee /etc/udev/rules.d/60-io-scheduler.rules
-ACTION=="add|change", KERNEL=="nvme[0-9]*", ATTR{queue/scheduler}="none"
+```bash
+( SET_SCHEDULER=REPLACE_ME   # set to yes to install the udev rule (undo with the next block)
+[ "$SET_SCHEDULER" = yes ] || { echo "Skipped: set SET_SCHEDULER=yes"; exit 0; }
+cat <<'EOF' | sudo tee /etc/udev/rules.d/60-io-scheduler.rules >/dev/null
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ENV{DEVTYPE}=="disk", ATTR{queue/scheduler}="none"
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
 EOF
-sudo udevadm trigger
+sudo udevadm control --reload
+sudo udevadm trigger --subsystem-match=block --action=change
+for d in $(lsblk -dno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+  printf '%-10s %s\n' "$d" "$(cat /sys/block/$d/queue/scheduler)"
+done
+)
+```
+
+Undo: remove the rule. The kernel default comes back at the next reboot.
+
+```bash
+( SET_SCHEDULER=REPLACE_ME   # set to yes to remove the udev rule
+[ "$SET_SCHEDULER" = yes ] || { echo "Skipped: set SET_SCHEDULER=yes"; exit 0; }
+sudo rm -f /etc/udev/rules.d/60-io-scheduler.rules
+sudo udevadm control --reload
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -361,15 +524,17 @@ CPU throttling occurs when a container's CPU usage exceeds its `limits.cpu`. Thr
 counted in the `cpu.throttled_time` cgroup metric.
 
 ```bash
-# Set these to your own values first (or export them once in your shell):
-POD="${POD:-REPLACE_ME}"
-[ "$POD" != REPLACE_ME ] || echo "set POD first"
+# Set these to your own values first:
+( POD="REPLACE_ME"; NAMESPACE="default"
+[ "$POD" != REPLACE_ME ] || { echo "set POD first"; exit 0; }
 
 # Check CPU throttling stats for a pod's containers (run on the node)
 # The systemd cgroup driver writes the pod UID with "_" instead of "-"
 # (e.g. kubepods-burstable-pod1234_abcd.slice), so convert it first
-POD_UID=$(kubectl get pod "${POD}" -o jsonpath='{.metadata.uid}' | tr - _)
+POD_UID=$(kubectl get pod "${POD}" -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}' | tr - _)
+[ -n "$POD_UID" ] || { echo "pod $POD not found in $NAMESPACE"; exit 0; }
 sudo find /sys/fs/cgroup -name "cpu.stat" -path "*${POD_UID}*" -exec grep -H throttled {} \;
+)
 
 # A simpler approach: check with cAdvisor metrics (if Prometheus installed)
 # container_cpu_cfs_throttled_seconds_total{namespace="my-app"}
@@ -461,8 +626,8 @@ spec:
 kubectl describe hpa my-api-hpa -n my-app
 kubectl get events -n my-app | grep HorizontalPodAutoscaler
 
-# Watch HPA status
-watch kubectl get hpa -n my-app
+# Watch HPA status (Ctrl+C to stop). Run it on its own:
+# watch kubectl get hpa -n my-app
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -476,15 +641,22 @@ Go's `pprof` profiler can identify CPU and memory bottlenecks.
 
 ### Accessing pprof on k3s Components
 
+In k3s the API server is not a pod: it runs inside the k3s server process. k3s has an experimental flag that serves pprof on the supervisor port (6443). It is not meant for production and it restarts k3s, so the block does nothing until you set `ENABLE_PPROF=yes` in its first line; remove the drop-in when you are done (block below).
+
 ```bash
-# In k3s the API server is not a pod: it runs inside the k3s server process.
-# k3s has an experimental flag that serves pprof on the supervisor port (6443).
-# Not recommended for production; remove the drop-in when you are done.
+( ENABLE_PPROF=REPLACE_ME   # set to yes to turn on pprof (restarts k3s)
+[ "$ENABLE_PPROF" = yes ] || { echo "Skipped: set ENABLE_PPROF=yes"; exit 0; }
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 sudo tee /etc/rancher/k3s/config.yaml.d/90-pprof.yaml > /dev/null <<'EOF'
 enable-pprof: true
 EOF
 sudo systemctl restart k3s
+)
+```
+
+Collect profiles on the server node. The files are analysed with `go tool pprof`, which needs a Go toolchain: the course node has none, so copy the files to a machine with Go.
+
+```bash
 
 # Collect profiles on the server node, using the admin client cert
 TLS=/var/lib/rancher/k3s/server/tls
@@ -494,18 +666,28 @@ PPROF="https://127.0.0.1:6443/debug/pprof"
 sudo curl -s --cacert "$TLS/server-ca.crt" \
   --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
   "$PPROF/profile?seconds=30" -o cpu.pprof
-go tool pprof cpu.pprof
+# On a machine with Go: go tool pprof cpu.pprof
 
 # Heap memory profile
 sudo curl -s --cacert "$TLS/server-ca.crt" \
   --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
   "$PPROF/heap" -o heap.pprof
-go tool pprof heap.pprof
+# On a machine with Go: go tool pprof heap.pprof
 
 # Goroutine dump
 sudo curl -s --cacert "$TLS/server-ca.crt" \
   --cert "$TLS/client-admin.crt" --key "$TLS/client-admin.key" \
   "$PPROF/goroutine?debug=1" | head -50
+```
+
+When you are done, turn pprof off again:
+
+```bash
+( sudo test -f /etc/rancher/k3s/config.yaml.d/90-pprof.yaml || { echo "pprof is not enabled: nothing to undo"; exit 0; }
+sudo rm -f /etc/rancher/k3s/config.yaml.d/90-pprof.yaml
+sudo systemctl restart k3s
+)
+sudo rm -f cpu.pprof heap.pprof
 ```
 
 ### Profiling Your Own Go Applications
@@ -538,19 +720,24 @@ go tool pprof http://localhost:6060/debug/pprof/heap
 ### Benchmarking Commands
 
 ```bash
-# Set these to your own values first (or export them once in your shell):
-TARGET_NODE_IP="${TARGET_NODE_IP:-REPLACE_ME}"
-[ "$TARGET_NODE_IP" != REPLACE_ME ] || echo "set TARGET_NODE_IP first"
-
 # API Server latency benchmark
 time kubectl get pods -A --request-timeout=60s
 
-# etcd performance check (etcdctl installed separately, ETCDCTL_* set as above)
-sudo -E etcdctl check perf --load=l   # l = large dataset
+# etcd performance check (embedded etcd and etcdctl only; same ETCDCTL_* as above)
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
+  command -v etcdctl >/dev/null || { echo "etcdctl not installed: skipped"; exit 0; }
+  export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+  export ETCDCTL_CACERT=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt
+  export ETCDCTL_CERT=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt
+  export ETCDCTL_KEY=/var/lib/rancher/k3s/server/tls/etcd/server-client.key
+  sudo -E etcdctl check perf --load=l )   # l = large dataset
 
-# Network bandwidth between nodes (requires iperf3)
-# On target node, run: iperf3 -s
-iperf3 -c "${TARGET_NODE_IP}" -t 30 -P 4
+# Network bandwidth between nodes (multi-node only; needs iperf3 on both nodes:
+# sudo dnf install -y iperf3, then run "iperf3 -s" on the target node)
+( TARGET_NODE_IP="REPLACE_ME"
+  [ "$TARGET_NODE_IP" != REPLACE_ME ] || { echo "Skipped: set TARGET_NODE_IP (multi-node only)"; exit 0; }
+  command -v iperf3 >/dev/null || sudo dnf install -y iperf3
+  iperf3 -c "${TARGET_NODE_IP}" -t 30 -P 4 )
 
 # Disk I/O benchmark (using fio). Writes a 1 GiB test file; check free space
 # first (df -h /var/lib/rancher) — the course node has a 20 GB disk.
@@ -563,7 +750,7 @@ sudo fio --name=seqwrite --rw=write --bs=1M --size=1G \
 sudo rm -f /var/lib/rancher/k3s/bench-test
 
 # DNS query benchmark
-kubectl run dns-bench --rm -it --restart=Never \
+kubectl run dns-bench --rm --attach --restart=Never \
   --image=nicolaka/netshoot:v0.17 \
   -- bash -c 'for i in $(seq 1 100); do
     dig +short kubernetes.default.svc.cluster.local @10.43.0.10 > /dev/null

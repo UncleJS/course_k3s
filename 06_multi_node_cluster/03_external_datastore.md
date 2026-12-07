@@ -240,8 +240,8 @@ sudo chmod 600 /etc/rancher/k3s/config.yaml
 curl -sfL https://get.k3s.io | sh -
 )
 
-# Verify the kine table was created
-mysql -h 192.168.1.50 -u k3s -p k3s -e "SHOW TABLES;"   # asks for the password
+# Verify the kine table was created (on that VM, with your DB host; asks for the password)
+# mysql -h 192.168.1.50 -u k3s -p k3s -e "SHOW TABLES;"
 # +-------------------+
 # | Tables_in_k3s     |
 # +-------------------+
@@ -445,8 +445,10 @@ sudo dnf install -y jq sqlite   # Ubuntu/Debian: sudo apt-get install -y jq sqli
 ```bash
 (
 set -euo pipefail
+umask 077   # the secrets export holds every Secret in clear text
 command -v jq >/dev/null || { echo "jq is not installed: run the dnf line above"; exit 1; }
 mkdir -p cluster-backup
+chmod 700 cluster-backup
 FILTER='.items |= map(select(.metadata.namespace != "kube-system" and .metadata.name != "kube-root-ca.crt"))
   | del(.items[].metadata.resourceVersion, .items[].metadata.uid,
         .items[].metadata.creationTimestamp, .items[].metadata.managedFields,
@@ -474,10 +476,14 @@ DATASTORE="REPLACE_ME"   # e.g. mysql://k3s:PASSWORD@tcp(DB_HOST:3306)/k3s
 [ "$DATASTORE" != REPLACE_ME ] || { echo "Set DATASTORE first"; exit 1; }
 [ -s cluster-backup/deployments.json ] || { echo "Run Step 1 first"; exit 1; }
 ! sudo grep -q '^datastore-endpoint:' /etc/rancher/k3s/config.yaml 2>/dev/null || { echo "config.yaml already has a datastore-endpoint"; exit 1; }
+umask 077
+# If the dump fails, start k3s again on the old datastore
+trap 'echo "Failed: starting k3s again on SQLite"; sudo systemctl start k3s' ERR
 sudo systemctl stop k3s
 # SQLite dump for reference (optional)
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump > sqlite-dump.sql
 chmod 600 sqlite-dump.sql
+trap - ERR
 sudo mkdir -p /etc/rancher/k3s
 # Append the key; add a newline first if config.yaml does not end with one
 { sudo test -s /etc/rancher/k3s/config.yaml && [ -n "$(sudo tail -c1 /etc/rancher/k3s/config.yaml)" ] && echo
@@ -560,10 +566,13 @@ Run these blocks as your **normal user**, logged in directly over SSH (not throu
 **Step A1: install the tools and let your user services run at boot.**
 
 ```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
 sudo dnf install -y podman mariadb openssl
 # Start your user's systemd instance at boot, even when you are not logged in
 sudo loginctl enable-linger "$USER"
 loginctl show-user "$USER" --property=Linger   # expect: Linger=yes
+)
 ```
 
 **Step A2: create the secrets and the Quadlet units, then start MariaDB.** The k3s user's password is saved to `~/.mariadb-k3s.pass` (mode 600), because k3s needs it in its config file; the root password goes only into a Podman secret. A re-run reuses both, so they keep matching the data in the volume.
@@ -667,7 +676,13 @@ mysql -h 127.0.0.1 -u k3s -p"$(cat ~/.mariadb-k3s.pass)" k3s -e "SELECT COUNT(*)
 **Remove the lab.** Warning: the first block **uninstalls k3s and deletes the cluster** on this VM; run it only on the lab VM, when you are done.
 
 ```bash
+(
+# Proceed only on the lab VM: k3s points at the local MariaDB from Step A3
+sudo grep -qF '@tcp(127.0.0.1:3306)/k3s"' /etc/rancher/k3s/config.yaml 2>/dev/null \
+  && [ -e ~/.config/containers/systemd/mariadb-k3s.container ] \
+  || { echo "Not the external-datastore lab VM: nothing removed"; exit 0; }
 sudo /usr/local/bin/k3s-uninstall.sh
+)
 ```
 
 Then remove MariaDB, its data and its secrets (this deletes the lab database for good):

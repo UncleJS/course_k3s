@@ -116,6 +116,8 @@ See Module 11 (GitOps Concepts) for a detailed comparison. In summary:
 
 Simplest approach. The CI pipeline applies YAML manifests directly.
 
+**Explanation only:** this runs in a CI job, with the job's repository checked out; the course node has no `deploy/deployment.yaml`.
+
 ```bash
 # In your CI pipeline
 kubectl apply -f deploy/deployment.yaml
@@ -128,6 +130,8 @@ kubectl rollout status deployment/my-app --timeout=3m
 ### Pattern 2: Helm upgrade --install
 
 Deploy or upgrade a Helm release from CI.
+
+**Explanation only:** this runs in a CI job that has `GIT_SHA`, a `Containerfile` and the `charts/my-app` chart; the course node has none of them.
 
 ```bash
 # Build and push image (reads ./Containerfile)
@@ -152,13 +156,14 @@ helm upgrade --install my-app ./charts/my-app \
 The CI pipeline updates an image tag in the Git repository. The GitOps agent (Flux/ArgoCD) does the actual deployment.
 
 ```bash
-# After pushing the image
+( # After pushing the image
 NEW_TAG="ghcr.io/my-org/my-app:$GIT_SHA"
 
 # Update the image tag in the kustomize overlay
 # (uses kustomize CLI or sed/yq to update the file)
 # (kustomize edit works on the kustomization.yaml in the current directory)
-cd infra-repo/overlays/production
+# Stop here if the directory is missing, so git never commits in another checkout
+cd infra-repo/overlays/production || { echo "infra-repo/overlays/production not found: nothing committed"; exit 0; }
 kustomize edit set image my-app=$NEW_TAG
 # OR: yq -i ".images[0].newTag = \"$GIT_SHA\"" kustomization.yaml
 
@@ -167,6 +172,7 @@ git commit -m "chore: update my-app to $GIT_SHA"
 git push
 
 # The GitOps agent detects the commit and deploys automatically
+)
 ```
 
 **Pros:** Full GitOps benefits, pipeline has no cluster access.
@@ -190,6 +196,8 @@ git push
 
 ### GHCR (recommended for GitHub-hosted projects)
 
+**Explanation only:** this runs in a GitHub Actions job, which sets `GITHUB_TOKEN`, `GITHUB_ACTOR`, `GITHUB_REPOSITORY_OWNER` and `GITHUB_SHA`.
+
 ```bash
 # Login (in CI, use ${{ secrets.GITHUB_TOKEN }})
 echo "$GITHUB_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -211,16 +219,28 @@ podman push "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0"
 Run a local registry alongside k3s:
 
 ```bash
-# Run a local registry
-podman run -d \
+# Run a local registry (skipped if it already exists)
+podman container exists registry || podman run -d \
   --restart=always \
   --name registry \
   -p 5000:5000 \
   docker.io/library/registry:3
 
-# Push to local registry (plain HTTP, so skip TLS verification)
-podman tag my-app:1.0.0 localhost:5000/my-app:1.0.0
-podman push --tls-verify=false localhost:5000/my-app:1.0.0
+# Push to local registry (plain HTTP, so skip TLS verification).
+# Needs an image called my-app:1.0.0 built with podman first.
+if podman image exists my-app:1.0.0; then
+  podman tag my-app:1.0.0 localhost:5000/my-app:1.0.0
+  podman push --tls-verify=false localhost:5000/my-app:1.0.0
+else
+  echo "no my-app:1.0.0 image: build one with podman first"
+fi
+```
+
+When you no longer need the registry, remove it with its stored images:
+
+```bash
+podman rm -f -v registry 2>/dev/null   # -v also removes its anonymous storage volume
+podman rmi -f localhost:5000/my-app:1.0.0 docker.io/library/registry:3 2>/dev/null || true
 ```
 
 Configure k3s to trust the local registry by creating `/etc/rancher/k3s/registries.yaml`:
@@ -299,9 +319,12 @@ fi
 
 ```bash
 # Restart the k3s server so it reissues its serving certificate with the new name
-sudo systemctl restart k3s
-until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done   # wait for the API server
-kubectl wait --for=condition=Ready node --all --timeout=120s
+# (only when a tls-san list exists, that is, after the block above added it)
+( sudo grep -q '^tls-san:' /etc/rancher/k3s/config.yaml 2>/dev/null \
+    || { echo "no tls-san in /etc/rancher/k3s/config.yaml: no restart needed"; exit 0; }
+  sudo systemctl restart k3s
+  for i in $(seq 60); do kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 2; done   # wait up to 2 min
+  kubectl wait --for=condition=Ready node --all --timeout=120s )
 
 # Check that the certificate now lists the name (look for it under "Subject Alternative Name")
 echo | openssl s_client -connect 127.0.0.1:6443 2>/dev/null \
@@ -345,7 +368,10 @@ Create a least-privilege ServiceAccount for CI deployments. The Role below delib
 - The chart must not create its own ServiceAccount: install with `--set serviceAccount.create=false` (the default `helm create` chart supports this), or have an admin create it once.
 - Image pull Secrets and application Secrets are created once by an admin (you), not by the pipeline.
 
-```yaml
+Write the manifest and apply it:
+
+```bash
+cat > ci-deployer-rbac.yaml <<'EOF'
 ---
 # Namespace for the application
 apiVersion: v1
@@ -405,6 +431,8 @@ roleRef:
   kind: Role
   name: ci-deployer
   apiGroup: rbac.authorization.k8s.io
+EOF
+kubectl apply -f ci-deployer-rbac.yaml
 ```
 
 > **This Role is still powerful.** Anyone who can create or patch a Deployment in a namespace can start a pod that mounts **any Secret** in that namespace and runs as **any ServiceAccount** in it. Treat the CI kubeconfig as access to everything in `production`: keep real secrets for other apps out of that namespace, and never bind the namespace's ServiceAccounts to cluster-wide roles.
@@ -422,7 +450,8 @@ kubectl auth can-i get pods -n kube-system --as "$SA"            # no
 
 ### Generate a long-lived token (Kubernetes 1.24+)
 
-```yaml
+```bash
+cat > ci-deployer-token.yaml <<'EOF'
 # ServiceAccount token secret (explicit for CI use)
 apiVersion: v1
 kind: Secret
@@ -432,11 +461,14 @@ metadata:
   annotations:
     kubernetes.io/service-account.name: ci-deployer
 type: kubernetes.io/service-account-token
+EOF
+kubectl apply -f ci-deployer-token.yaml
 ```
 
 ```bash
-# Wait until the token controller has filled in the token, then show it
-until [ -n "$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' 2>/dev/null)" ]; do
+# Wait (up to 60 s) until the token controller has filled in the token, then show it
+for i in $(seq 30); do
+  [ -n "$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' 2>/dev/null)" ] && break
   sleep 2
 done
 kubectl get secret ci-deployer-token -n production \
@@ -453,9 +485,8 @@ else
   K3S_CA=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
   CI_TOKEN=$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' | base64 -d)
 
-  # Write the kubeconfig to a private file
-  umask 077
-  cat > "$HOME/ci-kubeconfig-production.yaml" <<EOF
+  # Write the kubeconfig to a private file (umask only inside the subshell)
+  (umask 077; cat > "$HOME/ci-kubeconfig-production.yaml") <<EOF
 apiVersion: v1
 kind: Config
 clusters:

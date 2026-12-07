@@ -411,7 +411,7 @@ sudo journalctl -u k3s -n 100 --no-pager
 # Step 3: Check node resource usage
 df -h          # disk
 free -h        # memory
-top            # CPU + processes
+top -bn1 | head -20   # CPU + processes (one snapshot)
 ```
 
 ### Common Causes and Fixes
@@ -425,15 +425,21 @@ top            # CPU + processes
 | Network partition | Node cannot reach API server | Check firewall, VPN, MTU |
 
 ```bash
-# Quick fix: restart k3s-agent
-sudo systemctl restart k3s-agent
-sleep 30
+# Quick fix: restart k3s-agent (agent nodes only; a server runs the kubelet in k3s)
+if systemctl cat k3s-agent >/dev/null 2>&1; then
+  sudo systemctl restart k3s-agent
+  sleep 30
+else
+  echo "no k3s-agent on this host: run this on agent nodes only"
+fi
 kubectl get nodes
 
 # Clean up unused images (frees disk space).
 # Warning: this also removes images imported for air-gapped use and any image
 # not used by a running container; they must be pulled or imported again.
-sudo /usr/local/bin/k3s crictl rmi --prune
+( PRUNE_IMAGES=REPLACE_ME   # set to yes to delete every unused image
+  [ "$PRUNE_IMAGES" = yes ] || { echo "Skipped: set PRUNE_IMAGES=yes"; exit 0; }
+  sudo /usr/local/bin/k3s crictl rmi --prune )
 
 # Clean up exited containers (this also removes the logs that
 # `kubectl logs --previous` would show for them)
@@ -480,6 +486,9 @@ chronyc tracking
 # k3s certificates expire after 1 year (auto-renewed if k3s restarts before expiry)
 # Force rotation of the LEAF certificates (rotation requires the service stopped):
 # sudo needs the full path: secure_path leaves out /usr/local/bin (Module 02)
+# It stops k3s, so the block does nothing until you set ROTATE_CERTS=yes:
+( ROTATE_CERTS=REPLACE_ME   # set to yes to stop k3s and rotate the leaf certs
+[ "$ROTATE_CERTS" = yes ] || { echo "Skipped: set ROTATE_CERTS=yes"; exit 0; }
 sudo systemctl stop k3s
 sudo /usr/local/bin/k3s certificate rotate || echo "ROTATE FAILED: read the error above"
 sudo systemctl start k3s
@@ -488,6 +497,7 @@ kubectl wait --for=condition=Ready nodes --all --timeout=180s 2>/dev/null || tru
 # Copy it again, or kubectl keeps using the old cert from ~/.kube/config:
 sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
 kubectl get nodes
+)
 ```
 
 ### Fix: Certificate Mismatch (node added with wrong IP/hostname)
@@ -501,6 +511,9 @@ A hostname/IP change usually just means the serving cert is missing a SAN. Add t
 #      - new-name-or-ip
 # 2. Rotate leaf certificates (service stopped):
 # sudo needs the full path: secure_path leaves out /usr/local/bin (Module 02)
+# It stops k3s, so the block does nothing until you set ROTATE_CERTS=yes:
+( ROTATE_CERTS=REPLACE_ME   # set to yes to stop k3s and rotate the leaf certs
+[ "$ROTATE_CERTS" = yes ] || { echo "Skipped: set ROTATE_CERTS=yes"; exit 0; }
 sudo systemctl stop k3s
 sudo /usr/local/bin/k3s certificate rotate || echo "ROTATE FAILED: read the error above"
 sudo systemctl start k3s
@@ -509,6 +522,7 @@ kubectl wait --for=condition=Ready nodes --all --timeout=180s 2>/dev/null || tru
 # Copy it again, or kubectl keeps using the old cert from ~/.kube/config:
 sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
 kubectl get nodes
+)
 ```
 
 > ⚠ **Do not** `rm` the CA files (`server-ca.*`, `client-ca.*`, etc.) under
@@ -698,24 +712,33 @@ kubectl get serviceaccount -n my-app
 kubectl create role pod-reader \
   --verb=get,list,watch \
   --resource=pods \
-  -n my-app
+  -n my-app --dry-run=client -o yaml | kubectl apply -f -
 
 # Bind the Role to the service account
 kubectl create rolebinding pod-reader-binding \
   --role=pod-reader \
   --serviceaccount=my-app:my-sa \
-  -n my-app
+  -n my-app --dry-run=client -o yaml | kubectl apply -f -
 
-# Or use a ClusterRole for cluster-wide access:
-kubectl create clusterrolebinding pod-reader-global \
-  --clusterrole=view \
-  --serviceaccount=my-app:my-sa
+# Or, only if the account really needs read access to every namespace,
+# use a ClusterRole for cluster-wide access (not needed for this example):
+#   kubectl create clusterrolebinding pod-reader-global \
+#     --clusterrole=view \
+#     --serviceaccount=my-app:my-sa
 
 # Verify
 kubectl auth can-i list pods \
   --namespace my-app \
   --as system:serviceaccount:my-app:my-sa
 # yes
+```
+
+Remove the example Role and RoleBinding when you are done (and the cluster-wide binding, if you created it):
+
+```bash
+kubectl delete rolebinding pod-reader-binding -n my-app --ignore-not-found
+kubectl delete role pod-reader -n my-app --ignore-not-found
+kubectl delete clusterrolebinding pod-reader-global --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

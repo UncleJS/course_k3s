@@ -40,6 +40,7 @@
    - [Automating Restore Validation](#automating-restore-validation)
    - [What to Test in Each Drill](#what-to-test-in-each-drill)
 12. [Runbook Template](#runbook-template)
+   - [Freeing the Node After Module 13](#freeing-the-node-after-module-13)
 13. [Further Reading](#further-reading)
 
 ---
@@ -234,12 +235,14 @@ sudo /usr/local/bin/k3s etcd-snapshot ls --etcd-s3 --etcd-s3-bucket my-k3s-backu
 Perform this on **every** server node simultaneously (or in quick succession).
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # Server node 1 (and 2, 3...)
 sudo systemctl stop k3s
 
 # Confirm the k3s server process is gone. containerd-shim processes for
 # running pods may remain: that is expected and does not block the restore.
 pgrep -a -x k3s-server || echo "k3s server stopped"
+)
 ```
 
 ### Phase 3 — Restore on the First Server Node
@@ -251,14 +254,17 @@ Choose ONE: a local snapshot or an S3 snapshot. Replace the example snapshot nam
 **Local snapshot:**
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
+)
 ```
 
 **S3 snapshot** (k3s downloads it):
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
@@ -269,6 +275,7 @@ sudo /usr/local/bin/k3s server \
   --etcd-s3-region=us-east-1 \
   --etcd-s3-access-key="${AWS_ACCESS_KEY_ID}" \
   --etcd-s3-secret-key="${AWS_SECRET_ACCESS_KEY}"
+)
 ```
 
 The command exits after logging a message like:
@@ -310,10 +317,11 @@ if [ "$RESTORE_NODE" = REPLACE_ME ]; then
   echo "set RESTORE_NODE first"
 elif [ "$(hostname)" = "$RESTORE_NODE" ]; then
   echo "this is the restored server: do NOT delete its db here"
-else
+else (
+  sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
   sudo rm -rf /var/lib/rancher/k3s/server/db/
   sudo systemctl start k3s
-fi
+) fi
 ```
 
 Then, from server-1, check that the node appears and becomes `Ready` before you do the next one:
@@ -326,7 +334,7 @@ sudo /usr/local/bin/k3s kubectl get nodes
 
 ```bash
 # On each agent node:
-sudo systemctl restart k3s-agent
+if systemctl cat k3s-agent >/dev/null 2>&1; then sudo systemctl restart k3s-agent; else echo "no k3s-agent on this host: run this on agent nodes only"; fi
 ```
 
 Agents do not hold etcd data, so no data directory removal is needed.
@@ -370,6 +378,7 @@ echo "Using backup: ${BACKUP:-NONE FOUND, create one in Lesson 02}"
 This restores every namespace in the backup. On your course node most of them still exist, so only the missing objects come back; the demo namespace is deleted first to show the effect.
 
 ```bash
+( [ -n "$BACKUP" ] || { echo "BACKUP is empty: run the BACKUP block above first (nothing deleted)"; exit 0; }
 # List available backups
 velero backup get
 
@@ -388,6 +397,7 @@ velero restore logs "${RESTORE}"
 
 # Check final status (should be "Completed")
 velero restore get
+)
 ```
 
 ### Restore to a Fresh Cluster
@@ -395,15 +405,13 @@ velero restore get
 If restoring to a brand-new cluster after total loss: `velero install` needs the S3 credentials file again. Create `/tmp/velero-credentials` first as shown in [Lesson 02, Restore to a Fresh Cluster](02_velero_backup.md#restore-to-a-fresh-cluster-total-loss-scenario) (from the `cloud-credentials` Secret of a cluster that still has Velero, or from the S3 keys you stored outside the cluster).
 
 ```bash
+( # Steps 1-3 run only once S3_URL is set: they are meant for the NEW cluster
 # 1. Install Velero on the new cluster, pointing to the same object store.
 #    S3_URL must be reachable from the new cluster: the *.svc name of the old
 #    cluster is not (see Lesson 02, "Expose SeaweedFS for the Drill").
 S3_URL="REPLACE_ME"    # e.g. http://192.168.1.50:30833
-if [ "$S3_URL" = REPLACE_ME ]; then
-  echo "set S3_URL first"
-elif [ ! -s /tmp/velero-credentials ]; then
-  echo "create /tmp/velero-credentials first (see above)"
-else
+[ "$S3_URL" != REPLACE_ME ] || { echo "Skipped: set S3_URL first"; exit 0; }
+[ -s /tmp/velero-credentials ] || { echo "create /tmp/velero-credentials first (see above)"; exit 0; }
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
@@ -413,7 +421,6 @@ velero install \
   --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
-fi
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
 # (Velero discovers existing backups automatically from the BSL)
@@ -425,8 +432,10 @@ BACKUP=$(kubectl get backups.velero.io -n velero \
   --sort-by=.metadata.creationTimestamp \
   -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
   | grep '^full-cluster' | tail -1)
-[ -n "$BACKUP" ] && velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
+[ -n "$BACKUP" ] || { echo "no Completed full-cluster backup synced yet"; exit 0; }
+velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
   --from-backup "$BACKUP" --wait
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -438,17 +447,20 @@ BACKUP=$(kubectl get backups.velero.io -n velero \
 ### Restore a Single Namespace
 
 ```bash
+( [ -n "$BACKUP" ] || { echo "BACKUP is empty: run the BACKUP block above first (nothing deleted)"; exit 0; }
 kubectl delete namespace my-app --wait=true     # simulate the loss (demo namespace)
 velero restore create "ns-restore-$(date +%Y%m%d-%H%M)" \
   --from-backup "${BACKUP}" \
   --include-namespaces my-app --wait
 
 kubectl get all -n my-app
+)
 ```
 
 ### Restore a Single Resource Type
 
 ```bash
+( [ -n "$BACKUP" ] || { echo "BACKUP is empty: run the BACKUP block above first (nothing deleted)"; exit 0; }
 # Restore only Secrets across all namespaces (existing ones are skipped)
 velero restore create "secrets-restore-$(date +%Y%m%d-%H%M)" \
   --from-backup "${BACKUP}" \
@@ -463,6 +475,7 @@ velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --include-namespaces my-app \
   --selector "app=my-api" --wait
 kubectl get configmap my-config -n my-app
+)
 ```
 
 ### Namespace Mapping (Restore to Different Namespace)
@@ -499,8 +512,8 @@ and can be copied into your team's incident management system.
 sudo systemctl status k3s
 sudo journalctl -u k3s -n 50
 
-# 3. Attempt a simple restart (if this is transient)
-sudo systemctl restart k3s
+# 3. Attempt a simple restart (if this is transient); skipped while k3s is running
+systemctl is-active --quiet k3s && echo "k3s is running: no restart needed" || sudo systemctl restart k3s
 sleep 30
 sudo /usr/local/bin/k3s kubectl get nodes
 
@@ -515,10 +528,12 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "PRAGMA integrity_check;"
 sudo ls -l /var/lib/rancher/k3s/backups/
 ```
 
-> **Step 6 replaces the cluster state** with the newest backup. It runs only if a backup file is found, so the database is never moved away without something to put back.
+> **Step 6 replaces the cluster state** with the newest backup: everything changed since then is lost. It does nothing until you set `CONFIRM=yes` in its first line, and it runs only if a backup file is found, so the database is never moved away without something to put back.
 
 ```bash
 # 6. Pick the newest backup, stop k3s, keep the corrupt copy, and restore the backup
+( CONFIRM=REPLACE_ME   # set to yes to replace the cluster state with the newest backup
+[ "$CONFIRM" = yes ] || { echo "Skipped: set CONFIRM=yes to restore"; exit 0; }
 BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/*.db 2>/dev/null' | head -1)
 if [ -z "$BACKUP" ]; then
   echo "no .db backup in /var/lib/rancher/k3s/backups: nothing changed (see Lesson 01 for tar archives)"
@@ -532,6 +547,7 @@ else
   # 7. Restart k3s
   sudo systemctl start k3s
 fi
+)
 # No state.db-wal / state.db-shm may be left from the old database (moved away above).
 # If you backed up the whole db/ directory with k3s stopped (tar), extract that
 # instead: it already holds a consistent state.db, state.db-wal and state.db-shm.
@@ -550,7 +566,7 @@ Multi-node only: then restart the agents, on each agent node:
 
 ```bash
 # 8. Restart agents
-sudo systemctl restart k3s-agent
+if systemctl cat k3s-agent >/dev/null 2>&1; then sudo systemctl restart k3s-agent; else echo "no k3s-agent on this host: run this on agent nodes only"; fi
 ```
 
 ---
@@ -584,13 +600,14 @@ if [ "$FAILED_NODE" = REPLACE_ME ]; then
   echo "set FAILED_NODE first"
 elif [ "$(hostname)" != "$FAILED_NODE" ]; then
   echo "this is $(hostname), not $FAILED_NODE: nothing removed"
-else
+else (
+  sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
   # Step 4: stop k3s and remove etcd data (resets the node so it can rejoin cleanly)
   sudo systemctl stop k3s
   sudo rm -rf /var/lib/rancher/k3s/server/db/
   # Step 5: restart k3s; it rejoins and syncs etcd data from the healthy nodes
   sudo systemctl start k3s
-fi
+) fi
 ```
 
 Step 6, from a healthy node: all three nodes should reach `Ready` within 2-5 minutes.
@@ -683,9 +700,9 @@ sequenceDiagram
     K3S-->>Op: all workloads healthy
 ```
 
-**Step-by-step procedure:**
+**Step-by-step procedure (explanation only):** this runbook is for new machines after a real total loss, so it is shown as text. Do not paste it on your course node: step 2 reinstalls k3s over the running server, step 3 resets the datastore, step 4 rewrites the service to join a `server-1` that does not exist, and step 9 deletes `my-app`. To practise a restore onto a fresh cluster, use the [Lesson 02 DR drill](02_velero_backup.md#step-by-step-dr-drill) on a throwaway VM.
 
-```bash
+```text
 # 1. Provision new infrastructure (same VM specs, same hostnames if possible)
 # Use Terraform/Ansible — this is why IaC matters
 
@@ -1078,6 +1095,27 @@ kubectl get pods -A | grep -v Running
 | Secondary On-Call | | |
 | k3s Admin | | |
 | Storage Admin | | |
+```
+
+### Freeing the Node After Module 13
+
+Velero, its node-agent and SeaweedFS keep using memory and the 5Gi SeaweedFS volume after this module, and no later module needs them. When you have finished Module 13, remove them. Keep the small `my-app` demo namespace: the examples in Modules 14 and 15 use `my-app` and `my-api`. This also deletes every Velero backup stored in SeaweedFS, so the block does nothing until you set `REMOVE_VELERO=yes` in its first line. The k3s SQLite backups from Lesson 01 are not touched.
+
+```bash
+( REMOVE_VELERO=REPLACE_ME   # set to yes to remove Velero and SeaweedFS
+[ "$REMOVE_VELERO" = yes ] || { echo "Skipped: set REMOVE_VELERO=yes"; exit 0; }
+if helm status velero -n velero >/dev/null 2>&1; then
+  helm uninstall velero -n velero --wait
+fi
+if command -v velero >/dev/null; then
+  velero uninstall --force           # removes the velero namespace and the Velero CRDs
+else
+  kubectl delete namespace velero --ignore-not-found
+fi
+kubectl delete namespace seaweedfs my-app-restored --ignore-not-found
+rm -f /tmp/velero-credentials
+free -m
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

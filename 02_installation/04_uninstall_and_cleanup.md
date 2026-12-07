@@ -68,7 +68,8 @@ Use this quick pre-flight checklist:
 #    full backup: it skips Secrets, ConfigMaps, PVCs, CRDs and more.
 
 # 2) Save kubeconfig for later access (outside ~/.kube, so cleanup won't touch it)
-mkdir -p ~/k3s-backup
+#    The backup holds the token, kubeconfig and data: keep the folder owner-only
+install -d -m 700 ~/k3s-backup
 cp ~/.kube/config ~/k3s-backup/kubeconfig-$(date +%F-%H%M%S)
 
 # 3) Back up the token (server nodes)
@@ -264,7 +265,7 @@ Recommended order in HA clusters:
 
 > **Warning: this tears down every node of the cluster, with no undo.** The node names below (`agent-01`, `server-02`) are examples: run each step by hand with your own names rather than pasting the block.
 
-```bash
+```text
 # Step 1: List all nodes to understand the topology
 kubectl get nodes -o wide
 
@@ -554,7 +555,9 @@ If the host was an agent in a cluster that still exists (you're just replacing t
 kubectl get nodes
 
 # Delete if present
-kubectl delete node old-node-name
+( OLD_NODE=REPLACE_ME   # the stale node's name from the list above
+  [ "$OLD_NODE" != REPLACE_ME ] || { echo "Skipped: set OLD_NODE first"; exit 0; }
+  kubectl delete node "$OLD_NODE" --ignore-not-found )
 ```
 
 ### Gotcha 3: Token Conflicts
@@ -603,6 +606,12 @@ Then reinstall in its own step, after checking the [firewall rules](01_single_no
 # 3. Reinstall
 ( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is still installed: uninstall first"; exit 1; }
   curl -sfL https://get.k3s.io | sh - )
+
+# 4. The new cluster has a new CA: copy its kubeconfig, then wait for the node
+mkdir -p ~/.kube
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+timeout 180 sh -c 'until kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
+kubectl wait --for=condition=Ready node --all --timeout=180s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

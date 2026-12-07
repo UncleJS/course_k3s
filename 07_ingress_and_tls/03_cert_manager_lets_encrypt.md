@@ -82,15 +82,17 @@ kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/
 **Method 2 (choose ONE): Helm (recommended for production).** Helm is installed in [Module 08](../08_helm/01_helm_basics.md), so skip this method for now unless you already have it.
 
 ```bash
-helm repo add jetstack https://charts.jetstack.io
-helm repo update
+( CERT_MANAGER_HELM=REPLACE_ME   # set to yes only on a cluster where you did NOT run Method 1
+[ "$CERT_MANAGER_HELM" = yes ] || { echo "Skipped: set CERT_MANAGER_HELM=yes to install with Helm"; exit 0; }
+helm repo add jetstack https://charts.jetstack.io --force-update
 
-helm install cert-manager jetstack/cert-manager \
+helm upgrade --install cert-manager jetstack/cert-manager \
   --namespace cert-manager \
   --create-namespace \
   --version v1.21.3 \
   --set crds.enabled=true \
   --set global.leaderElection.namespace=cert-manager
+)
 ```
 
 Then, whichever method you used:
@@ -164,7 +166,7 @@ if [ "$LE_EMAIL" = REPLACE_ME ]; then
   echo "set LE_EMAIL first"
 else
   # The address goes into the applied copy only; the lab file stays unchanged
-  sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
+  sed "s|you@example\.com|$LE_EMAIL|g" ~/course_k3s/07_ingress_and_tls/labs/cert-manager-issuer.yaml | kubectl apply -f -
 fi
 
 # Verify
@@ -294,7 +296,9 @@ spec:
   renewBefore: 360h     # renew 15 days before expiry
 ```
 
-```bash
+**Explanation only:** these commands need the `example-com-tls` Certificate above, which needs a real domain. The [Lab](#lab) creates a certificate you can inspect the same way.
+
+```text
 # Watch certificate status
 kubectl get certificate
 kubectl describe certificate example-com-tls
@@ -422,14 +426,16 @@ spec:
 
 cert-manager automatically renews certificates before they expire. By default it renews when roughly one-third of the lifetime remains — about 30 days before expiry for a 90-day Let's Encrypt certificate (consistent with the `renewBefore` discussion above). No manual action required.
 
-```bash
+**Explanation only:** these commands work on the `myapp-cert` Certificate in `tls-demo` that the [Lab](#lab) creates; run them after the lab and before its cleanup. `cmctl` is a separate CLI that the course does not install.
+
+```text
 # Check certificate expiry
 kubectl get certificate -A
 # NAMESPACE   NAME        READY   SECRET      AGE
-# default     myapp-cert  True    myapp-tls   10d
+# tls-demo    myapp-cert  True    myapp-tls   10d
 
 # See detailed status including expiry
-kubectl describe certificate myapp-cert | grep -A5 "Renewal Time"
+kubectl describe certificate myapp-cert -n tls-demo | grep -A5 "Renewal Time"
 
 # Force an immediate renewal with the cert-manager CLI (preferred)
 cmctl renew myapp-cert -n tls-demo
@@ -445,7 +451,9 @@ kubectl delete secret myapp-tls -n tls-demo
 
 ## Troubleshooting Certificates
 
-```bash
+**Explanation only:** use these when the `myapp-cert` Certificate from the [Lab](#lab) does not become ready. Orders and Challenges exist only for Let's Encrypt (Path B).
+
+```text
 # Step 1: Check certificate status
 kubectl describe certificate myapp-cert -n tls-demo
 
@@ -551,7 +559,7 @@ Then **choose ONE** of the two paths.
 NODE_IP=$(hostname -I | awk '{print $1}')
 
 # Deploy the app; the Certificate is switched from Let's Encrypt to the lab CA
-sed 's/name: letsencrypt-staging/name: lab-ca/' labs/ingressroute-tls.yaml | kubectl apply -f -
+sed 's/name: letsencrypt-staging/name: lab-ca/' ~/course_k3s/07_ingress_and_tls/labs/ingressroute-tls.yaml | kubectl apply -f -
 
 # Wait for the certificate (no -w watch, so the rest of the paste still runs)
 kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=120s
@@ -565,14 +573,13 @@ curl -v --resolve myapp.example.com:443:"$NODE_IP" --cacert lab-ca.crt \
 **Path B (choose ONE): Let's Encrypt.** Only if you own a real domain whose DNS points at a public IP of this node, with port 80 reachable from the internet. Replace `myapp.example.com` in `labs/ingressroute-tls.yaml` with that domain first.
 
 ```bash
-# Create the issuers with your real email address
-LE_EMAIL="REPLACE_ME"
-if [ "$LE_EMAIL" = REPLACE_ME ]; then
-  echo "set LE_EMAIL first"
-else
-  # The address goes into the applied copy only; the lab file stays unchanged
-  sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
-fi
+( LE_EMAIL="REPLACE_ME"   # set to your real email address to run Path B
+[ "$LE_EMAIL" != REPLACE_ME ] || { echo "Skipped Path B: set LE_EMAIL first"; exit 0; }
+cd ~/course_k3s/07_ingress_and_tls || exit 0
+
+# Create the issuers with your real email address.
+# The address goes into the applied copy only; the lab file stays unchanged
+sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
 
 # Deploy app with TLS IngressRoute
 kubectl apply -f labs/ingressroute-tls.yaml
@@ -584,6 +591,7 @@ kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=
 # here; check that the issuer line names "(STAGING)", not "TRAEFIK DEFAULT CERT".
 # With letsencrypt-prod, drop -k.
 curl -kv https://myapp.example.com/ 2>&1 | grep -E "SSL|subject|issuer"
+)
 ```
 
 Cleanup (both paths):

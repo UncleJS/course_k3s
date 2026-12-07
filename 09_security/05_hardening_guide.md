@@ -89,18 +89,24 @@ k3s ships with a companion [CIS Hardening Guide](https://docs.k3s.io/security/ha
 # FAIL/WARN results; prefer the local run with the k3s benchmark below.
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 
-# View results
+# View results once the Job has finished, then delete it (it stays after completing)
+kubectl wait --for=condition=complete job/kube-bench --timeout=300s
 kubectl logs job/kube-bench
+kubectl delete job kube-bench --ignore-not-found
 
 # Run locally against a k3s node
-# Download kube-bench binary
-curl -Lo kube-bench.tar.gz \
-  https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
-tar xzf kube-bench.tar.gz
+# Download the release tarball into ~/kube-bench and check it against the release
+# checksums. The tarball holds the binary and its cfg/ directory.
+mkdir -p ~/kube-bench
+( cd ~/kube-bench &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_checksums.txt &&
+  grep ' kube-bench_0.17.0_linux_amd64.tar.gz$' kube-bench_0.17.0_checksums.txt | sha256sum -c - &&
+  tar xzf kube-bench_0.17.0_linux_amd64.tar.gz )
 
 # Run with k3s profile
-sudo ./kube-bench --config-dir cfg --config cfg/config.yaml \
-  --benchmark k3s-cis-1.11    # native k3s benchmark; run `ls cfg/` for the k3s-cis-* versions your release ships
+sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml \
+  --benchmark k3s-cis-1.11    # native k3s benchmark; run `ls ~/kube-bench/cfg/` for the k3s-cis-* versions your release ships
 ```
 
 ### CIS check categories
@@ -439,7 +445,9 @@ There are two host firewalls below. **Choose ONE**: UFW is for Ubuntu/Debian onl
 
 **UFW (choose ONE): Ubuntu/Debian only, not for Rocky/RHEL.**
 
-```bash
+**Explanation only** on the course VM (Rocky/RHEL has no `ufw`; use the firewalld steps below). On an Ubuntu/Debian node, replace the example networks with your own before you run it.
+
+```text
 # Using UFW (Ubuntu/Debian)
 # Default deny incoming, allow outgoing
 sudo ufw default deny incoming
@@ -544,27 +552,49 @@ else
 fi
 ```
 
-**Step 4: lock down the default zone, with an automatic undo.** This removes SSH and Cockpit from `public` in the **runtime** config only, and schedules a `--reload` in 5 minutes, which restores the permanent config (where `public` still allows SSH). If you get locked out, wait 5 minutes and reconnect.
+**Step 4: lock down the default zone, with an automatic undo.** This removes SSH and Cockpit from `public` in the **runtime** config only, and schedules a `--reload` in 5 minutes, which restores the permanent config (where `public` still allows SSH). If you get locked out, wait 5 minutes and reconnect. The block does nothing unless steps 1-3 created a `k3s-mgmt` zone with sources and SSH.
 
 ```bash
+(
+# Without a k3s-mgmt zone that has sources and SSH (steps 1-3), removing SSH
+# from public would lock you out: stop here
+if ! sudo firewall-cmd --zone=k3s-mgmt --list-sources 2>/dev/null | grep -q . ||
+   ! sudo firewall-cmd --zone=k3s-mgmt --query-service=ssh >/dev/null 2>&1; then
+  echo "k3s-mgmt has no sources or no SSH: set MGMT_NET and run steps 1-3 first; nothing changed"
+  exit 0
+fi
 # Clear a failed fw-revert unit left over from an earlier try, then remove SSH
 # and Cockpit only if the automatic undo was really scheduled
 sudo systemctl reset-failed fw-revert.timer fw-revert.service 2>/dev/null || true
 if sudo systemd-run --unit=fw-revert --on-active=5m /usr/bin/firewall-cmd --reload; then
   sudo firewall-cmd --zone=public --remove-service=ssh
   sudo firewall-cmd --zone=public --remove-service=cockpit
+  echo "SSH and Cockpit removed from public until the automatic undo in 5 minutes"
 else
   echo "Could not schedule the automatic undo: nothing removed."
   echo "If fw-revert.timer is still active from an earlier try, wait 5 minutes or run: sudo systemctl stop fw-revert.timer"
 fi
+)
 ```
 
-Now open a **new** SSH session from your workstation (keep the old one open) and run `kubectl get nodes` from the workstation. Only if both work, cancel the undo and make the change permanent:
+Now open a **new** SSH session from your workstation (keep the old one open) and run `kubectl get nodes` from the workstation. Only if both work, set `CONFIRMED=yes` on the first line below and run it **within the 5 minutes**: it cancels the undo and makes the change permanent.
 
 ```bash
+( CONFIRMED=REPLACE_ME   # set to yes only after a new SSH session and kubectl from your workstation both worked
+[ "$CONFIRMED" = yes ] || { echo "Skipped: test a new SSH session first, then set CONFIRMED=yes"; exit 0; }
+if ! sudo firewall-cmd --zone=k3s-mgmt --list-sources 2>/dev/null | grep -q . ||
+   ! sudo firewall-cmd --zone=k3s-mgmt --query-service=ssh >/dev/null 2>&1; then
+  echo "k3s-mgmt has no sources or no SSH: run steps 1-4 first; nothing changed"
+  exit 0
+fi
+if ! systemctl is-active --quiet fw-revert.timer; then
+  echo "The automatic undo is not pending (it already ran, or step 4 did not run): run step 4 again, test, then this block; nothing changed"
+  exit 0
+fi
 sudo systemctl stop fw-revert.timer
 sudo firewall-cmd --runtime-to-permanent
 sudo firewall-cmd --get-active-zones
+)
 ```
 
 > On a live cluster, prefer adding rules both with `--permanent` and without it (runtime) over `--reload`.
@@ -625,9 +655,9 @@ fi
 
 Remove unneeded services: **choose ONE** block for your distribution.
 
-Ubuntu/Debian (choose ONE):
+Ubuntu/Debian (choose ONE). **Explanation only** on the course VM, which is Rocky/RHEL:
 
-```bash
+```text
 sudo systemctl disable --now avahi-daemon 2>/dev/null || true
 sudo systemctl disable --now cups 2>/dev/null || true
 sudo systemctl disable --now bluetooth 2>/dev/null || true
@@ -650,12 +680,18 @@ Then, on any distribution:
 sudo ss -tlnp
 sudo ss -ulnp
 
-# Disable IPv6 if not needed (reduces attack surface)
-sudo tee /etc/sysctl.d/99-disable-ipv6.conf <<'EOF'
+# Disable IPv6 if not needed (reduces attack surface). This is permanent and
+# breaks anything that uses IPv6 (a dual-stack cluster, IPv6-only SSH), so it is opt-in.
+( DISABLE_IPV6=REPLACE_ME   # set to yes to disable IPv6 on this node
+[ "$DISABLE_IPV6" = yes ] || { echo "Skipped: set DISABLE_IPV6=yes"; exit 0; }
+sudo tee /etc/sysctl.d/99-disable-ipv6.conf >/dev/null <<'EOF'
 net.ipv6.conf.all.disable_ipv6 = 1
 net.ipv6.conf.default.disable_ipv6 = 1
 EOF
-sudo sysctl --system
+sudo sysctl --system )
+
+# Undo: sudo rm /etc/sysctl.d/99-disable-ipv6.conf, then reboot
+# (sysctl --system does not turn IPv6 back on by itself)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -674,7 +710,11 @@ sudo ss -tlnp | grep 6443    # 0.0.0.0:6443 or *:6443 means every interface
 
 > **Before you change the bind address:** afterwards the API no longer answers on 127.0.0.1, so every kubeconfig that points at `https://127.0.0.1:6443` (for example a copy in `~/.kube/config` on the node, or an SSH tunnel) stops working until you change its `server:` to `https://NODE_IP:6443`. k3s rewrites `/etc/rancher/k3s/k3s.yaml` itself on restart. The address must be one that this host really has, or k3s fails to start; the block below checks that.
 
+This is optional. If you do it, a few later blocks that use `https://127.0.0.1:6443` directly need `NODE_IP` instead: the CI kubeconfig in Module 12 Lesson 02 (`K3S_SERVER`), the certificate check in Module 12 Lesson 01, and the pprof URL in Module 15 Lesson 05. The block only runs if you set `BIND_API=yes` on its first line. It copies the rewritten `k3s.yaml` to `~/.kube/config` again, so `kubectl` on the node keeps working.
+
 ```bash
+( BIND_API=REPLACE_ME   # set to yes to bind the API server to one address (127.0.0.1:6443 stops working)
+[ "$BIND_API" = yes ] || { echo "Skipped: set BIND_API=yes"; exit 0; }
 # Listen on the internal interface only. Use the k3s flags, not
 # kube-apiserver-arg (see the note in the API server flags above).
 # NODE_IP defaults to this node's first address. If the node has several and
@@ -684,17 +724,25 @@ NODE_IP=${NODE_IP:-$(hostname -I | awk '{print $1}')}
 echo "Binding the API server to $NODE_IP"
 if [ -n "$NODE_IP" ] && ip -o addr show | grep -q "inet $NODE_IP/"; then
   sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-  sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml <<EOF
+  sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml >/dev/null <<EOF
 bind-address: $NODE_IP
 advertise-address: $NODE_IP
 EOF
   sudo systemctl restart k3s
+  # k3s rewrote k3s.yaml with the new address: copy it to your kubeconfig again
+  sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+  for i in $(seq 1 60); do
+    kubectl get --raw /readyz >/dev/null 2>&1 && break
+    sleep 2
+  done
+  kubectl get nodes
 else
   echo "$NODE_IP is not an address of this host; nothing changed"
 fi
+)
 ```
 
-To undo: `sudo rm /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml && sudo systemctl restart k3s`.
+To undo: `sudo rm -f /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml && sudo systemctl restart k3s && sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config`.
 
 ### Using a bastion / jump host
 
@@ -704,7 +752,9 @@ flowchart TD
     BH -->|"Private network"| NODE["k3s node (API server :6443)"]
 ```
 
-```bash
+**Explanation only:** `bastion.example.com` and `10.0.1.5` stand for your own bastion and node, and `my-k3s` for your cluster entry.
+
+```text
 # Set up kubectl via SSH tunnel
 ssh -L 6443:10.0.1.5:6443 bastion.example.com -N &
 
@@ -756,9 +806,14 @@ sequenceDiagram
 ```
 
 ```bash
-# Install Trivy
-curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sudo sh -s -- -b /usr/local/bin v0.77.0
+# Install Trivy from the pinned release tarball, checked against the release checksums
+# (find newer releases at https://github.com/aquasecurity/trivy/releases)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt &&
+  grep ' trivy_0.77.0_Linux-64bit.tar.gz$' trivy_0.77.0_checksums.txt | sha256sum -c - &&
+  tar xzf trivy_0.77.0_Linux-64bit.tar.gz trivy &&
+  sudo install -m 755 trivy /usr/local/bin/trivy )
 
 # Scan a single image
 trivy image nginx:1.30-alpine
@@ -766,15 +821,17 @@ trivy image nginx:1.30-alpine
 # Scan with severity filter — fail CI if HIGH or CRITICAL found
 trivy image --exit-code 1 --severity HIGH,CRITICAL nginx:1.30-alpine
 
+# The next three use placeholders (a manifest folder, a pod and an image of
+# your own), so they are commented out:
 # Scan for misconfigurations in Kubernetes manifests
-trivy config ./k8s-manifests/
+# trivy config ./k8s-manifests/
 
 # Scan a running pod's image
-POD_IMAGE=$(kubectl get pod my-pod -o jsonpath='{.spec.containers[0].image}')
-trivy image "$POD_IMAGE"
+# POD_IMAGE=$(kubectl get pod my-pod -o jsonpath='{.spec.containers[0].image}')
+# trivy image "$POD_IMAGE"
 
 # Generate an SBOM (Software Bill of Materials)
-trivy image --format spdx-json --output sbom.json myapp:1.0.0
+# trivy image --format spdx-json --output sbom.json myapp:1.0.0
 
 # Scan all images currently running in the cluster
 kubectl get pods --all-namespaces \
@@ -863,18 +920,28 @@ flowchart TD
 
 The commands below install Falco 0.45.2 (Helm chart `falcosecurity/falco` 9.2.2) with the modern eBPF driver, which needs no kernel headers.
 
-```bash
-# Install via Helm
-helm repo add falcosecurity https://falcosecurity.github.io/charts
-helm repo update
+Falco runs a pod on every node and uses a few hundred MB of RAM. The [Lab](#lab) installs it too, so this block is opt-in: set `INSTALL_FALCO=yes` to run it here.
 
-helm install falco falcosecurity/falco \
+```bash
+( INSTALL_FALCO=REPLACE_ME   # set to yes to install Falco now
+[ "$INSTALL_FALCO" = yes ] || { echo "Skipped: set INSTALL_FALCO=yes"; exit 0; }
+
+# Install via Helm (upgrade --install: safe to run again)
+helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update
+helm repo update falcosecurity
+
+helm upgrade --install falco falcosecurity/falco \
   --version 9.2.2 \
   --namespace falco \
   --create-namespace \
   --set driver.kind=modern_ebpf \
-  --set falcosidekick.enabled=true \
-  --set falcosidekick.config.slack.webhookurl="https://hooks.slack.com/..."
+  --set falcosidekick.enabled=true
+)
+
+# To send alerts to Slack, add your own webhook to the command above:
+#   --set falcosidekick.config.slack.webhookurl="https://hooks.slack.com/..."
+
+# Remove Falco again: helm uninstall falco -n falco --ignore-not-found; kubectl delete ns falco --ignore-not-found
 ```
 
 ### Key Falco rules
@@ -998,14 +1065,18 @@ Use this checklist as a baseline before promoting a cluster to production:
 ## Lab
 
 ```bash
-# Install kube-bench and run a scan
-curl -Lo kube-bench.tar.gz \
-  https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
-tar xzf kube-bench.tar.gz
+# Install kube-bench into ~/kube-bench, checked against the release checksums
+mkdir -p ~/kube-bench
+( cd ~/kube-bench &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_checksums.txt &&
+  grep ' kube-bench_0.17.0_linux_amd64.tar.gz$' kube-bench_0.17.0_checksums.txt | sha256sum -c - &&
+  tar xzf kube-bench_0.17.0_linux_amd64.tar.gz )
 
 # Run against k3s using the native k3s benchmark (kube-bench v0.17.0).
-# The tarball holds the binary and its cfg/ directory; run it from here.
-sudo ./kube-bench --config-dir cfg --config cfg/config.yaml --benchmark k3s-cis-1.11
+# The tarball holds the binary and its cfg/ directory.
+sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml \
+  --benchmark k3s-cis-1.11
 
 # Persist the kernel parameters that protect-kernel-defaults checks.
 # Without them the kubelet refuses to start after the restart below.
@@ -1050,15 +1121,20 @@ EOF
 # Restart k3s to apply
 sudo systemctl restart k3s
 
-# Install Trivy and scan a common image
-curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sudo sh -s -- -b /usr/local/bin v0.77.0
+# Install Trivy (pinned release tarball, checked against the release checksums)
+# and scan a common image
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt &&
+  grep ' trivy_0.77.0_Linux-64bit.tar.gz$' trivy_0.77.0_checksums.txt | sha256sum -c - &&
+  tar xzf trivy_0.77.0_Linux-64bit.tar.gz trivy &&
+  sudo install -m 755 trivy /usr/local/bin/trivy )
 trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 
-# Install Falco (requires Helm)
-helm repo add falcosecurity https://falcosecurity.github.io/charts
-helm repo update
-helm install falco falcosecurity/falco \
+# Install Falco (requires Helm; upgrade --install is safe to run again)
+helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update
+helm repo update falcosecurity
+helm upgrade --install falco falcosecurity/falco \
   --version 9.2.2 \
   --namespace falco \
   --create-namespace \
@@ -1069,7 +1145,8 @@ timeout 120 sh -c 'until kubectl get pod -n falco -l app.kubernetes.io/name=falc
 kubectl wait --for=condition=Ready pod -l app.kubernetes.io/name=falco -n falco --timeout=300s
 
 # Trigger a Falco alert (terminal shell in container)
-kubectl run test-shell --image=alpine:3.25 --restart=Never -- sleep 3600
+kubectl run test-shell --image=alpine:3.25 --restart=Never \
+  --dry-run=client -o yaml -- sleep 3600 | kubectl apply -f -
 kubectl wait --for=condition=Ready pod/test-shell --timeout=120s
 # -t gives the shell a terminal, which the "Terminal shell in container" rule looks for
 kubectl exec -t test-shell -- sh -c 'id'
@@ -1077,14 +1154,22 @@ kubectl exec -t test-shell -- sh -c 'id'
 # Check the Falco logs for the alert
 kubectl logs -n falco daemonset/falco --tail=50 | grep -i shell
 
-# Clean up
-kubectl delete pod test-shell
+# Clean up the test pod
+kubectl delete pod test-shell --ignore-not-found
 ```
 
 To watch Falco detections live, run this in its own terminal (Ctrl-C to stop):
 
 ```bash
 kubectl logs -n falco daemonset/falco -f
+```
+
+When you are done, remove Falco (it uses a few hundred MB of RAM) and the kube-bench download:
+
+```bash
+helm uninstall falco -n falco --ignore-not-found
+kubectl delete namespace falco --ignore-not-found
+rm -rf ~/kube-bench
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

@@ -614,9 +614,10 @@ BasicAuth protects routes with username/password credentials stored in an `htpas
 # Install htpasswd (package httpd-tools on Rocky/RHEL)
 sudo dnf install -y httpd-tools
 
-# Generate a hashed password entry
-htpasswd -nb admin 'MySecretPassword'
-# Output: admin:$apr1$xyz...
+# Generate a hashed (bcrypt) password entry. -i reads the password from stdin,
+# so it does not show up in the process list (printf is a shell builtin)
+printf '%s\n' 'MySecretPassword' | htpasswd -niB admin
+# Output: admin:$2y$05$xyz...
 
 # Base64-encode for use in a Kubernetes Secret stringData
 # (stringData handles encoding, so you can paste the raw htpasswd line)
@@ -1090,8 +1091,9 @@ The lab file `labs/ingress-basic.yaml` creates the `ingress-demo` namespace with
 
 ```bash
 # Apply all lab resources
+cd ~/course_k3s/07_ingress_and_tls
 kubectl apply -f labs/ingress-basic.yaml
-kubectl -n ingress-demo rollout status deployment/echo-server
+kubectl -n ingress-demo rollout status deployment/echo-server --timeout=120s
 
 # Verify the Ingress, IngressRoute and Middleware are registered
 kubectl get ingress,ingressroute,middleware -n ingress-demo
@@ -1117,12 +1119,14 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Host: nope.example.com" "http://$NO
 
 # View all routes in the Traefik dashboard
 # (needs ingressRoute.dashboard.enabled: true, see lesson 01)
-kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
-echo "Open http://localhost:8080/dashboard/"
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
+curl -s http://localhost:8080/api/http/routers | head -c 600; echo
+kill "$PF_PID"
 
 # Clean up
-kill %1
-kubectl delete -f labs/ingress-basic.yaml
+kubectl delete -f labs/ingress-basic.yaml --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

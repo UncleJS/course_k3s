@@ -271,8 +271,11 @@ worker-02   Ready    <none>                 1m    v1.37.3+k3s1  192.168.1.12   U
 Newly joined worker nodes have role `<none>`. This is normal — only control-plane nodes get their role labels set automatically. You can add a role label manually:
 
 ```bash
-kubectl label node worker-01 node-role.kubernetes.io/worker=worker
+(
+kubectl get node worker-01 >/dev/null 2>&1 || { echo "No node worker-01: join a worker first (use your node's name)"; exit 0; }
+kubectl label node worker-01 node-role.kubernetes.io/worker=worker --overwrite
 kubectl get nodes  # now shows role "worker"
+)
 ```
 
 Check that the new node is `Ready`. If it shows `NotReady`, inspect the agent logs:
@@ -330,8 +333,10 @@ sequenceDiagram
 k3s bundles containerd as its container runtime — no Docker installation required. Each agent node runs its own containerd instance, configured and managed by k3s.
 
 ```bash
+(
+systemctl cat k3s-agent >/dev/null 2>&1 || { echo "No k3s-agent here: run this on a worker node"; exit 0; }
 # containerd has no systemd unit of its own: k3s starts it as a child process
-sudo systemctl status k3s-agent
+sudo systemctl status k3s-agent --no-pager
 pgrep -a containerd
 
 # Interact with containerd directly using crictl
@@ -346,6 +351,7 @@ sudo /usr/local/bin/k3s ctr images list
 
 # Containerd data directory on agent
 sudo ls /var/lib/rancher/k3s/agent/containerd/
+)
 ```
 
 ### Image pre-pulling (air-gap / slow networks)
@@ -354,11 +360,15 @@ For air-gapped environments or nodes with slow internet, pre-load images before 
 
 ```bash
 # On the agent node, before joining:
+(
+systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
+[ -f myapp-image.tar ] || { echo "No myapp-image.tar here: save your images to a tarball first"; exit 0; }
 # Create the images directory
 sudo mkdir -p /var/lib/rancher/k3s/agent/images/
 
 # Copy a tarball of images
 sudo cp myapp-image.tar /var/lib/rancher/k3s/agent/images/
+)
 
 # k3s will automatically import these when the agent starts
 ```
@@ -412,11 +422,13 @@ kubelet-arg:
 After installation, the agent runs as a systemd service:
 
 ```bash
+(
+systemctl cat k3s-agent >/dev/null 2>&1 || { echo "No k3s-agent here: run this on a worker node"; exit 0; }
 # Check agent service status
-sudo systemctl status k3s-agent
+sudo systemctl status k3s-agent --no-pager
 
 # View the full service definition
-sudo systemctl cat k3s-agent
+sudo systemctl cat k3s-agent --no-pager
 
 # Restart agent (e.g., after config change)
 sudo systemctl restart k3s-agent
@@ -426,6 +438,7 @@ sudo systemctl enable k3s-agent
 
 # View recent logs
 sudo journalctl -u k3s-agent --since "5 minutes ago" --no-pager
+)
 ```
 
 Follow live logs in their own step (Ctrl-C to stop):

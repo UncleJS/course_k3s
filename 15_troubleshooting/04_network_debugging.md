@@ -141,8 +141,10 @@ kubectl get configmap coredns -n kube-system -o yaml
 kubectl logs -n kube-system -l k8s-app=kube-dns --tail=50
 
 # Check CoreDNS metrics (if Prometheus is running)
-kubectl port-forward -n kube-system svc/kube-dns 9153:9153 &
-curl localhost:9153/metrics | grep coredns_dns_requests_total
+kubectl port-forward -n kube-system svc/kube-dns 9153:9153 >/dev/null & PF_PID=$!
+sleep 3
+curl -s localhost:9153/metrics | grep coredns_dns_requests_total
+kill "$PF_PID"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -264,17 +266,30 @@ ip link show flannel.1 | grep mtu
 ping -c3 -M do -s 1400 "${POD_IP}"  # 1400 bytes + 28 header = 1428
 ```
 
-**Fix:** flannel takes its MTU from the interface it uses (minus 50 for VXLAN). Point flannel at the right NIC with a config drop-in, then restart k3s (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it in the host network configuration first. Run this only if you diagnosed an MTU problem: it restarts k3s. Rocky/RHEL names NICs `ens*`/`enp*`, not `eth0`, so the block uses the interface of the default route.
+**Fix:** flannel takes its MTU from the interface it uses (minus 50 for VXLAN). Point flannel at the right NIC with a config drop-in, then restart k3s (k3s-agent on agent nodes). If the NIC itself has the wrong MTU, fix it in the host network configuration first. Run this only if you diagnosed an MTU problem: it restarts k3s. Rocky/RHEL names NICs `ens*`/`enp*`, not `eth0`, so the block uses the interface of the default route. It does nothing until you set `FIX_MTU=yes` in its first line, and it only sets the interface: the flannel backend you chose in Module 02 stays as it is.
 
 ```bash
+( FIX_MTU=REPLACE_ME   # set to yes only if you diagnosed an MTU problem (restarts k3s)
+[ "$FIX_MTU" = yes ] || { echo "Skipped: set FIX_MTU=yes"; exit 0; }
 IFACE=$(ip -o route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
 echo "Using interface: ${IFACE:-NONE}"
-[ -n "$IFACE" ] && ip link show "$IFACE" >/dev/null && {
-  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-  printf 'flannel-iface: %s\nflannel-backend: vxlan\n' "$IFACE" | \
-    sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
-  sudo systemctl restart k3s
-}
+[ -n "$IFACE" ] && ip link show "$IFACE" >/dev/null || { echo "no default-route interface found: nothing changed"; exit 0; }
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+printf 'flannel-iface: %s\n' "$IFACE" | \
+  sudo tee /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
+sudo systemctl restart k3s
+)
+```
+
+To undo it, remove the drop-in and restart k3s:
+
+```bash
+( FIX_MTU=REPLACE_ME   # set to yes to remove the 60-flannel.yaml drop-in (restarts k3s)
+[ "$FIX_MTU" = yes ] || { echo "Skipped: set FIX_MTU=yes"; exit 0; }
+sudo test -f /etc/rancher/k3s/config.yaml.d/60-flannel.yaml || { echo "no 60-flannel.yaml drop-in: nothing to undo"; exit 0; }
+sudo rm -f /etc/rancher/k3s/config.yaml.d/60-flannel.yaml
+sudo systemctl restart k3s
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -313,8 +328,9 @@ kubectl get svc my-service -n my-app \
 kubectl get pods -n my-app -l app=my-api
 # If no pods are returned, the labels don't match
 
-# Fix: correct the service selector or pod labels
-kubectl edit svc my-service -n my-app
+# Fix: correct the service selector or pod labels. kubectl edit opens an
+# editor, so run it on its own:
+#   kubectl edit svc my-service -n my-app
 ```
 
 ### EndpointSlices (Kubernetes 1.21+)
@@ -361,8 +377,8 @@ kubectl get pods -n kube-system -l app.kubernetes.io/name=traefik
 # View Traefik logs
 kubectl logs -n kube-system -l app.kubernetes.io/name=traefik --tail=100
 
-# Follow logs while making requests
-kubectl logs -n kube-system -l app.kubernetes.io/name=traefik -f
+# Follow logs while making requests (Ctrl+C to stop). Run it on its own:
+#   kubectl logs -n kube-system -l app.kubernetes.io/name=traefik -f
 ```
 
 ### Inspect Traefik Configuration
@@ -371,8 +387,12 @@ kubectl logs -n kube-system -l app.kubernetes.io/name=traefik -f
 # View the Traefik dashboard (port-forward)
 # The traefik Service exposes only 80/443; the dashboard/API entrypoint (8080) is on the pod.
 # The dashboard must be enabled first (see Module 07, ingressRoute.dashboard.enabled).
-kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
-# Then open http://localhost:8080/dashboard/
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 >/dev/null & PF_PID=$!
+sleep 3
+curl -s -o /dev/null -w "dashboard: HTTP %{http_code}\n" http://localhost:8080/dashboard/
+kill "$PF_PID"
+# To browse http://localhost:8080/dashboard/, run the port-forward on its own
+# (without the &) and stop it with Ctrl+C.
 
 # List all IngressRoutes
 kubectl get ingressroutes -A
@@ -401,8 +421,10 @@ openssl s_client -connect my-app.example.com:443 -servername my-app.example.com 
   </dev/null 2>/dev/null | openssl x509 -noout -dates
 
 # Check if Traefik picked up the IngressRoute (via dashboard or API)
-kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
-curl http://localhost:8080/api/rawdata | jq '.routers | keys[]'
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 >/dev/null & PF_PID=$!
+sleep 3
+curl -s http://localhost:8080/api/rawdata | jq '.routers | keys[]'
+kill "$PF_PID"
 
 # Traefik access log (if enabled)
 kubectl logs -n kube-system -l app.kubernetes.io/name=traefik | grep 404

@@ -282,11 +282,16 @@ k3s-api.example.com.   300   IN   A   192.168.1.12
 # Which nodes run an etcd member (from your workstation)
 kubectl get nodes -l node-role.kubernetes.io/etcd=true
 
-# etcdctl is NOT shipped with k3s. Install it once on a server node:
-ETCD_VER=v3.6.17
-curl -sSfL "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-amd64.tar.gz" | \
-  tar -xz -C /tmp
-sudo install -m 0755 "/tmp/etcd-${ETCD_VER}-linux-amd64/etcdctl" /usr/local/bin/etcdctl
+# etcdctl is NOT shipped with k3s. Install it once on a server node that runs embedded etcd
+# (the course node uses SQLite: there is no etcd to talk to, so this is skipped)
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "No embedded etcd on this host: skipped"; exit 0; }
+  ETCD_VER=v3.6.17
+  cd "$(mktemp -d)" &&
+  curl -fsSLO "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-amd64.tar.gz" &&
+  curl -fsSLO "https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/SHA256SUMS" &&
+  grep " etcd-${ETCD_VER}-linux-amd64.tar.gz\$" SHA256SUMS | sha256sum -c - &&
+  tar -xzf "etcd-${ETCD_VER}-linux-amd64.tar.gz" &&
+  sudo install -m 0755 "etcd-${ETCD_VER}-linux-amd64/etcdctl" /usr/local/bin/etcdctl )
 
 # The etcd client certs are readable by root only, so run etcdctl with sudo
 etcdctl_k3s() {
@@ -297,9 +302,11 @@ etcdctl_k3s() {
     --endpoints=https://127.0.0.1:2379 "$@"
 }
 
-etcdctl_k3s member list --write-out=table
-etcdctl_k3s endpoint health --cluster
-etcdctl_k3s endpoint status --cluster --write-out=table
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then
+  etcdctl_k3s member list --write-out=table
+  etcdctl_k3s endpoint health --cluster
+  etcdctl_k3s endpoint status --cluster --write-out=table
+fi
 ```
 
 > `sudo /usr/local/bin/k3s etcd-snapshot ls` lists **snapshots**, not etcd members or their health.
@@ -384,12 +391,17 @@ timeline
 
 To **remove** a failed server node from the cluster:
 ```bash
-# From a healthy server node
+# From a healthy server node of the HA cluster
+(
+[ "$(kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers | wc -l)" -ge 3 ] || { echo "Not an HA cluster with 3 servers: nothing deleted"; exit 0; }
+kubectl get node server-01 >/dev/null 2>&1 || { echo "No node server-01 (use the failed node's name)"; exit 0; }
+[ "$(kubectl get node server-01 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" != True ] || { echo "server-01 is Ready: not deleting a healthy server"; exit 0; }
 kubectl delete node server-01
 
 # k3s removes the etcd member of a deleted server node by itself.
 # Verify that it is gone (etcdctl_k3s from the section above)
 etcdctl_k3s member list --write-out=table
+)
 ```
 
 To **replace** it, provision a new VM with the same hostname and re-join using the same token.
@@ -408,13 +420,19 @@ Key validation commands after setup:
 kubectl get nodes -l node-role.kubernetes.io/control-plane
 
 # etcd cluster healthy (etcdctl_k3s from "Cluster State and etcd Health")
-etcdctl_k3s endpoint health --cluster
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then
+  etcdctl_k3s endpoint health --cluster
+else
+  echo "etcd datastore only: skipped"
+fi
 ```
 
 **Test failover.** Only on the three-server HA cluster: on a single server, stopping k3s takes the whole cluster down. Run the stop on server-01, the check from your workstation (via the LB), then start server-01 again so the cluster is back to three members:
 
 ```bash
-sudo systemctl stop k3s    # on server-01
+# on server-01 (refuses on a host without embedded etcd, such as the single course node)
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "No embedded etcd here: not stopping k3s"; exit 0; }
+  sudo systemctl stop k3s )
 ```
 
 ```bash

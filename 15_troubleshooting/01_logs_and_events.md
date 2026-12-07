@@ -191,13 +191,20 @@ adds `level=debug` lines.
 To temporarily enable debug logging, set it in the config file and restart:
 
 ```bash
-# Enable debug logging via the k3s config file
-echo 'debug: true' | sudo tee -a /etc/rancher/k3s/config.yaml
+# Enable debug logging via the k3s config file (added only once)
+sudo grep -qx 'debug: true' /etc/rancher/k3s/config.yaml 2>/dev/null \
+  || echo 'debug: true' | sudo tee -a /etc/rancher/k3s/config.yaml
 sudo systemctl restart k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
+sudo journalctl -u k3s --since "2 min ago" --no-pager | grep -c 'level=debug'
+```
 
-# Remember to remove the line after debugging, then restart again
+Look at the debug output now. When you are done, remove the line and restart again:
+
+```bash
 sudo sed -i '/^debug: true$/d' /etc/rancher/k3s/config.yaml
 sudo systemctl restart k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
 ```
 
 ### What to Look For in k3s Logs
@@ -215,14 +222,15 @@ sudo journalctl -u k3s | grep -i flannel
 sudo journalctl -u k3s | grep -i "kube-apiserver"
 sudo journalctl -u k3s | grep -i "controller-manager"
 
-# Watch for certificate / TLS issues
-sudo journalctl -u k3s -f | grep -i "certificate\|tls\|x509\|expired"
+# Certificate / TLS issues in the last hour (to watch live, run
+# "sudo journalctl -u k3s -f | grep ..." on its own and stop it with Ctrl+C)
+sudo journalctl -u k3s --since "1 hour ago" --no-pager | grep -i "certificate\|tls\|x509\|expired"
 
-# Watch for OOM or resource pressure
-sudo journalctl -u k3s -f | grep -iE "oom|evict|pressure"
+# OOM or resource pressure
+sudo journalctl -u k3s --since "1 hour ago" --no-pager | grep -iE "oom|evict|pressure"
 
-# Watch for etcd issues
-sudo journalctl -u k3s -f | grep -i "etcd\|raft\|election\|heartbeat"
+# etcd issues
+sudo journalctl -u k3s --since "1 hour ago" --no-pager | grep -i "etcd\|raft\|election\|heartbeat"
 ```
 
 ### Common k3s Log Messages and Their Meaning
@@ -260,8 +268,8 @@ kubectl logs "${POD}" -c "${CONTAINER}"
 # Logs from all containers in a pod
 kubectl logs "${POD}" --all-containers=true
 
-# Stream logs in real time (follow)
-kubectl logs "${POD}" -f
+# Stream logs in real time (follow; Ctrl+C to stop). Run it on its own:
+#   kubectl logs "${POD}" -f
 ```
 
 ### Essential Flags
@@ -318,13 +326,13 @@ kubectl logs "${POD}" -c "${INIT_CONTAINER}" --previous
 `kubectl logs` targets a single pod. For streaming from multiple pods matching a label:
 
 ```bash
-# Using kubectl directly (streams from all matching pods)
-kubectl logs -l app=my-api -f --max-log-requests=10
+# Using kubectl directly (all matching pods; add -f to follow, Ctrl+C to stop)
+kubectl logs -n my-app -l app=my-api --max-log-requests=10 --tail=20
 
-# Using stern (third-party, multi-pod log viewer — install separately)
-# https://github.com/stern/stern
-stern -n my-app -l app=my-api
-stern --namespace my-app "my-api.*" --since 1h
+# Using stern (third-party, multi-pod log viewer — install separately from
+# https://github.com/stern/stern; it follows until Ctrl+C, so run it on its own):
+#   stern -n my-app -l app=my-api
+#   stern --namespace my-app "my-api.*" --since 1h
 ```
 
 ### Getting Logs for Completed / Evicted Pods
@@ -375,13 +383,13 @@ sequenceDiagram
 # Set these to your own values first (or export them once in your shell):
 NS="${NS:-REPLACE_ME}"
 POD="${POD:-REPLACE_ME}"
-UID="${UID:-REPLACE_ME}"
+POD_UID="${POD_UID:-REPLACE_ME}"   # not UID: bash's UID is read-only
 CONTAINER="${CONTAINER:-REPLACE_ME}"
 CONTAINER_ID="${CONTAINER_ID:-REPLACE_ME}"
-[ "$NS" != REPLACE_ME ] && [ "$POD" != REPLACE_ME ] && [ "$UID" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] && [ "$CONTAINER_ID" != REPLACE_ME ] || echo "set NS POD UID CONTAINER CONTAINER_ID first"
+[ "$NS" != REPLACE_ME ] && [ "$POD" != REPLACE_ME ] && [ "$POD_UID" != REPLACE_ME ] && [ "$CONTAINER" != REPLACE_ME ] && [ "$CONTAINER_ID" != REPLACE_ME ] || echo "set NS POD POD_UID CONTAINER CONTAINER_ID first"
 
 # Pod logs are stored at (on the node):
-ls /var/log/pods/"${NS}"_"${POD}"_"${UID}"/"${CONTAINER}"/
+sudo ls /var/log/pods/"${NS}"_"${POD}"_"${POD_UID}"/"${CONTAINER}"/
 # 0.log      <- current log file
 # 0.log.gz   <- rotated / compressed
 
@@ -646,6 +654,21 @@ sudo ls -la /var/lib/rancher/k3s/server/logs/audit.log
 sudo tail -5 /var/lib/rancher/k3s/server/logs/audit.log | jq .
 ```
 
+When you have finished this lesson, turn audit logging off again: the log grows with every API request. The block restarts k3s, so it does nothing until you set `REMOVE_AUDIT=yes` in its first line.
+
+```bash
+( REMOVE_AUDIT=REPLACE_ME   # set to yes to remove the audit drop-in and restart k3s
+[ "$REMOVE_AUDIT" = yes ] || { echo "Skipped: set REMOVE_AUDIT=yes"; exit 0; }
+sudo rm -f /etc/rancher/k3s/config.yaml.d/50-audit.yaml
+sudo systemctl restart k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
+# keep the policy if Module 09's API-server flags still point at it
+sudo grep -rqs 'audit-policy-file' /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/ \
+  || sudo rm -f /etc/k3s/audit-policy.yaml
+sudo sh -c 'rm -f /var/lib/rancher/k3s/server/logs/audit*.log'
+)
+```
+
 ### Reading Audit Logs
 
 Audit log entries are JSON objects, one per line. Key fields:
@@ -803,7 +826,7 @@ dramatically cheaper to run while still enabling powerful log queries via LogQL.
 
 ### Installing Loki + Alloy on k3s
 
-> **RAM:** on the 4 GB course node, Loki and Alloy on top of the Module 10 monitoring stack are tight. The values below run Loki as one small pod: they turn off the chart's memcached caches (the chunks cache alone requests several GB by default), the gateway, the canary, the Helm test pod and the rules sidecar, and cap Loki at 1 GiB of RAM with a 5 GiB volume.
+> **RAM:** on the 4 GB course node, Loki and Alloy are tight next to the Module 10 monitoring stack, if you still run it (Module 13 asked you to uninstall it; `helm list -A` shows what is installed). The values below run Loki as one small pod: they turn off the chart's memcached caches (the chunks cache alone requests several GB by default), the gateway, the canary, the Helm test pod and the rules sidecar, and cap Loki at 1 GiB of RAM with a 5 GiB volume.
 
 Loki chart 7.x defaults to the scalable (read/write/backend) mode and refuses to render without a `schemaConfig`, so plain `--set` flags are not enough. Write a values file first (checked with `helm template` against chart 7.7.0):
 
@@ -866,7 +889,7 @@ helm repo add grafana https://grafana.github.io/helm-charts
 helm repo update
 
 # Install Loki (single binary, filesystem storage — suitable for small clusters)
-helm install loki grafana/loki \
+helm upgrade --install loki grafana/loki \
   --version 7.7.0 \
   --namespace monitoring \
   --create-namespace \
@@ -978,11 +1001,23 @@ Then install Alloy with it:
 
 ```bash
 # Grafana Alloy (log agent DaemonSet, app v1.22.0)
-helm install alloy grafana/alloy \
+helm upgrade --install alloy grafana/alloy \
   --version 1.16.0 \
   --namespace monitoring \
   -f alloy-values.yaml
 kubectl -n monitoring rollout status daemonset/alloy --timeout=180s
+```
+
+When you have finished with Loki, remove it and Alloy to free the memory and the 5 GiB volume. This deletes the stored logs, so the block does nothing until you set `REMOVE_LOKI=yes` in its first line. It leaves the rest of the `monitoring` namespace alone.
+
+```bash
+( REMOVE_LOKI=REPLACE_ME   # set to yes to remove Loki, Alloy and the Loki volume
+[ "$REMOVE_LOKI" = yes ] || { echo "Skipped: set REMOVE_LOKI=yes"; exit 0; }
+helm uninstall alloy -n monitoring --ignore-not-found --wait
+helm uninstall loki -n monitoring --ignore-not-found --wait
+kubectl -n monitoring delete pvc storage-loki-0 --ignore-not-found   # the Loki volume
+rm -f loki-values.yaml alloy-values.yaml
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1010,12 +1045,23 @@ are lost on the node.
 
 ### Fluent Bit (Lightweight Alternative)
 
+Fluent Bit is an alternative to Alloy, not an addition: with the chart defaults it sends to an Elasticsearch host that the course cluster does not have. The block does nothing until you set `INSTALL_FLUENT_BIT=yes` in its first line, and the block after it removes it.
+
 ```bash
+( INSTALL_FLUENT_BIT=REPLACE_ME   # set to yes to install Fluent Bit
+[ "$INSTALL_FLUENT_BIT" = yes ] || { echo "Skipped: set INSTALL_FLUENT_BIT=yes"; exit 0; }
 helm repo add fluent https://fluent.github.io/helm-charts
+helm repo update
 # Chart repo: https://github.com/fluent/helm-charts (pin a version with --version)
-helm install fluent-bit fluent/fluent-bit \
+helm upgrade --install fluent-bit fluent/fluent-bit \
   --namespace logging \
   --create-namespace
+)
+```
+
+```bash
+helm uninstall fluent-bit -n logging --ignore-not-found --wait
+kubectl delete namespace logging --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

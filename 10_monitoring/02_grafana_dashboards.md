@@ -69,12 +69,12 @@ Default credentials set in the Helm values:
 
 ```bash
 # With grafana.admin.existingSecret (the lab setup):
-kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 --decode
+kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 --decode; echo
 
 # If you did not set a password or Secret, the Grafana subchart generates a
 # random admin password and stores it in the chart's Secret:
 kubectl get secret -n monitoring kube-prometheus-stack-grafana \
-  -o jsonpath="{.data.admin-password}" | base64 --decode
+  -o jsonpath="{.data.admin-password}" 2>/dev/null | base64 --decode; echo
 ```
 
 ### NodePort access (useful for remote clusters)

@@ -226,10 +226,13 @@ sudo sqlite3 "$BACKUP" "PRAGMA integrity_check;"
 
 **Restore. Destructive:** this replaces the cluster state with the backup; every change made after
 the backup is lost. The current database directory is moved aside, not deleted, so you can go back.
+The block does nothing until you set `CONFIRM=yes` in its first line.
 
 ```bash
 # Restore the newest .db backup (set BACKUP=/var/lib/rancher/k3s/backups/state-....db to pick another)
-BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)
+( CONFIRM=REPLACE_ME   # set to yes to replace the cluster state with the backup
+[ "$CONFIRM" = yes ] || { echo "Skipped: set CONFIRM=yes to restore"; exit 0; }
+BACKUP=${BACKUP:-$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)}
 echo "Restoring: $BACKUP"
 [ -n "$BACKUP" ] && sudo test -s "$BACKUP" && \
 sudo systemctl stop k3s && \
@@ -238,6 +241,7 @@ sudo mkdir -p /var/lib/rancher/k3s/server/db && \
 sudo cp "$BACKUP" /var/lib/rancher/k3s/server/db/state.db && \
 sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db && \
 sudo systemctl start k3s || echo "RESTORE STOPPED: check BACKUP and the errors above (k3s may still be stopped)"
+)
 # The old state.db, state.db-wal and state.db-shm stay in db-before-restore-*;
 # a stale WAL must never sit next to the restored state.db.
 # New node, or key rotated since the backup: with k3s stopped, also put back the token and

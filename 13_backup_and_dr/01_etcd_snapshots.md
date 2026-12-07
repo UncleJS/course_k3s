@@ -315,8 +315,10 @@ sequenceDiagram
 **Step 1 — Stop all k3s server nodes**
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # On EVERY server node (not just the leader):
 sudo systemctl stop k3s
+)
 ```
 
 **Step 2 — Restore on the first server node only**
@@ -324,13 +326,16 @@ sudo systemctl stop k3s
 Choose ONE: a local snapshot or an S3 snapshot. Replace the example snapshot name with yours (from `etcd-snapshot list`).
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # Local snapshot:
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
+)
 ```
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # S3 snapshot (k3s downloads it automatically):
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
@@ -341,6 +346,7 @@ sudo /usr/local/bin/k3s server \
   --etcd-s3-bucket=my-k3s-backups \
   --etcd-s3-access-key="$AWS_ACCESS_KEY_ID" \
   --etcd-s3-secret-key="$AWS_SECRET_ACCESS_KEY"
+)
 ```
 
 When the reset is done, k3s stops and logs a message like:
@@ -369,11 +375,12 @@ if [ "$RESTORE_NODE" = REPLACE_ME ]; then
   echo "set RESTORE_NODE first"
 elif [ "$(hostname)" = "$RESTORE_NODE" ]; then
   echo "this is the restored server: do NOT delete its db here"
-else
+else (
+  sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
   # Remove the stale etcd data, then restart k3s; it re-joins the restored cluster
   sudo rm -rf /var/lib/rancher/k3s/server/db/
   sudo systemctl start k3s
-fi
+) fi
 ```
 
 **Step 5 — Re-join agent nodes**
@@ -381,7 +388,7 @@ fi
 Agent nodes do not store etcd data. Simply restart them:
 
 ```bash
-sudo systemctl restart k3s-agent
+if systemctl cat k3s-agent >/dev/null 2>&1; then sudo systemctl restart k3s-agent; else echo "no k3s-agent on this host: run this on agent nodes only"; fi
 ```
 
 **Step 6 — Verify cluster health**
@@ -458,9 +465,11 @@ sudo ls -l /var/lib/rancher/k3s/backups/
 
 > **This replaces the cluster state** with the backup's. Everything changed since the backup is lost. Run it on the server node.
 
-The block picks the newest `state-*.db` backup and stops before touching the database if none is found. To restore an Option 3 archive instead, stop k3s, move `server/db` aside and extract the archive with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server`.
+The block does nothing until you set `CONFIRM=yes` in its first line. It then picks the newest `state-*.db` backup and stops before touching the database if none is found. To restore an Option 3 archive instead, stop k3s, move `server/db` aside and extract the archive with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server`.
 
 ```bash
+( CONFIRM=REPLACE_ME   # set to yes to replace the cluster state with the newest backup
+[ "$CONFIRM" = yes ] || { echo "Skipped: set CONFIRM=yes to restore"; exit 0; }
 BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)
 if [ -z "$BACKUP" ]; then
   echo "no state-*.db backup found in /var/lib/rancher/k3s/backups: nothing changed"
@@ -469,7 +478,7 @@ else
   sudo systemctl stop k3s
   # Keep the current database files, then replace them with the backup
   sudo mkdir -p /var/lib/rancher/k3s/db-before-restore
-  sudo sh -c 'cp -a /var/lib/rancher/k3s/server/db/state.db* /var/lib/rancher/k3s/db-before-restore/' 
+  sudo sh -c 'cp -a /var/lib/rancher/k3s/server/db/state.db* /var/lib/rancher/k3s/db-before-restore/'
   sudo cp "$BACKUP" /var/lib/rancher/k3s/server/db/state.db
   # Remove the old write-ahead log files, or SQLite may replay them over the restored database
   sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal \
@@ -477,7 +486,7 @@ else
   sudo chown root:root /var/lib/rancher/k3s/server/db/state.db
   sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db
   sudo systemctl start k3s
-fi
+fi)
 ```
 
 Restoring on the same node keeps its current key, which is right unless you rotated the key after this backup was taken. On a new node, or after a rotation, stop k3s, extract the matching `k3s-cred-*.tar.gz` with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server` and put the backed-up `token` back before you start k3s.
@@ -512,6 +521,18 @@ sudo /usr/local/sbin/k3s-sqlite-backup.sh && sudo ls -lt /var/lib/rancher/k3s/ba
 ```
 
 Rocky/RHEL runs `/etc/cron.d` jobs through `cronie` (`sudo systemctl enable --now crond` if it is not running).
+
+With four runs a day and 7 days kept, the job holds about 28 database copies, which adds up on the 20 GB course disk. When you no longer want the scheduled backups (for example after Module 13), remove the job and its script. The block does nothing until you set `STOP_BACKUPS=yes`; it keeps the backups already taken, and the last line shows how to delete those too.
+
+```bash
+( STOP_BACKUPS=REPLACE_ME   # set to yes to remove the scheduled SQLite backup
+[ "$STOP_BACKUPS" = yes ] || { echo "Skipped: set STOP_BACKUPS=yes"; exit 0; }
+sudo rm -f /etc/cron.d/k3s-sqlite-backup /usr/local/sbin/k3s-sqlite-backup.sh
+sudo du -sh /var/lib/rancher/k3s/backups 2>/dev/null
+)
+# To delete the old backups as well:
+#   sudo sh -c 'rm -f /var/lib/rancher/k3s/backups/state-*.db /var/lib/rancher/k3s/backups/k3s-cred-*.tar.gz'
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

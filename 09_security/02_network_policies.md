@@ -185,10 +185,12 @@ kubectl get pods -n kube-system -o wide | grep -E 'canal|calico|cilium|weave' \
 sudo sh -c 'cat /var/lib/rancher/k3s/agent/etc/cni/net.d/*.conflist' | grep -i type
 
 # Quick test: apply a deny-all policy and verify it is enforced
-kubectl create namespace netpol-test
+kubectl create namespace netpol-test --dry-run=client -o yaml | kubectl apply -f -
 # --expose also creates a Service named "server", so http://server resolves
-kubectl run server --image=nginx:1.30-alpine -n netpol-test --expose --port=80
-kubectl run client --image=busybox:1.38 -n netpol-test -- sleep 3600
+# a deny-all left from an earlier run would make the "before" test fail
+kubectl delete networkpolicy deny-all -n netpol-test --ignore-not-found
+kubectl get pod server -n netpol-test >/dev/null 2>&1 || kubectl run server --image=nginx:1.30-alpine -n netpol-test --expose --port=80
+kubectl get pod client -n netpol-test >/dev/null 2>&1 || kubectl run client --image=busybox:1.38 -n netpol-test -- sleep 3600
 kubectl wait --for=condition=ready pod/server pod/client -n netpol-test --timeout=120s
 
 # Before policy: should succeed
@@ -1033,9 +1035,11 @@ spec:
 
 Applying a NetworkPolicy is not enough — you must verify it actually works. Use a debugging pod like `netshoot` (a container with network tools pre-installed).
 
+**Explanation only:** the blocks in this section show the method for your own application (namespace `my-app` with `backend-svc` and `database-svc`, which the course does not create). The `curl`, `nslookup` and `nc` lines run **inside** the netshoot shell, not on the node. The [Lab](#lab) below runs the same kind of tests against real pods.
+
 ### Deploy a test pod
 
-```bash
+```text
 # Deploy netshoot as a debug pod
 kubectl run netshoot \
   --image=nicolaka/netshoot:v0.17 \
@@ -1046,7 +1050,7 @@ kubectl run netshoot \
 
 ### Testing ingress with curl
 
-```bash
+```text
 # From inside netshoot, test connectivity to the backend service
 curl -v --max-time 5 http://backend-svc:8080/health
 
@@ -1059,7 +1063,7 @@ nslookup backend-svc.my-app.svc.cluster.local
 
 ### Testing with netcat
 
-```bash
+```text
 # Test if a port is open (nc exits immediately if connection succeeds)
 nc -zv backend-svc 8080 && echo "OPEN" || echo "BLOCKED"
 nc -zv database-svc 5432 && echo "OPEN" || echo "BLOCKED"
@@ -1073,8 +1077,9 @@ nc -zv database-svc 5432 && echo "OPEN" || echo "BLOCKED"
 # (requires root on the node)
 sudo iptables -S | grep -E 'KUBE-ROUTER|KUBE-NWPLCY' | head -40
 
-# Watch the packet counters of the REJECT rules
-watch -n1 'sudo iptables -L -nv | grep -E "Chain KUBE-NWPLCY|REJECT"'
+# Show the packet counters of the REJECT rules (run it again to see them change;
+# `watch -n1 '...'` around it refreshes every second, Ctrl+C to stop)
+sudo iptables -L -nv | grep -E "Chain KUBE-NWPLCY|REJECT"
 ```
 
 ### Systematic verification checklist
@@ -1086,18 +1091,19 @@ kubectl get networkpolicy -n my-app
 # 2. List all policies affecting a specific pod
 kubectl get networkpolicy -n my-app -o yaml | grep -A5 podSelector
 
-# 3. For Calico: use calicoctl to show computed policy
-calicoctl get policy -n my-app
+# 3. For Calico: use calicoctl to show computed policy (only with Calico installed)
+# calicoctl get policy -n my-app
 
-# 4. For Cilium: use cilium CLI
-cilium policy get
+# 4. For Cilium: use cilium CLI (only with Cilium installed)
+# cilium policy get
 
 # 5. Test actual connectivity from a controlled source pod
-kubectl run test-client \
-  --image=busybox:1.38 \
-  --namespace=source-namespace \
-  --rm -it \
-  -- wget -qO- --timeout=3 http://target-service.target-namespace:8080
+#    (commented out: replace the example namespaces and service first)
+# kubectl run test-client \
+#   --image=busybox:1.38 \
+#   --namespace=source-namespace \
+#   --rm --attach --restart=Never \
+#   -- wget -qO- --timeout=3 http://target-service.target-namespace:8080
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1179,9 +1185,11 @@ flowchart TD
 # Apply all demo resources. The manifest creates nginx (unprivileged, port 8080),
 # a busybox client, and the policies deny-all, allow-dns, allow-internal
 # (ingress to nginx) and allow-client-egress (egress from the client).
+cd ~/course_k3s/09_security
 kubectl apply -f labs/network-policy-deny-all.yaml
 
-# Verify the pods are running
+# Wait until both deployments are ready (the images may still be pulling)
+kubectl wait --for=condition=Available deploy --all -n netpol-demo --timeout=120s
 kubectl get pods -n netpol-demo
 
 # Test 1: DNS works (allow-dns is active)
@@ -1210,7 +1218,7 @@ kubectl exec -n netpol-demo deploy/client -- \
 kubectl get networkpolicy -n netpol-demo
 
 # Clean up
-kubectl delete namespace netpol-demo
+kubectl delete namespace netpol-demo --ignore-not-found
 ```
 
 See [`labs/network-policy-deny-all.yaml`](labs/network-policy-deny-all.yaml) for the full manifest.

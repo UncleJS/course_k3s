@@ -179,9 +179,11 @@ spec:
 
 ### Watching the Installation
 
-```bash
+**Explanation only:** these commands follow a `HelmChart` named `my-podinfo` like the one above, which this lesson does not apply. The [Lab](#lab) runs the same steps for its own `HelmChart`.
+
+```text
 # Wait for the Job created by the controller to finish
-sleep 10
+kubectl wait --for=create job/helm-install-my-podinfo -n kube-system --timeout=60s
 kubectl wait --for=condition=complete job/helm-install-my-podinfo -n kube-system --timeout=300s
 
 # Show the Job's log (use -f instead of --tail on its own to follow it live)
@@ -193,9 +195,9 @@ kubectl get all -n web
 
 ### Updating a HelmChart
 
-Just edit the `HelmChart` resource and apply. The controller detects the diff and runs `helm upgrade`:
+Just edit the `HelmChart` resource and apply. The controller detects the diff and runs `helm upgrade`. **Explanation only:** `kubectl edit` opens an interactive editor; in a script, change the file and `kubectl apply` it again instead.
 
-```bash
+```text
 kubectl edit helmchart my-podinfo -n kube-system
 # Change version or valuesContent — controller upgrades automatically
 ```
@@ -226,7 +228,10 @@ flowchart TD
 
 ### Customising Traefik (Real Example)
 
-```yaml
+There is only one `traefik` HelmChartConfig, and [Module 07](../07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) already wrote it to `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`. The block below rewrites that same file with Module 07's settings (including the dashboard) plus the new ones, so nothing from Module 07 is lost. If you also enabled the Gateway API provider there, add its `providers:` lines to the heredoc again before you run it:
+
+```bash
+sudo tee /var/lib/rancher/k3s/server/manifests/traefik-config.yaml >/dev/null <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -240,6 +245,11 @@ spec:
       access:
         enabled: true
         format: json
+
+    # From Module 07: create the dashboard IngressRoute
+    ingressRoute:
+      dashboard:
+        enabled: true
 
     # Optional: redirect HTTP to HTTPS globally. Left commented out on purpose:
     # with it on, every plain-HTTP test in later modules returns a 301.
@@ -265,17 +275,15 @@ spec:
     metrics:
       prometheus:
         entryPoint: traefik
+EOF
+
+# k3s runs the helm-install-traefik Job for the new file; wait for it, then for the rollout
+sleep 5
+kubectl wait --for=condition=complete job/helm-install-traefik -n kube-system --timeout=180s
+kubectl rollout status deploy/traefik -n kube-system --timeout=180s
 ```
 
-Save the YAML above as `traefik-config.yaml`, then apply it. It replaces any Traefik `HelmChartConfig` you applied in Module 07, so merge in any settings from there that you want to keep (for example the dashboard).
-
-```bash
-# Apply the config
-kubectl apply -f traefik-config.yaml
-
-# Watch Traefik pod restart with new config
-kubectl rollout status deploy/traefik -n kube-system
-```
+Keep every Traefik setting in this one file. A `kubectl apply` of another `traefik` HelmChartConfig would replace these values, and k3s writes the file back over it at its next restart.
 
 > **One config per chart:** There can only be one `HelmChartConfig` per `HelmChart`. If you need to manage values from multiple sources, use Flux's `HelmRelease` instead (covered in Module 11).
 
@@ -462,7 +470,7 @@ flowchart LR
     D --> F --> S --> FINAL
 ```
 
-> **Explanation only: don't run the blocks in this section.** They use the `prometheus` release from the example above, which you didn't install (Module 10 installs the real one). Run against nothing they fail with `release: not found` or a missing values file; `helm upgrade --install` would install a second, unpinned stack that clashes with Module 10 and doesn't fit on a 4 GB node. Try the same commands on a small chart instead, as in [Lesson 03](03_writing_charts.md).
+> **Explanation only: don't run the blocks in this section.** They use the `prometheus` release from the example above, which you didn't install (Module 10 installs the real one). Run against nothing they fail with `release: not found` or a missing values file; `helm upgrade --install` would install a second stack that clashes with Module 10 and doesn't fit on a 4 GB node. Try the same commands on a small chart instead, as in [Lesson 03](03_writing_charts.md).
 
 Multiple `--values` files are merged left to right:
 
@@ -528,7 +536,9 @@ kubectl get "$LATEST" -n monitoring \
 
 ## Private Chart Repositories
 
-```bash
+**Explanation only:** `charts.company.internal`, the token file and the certificates are placeholders for your own private repository.
+
+```text
 # HTTP basic auth
 helm repo add myrepo https://charts.company.internal \
   --username ci-user \
@@ -586,7 +596,9 @@ spec:
 
 Helm 3.8+ supports OCI (Open Container Initiative) registries. Charts are stored as OCI artifacts alongside container images — in GitHub Container Registry (GHCR), Docker Hub, AWS ECR, and others.
 
-```bash
+**Explanation only:** the user, organisation, chart and token file are placeholders. [Lesson 03](03_writing_charts.md#packaging-and-publishing) has a runnable push to GHCR.
+
+```text
 # Log in to the OCI registry
 cat ~/.github-token | helm registry login ghcr.io \
   --username your-github-user \
@@ -738,15 +750,17 @@ flowchart TD
 
 ### Common Issues
 
+**Explanation only** for the blocks below, except the HelmChartConfig check: `myapp`, `target-namespace` and `repo/chart` are placeholders for your own release.
+
 **Job stuck in Pending:**
-```bash
+```text
 # Check if klipper-helm image can be pulled
 kubectl describe job helm-install-myapp -n kube-system
 # Look for image pull errors
 ```
 
 **Helm release in failed state:**
-```bash
+```text
 helm history myapp -n target-namespace
 helm rollback myapp 1 -n target-namespace   # Roll back to last good revision
 
@@ -766,7 +780,7 @@ helm get values traefik -n kube-system
 ```
 
 **CRD conflicts after upgrade:**
-```bash
+```text
 # Helm doesn't update CRDs by default
 # Apply the chart's CRDs manually before upgrading:
 helm show crds repo/chart | kubectl apply -f -
@@ -787,8 +801,8 @@ This lab deploys an application using all three methods (Helm CLI, HelmChart CRD
 helm repo add podinfo https://stefanprodan.github.io/podinfo
 helm repo update
 
-# Install podinfo with custom values
-helm install helm-demo podinfo/podinfo \
+# Install podinfo with custom values (upgrade --install: safe to run again)
+helm upgrade --install helm-demo podinfo/podinfo \
   --namespace helm-demo \
   --create-namespace \
   --set replicaCount=1 \
@@ -830,7 +844,7 @@ EOF
 
 # Wait for the install Job to finish (no -w watch, so the rest of the paste still runs).
 # The controller needs a few seconds to create the Job first.
-sleep 10
+kubectl wait --for=create job/helm-install-crd-demo-podinfo -n kube-system --timeout=60s
 kubectl wait --for=condition=complete job/helm-install-crd-demo-podinfo \
   -n kube-system --timeout=180s
 kubectl get all -n crd-demo
@@ -856,8 +870,10 @@ spec:
       type: NodePort
 EOF
 
-# k3s picks this up automatically — no kubectl needed
-sleep 10
+# k3s picks this up automatically — no kubectl apply needed; just wait for its Job
+kubectl wait --for=create job/helm-install-manifest-demo-podinfo -n kube-system --timeout=60s
+kubectl wait --for=condition=complete job/helm-install-manifest-demo-podinfo \
+  -n kube-system --timeout=180s
 kubectl get all -n manifest-demo
 
 # ── Modify via server/manifests ─────────────────────────────────────
@@ -866,12 +882,14 @@ sudo sed -i 's/replicaCount: 1/replicaCount: 2/' \
 # Controller detects the file change and runs helm upgrade
 
 # ── Cleanup ─────────────────────────────────────────────────────────
-helm uninstall helm-demo -n helm-demo
-kubectl delete helmchart crd-demo-podinfo -n kube-system
+helm uninstall helm-demo -n helm-demo --ignore-not-found
+kubectl delete helmchart crd-demo-podinfo -n kube-system --ignore-not-found
 # Deleting the file does not remove anything, so also delete the HelmChart.
 # The controller then uninstalls the release (helm uninstall would be undone).
-sudo rm /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml
-kubectl delete helmchart manifest-demo-podinfo -n kube-system
+sudo rm -f /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml
+kubectl delete helmchart manifest-demo-podinfo -n kube-system --ignore-not-found
+# Then remove the namespaces the lesson and the lab created
+kubectl delete namespace helm-demo crd-demo manifest-demo bootstrap-demo --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

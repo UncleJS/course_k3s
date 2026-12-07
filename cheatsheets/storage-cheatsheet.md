@@ -262,11 +262,11 @@ kubectl get pod NAME -o jsonpath='{range .spec.containers[*]}{.name}{"\n"}{range
 kubectl exec -it POD -- df -h
 kubectl exec -it POD -- ls -la /data
 
-# Check node disk usage (SSH to node)
-df -h /var/lib/rancher/k3s/storage/
+# Check node disk usage (SSH to node; the folder is root-only)
+sudo df -h /var/lib/rancher/k3s/storage/
 
 # Find all local-path volumes
-ls /var/lib/rancher/k3s/storage/
+sudo ls /var/lib/rancher/k3s/storage/
 
 # Check if PV directory exists on node
 sudo ls -la /var/lib/rancher/k3s/storage/pvc-UUID
@@ -308,12 +308,15 @@ kubectl get storageclass
 ### Access UI
 
 ```bash
-# Port-forward to Longhorn UI
-kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
+# Port-forward to Longhorn UI (run it on its own, in a second terminal):
+# kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
 
-# Basic-auth secret for Traefik (htpasswd-format "users" key)
+# Basic-auth secret for Traefik (htpasswd-format "users" key), with a generated password
+LONGHORN_UI_PASS="$(openssl rand -hex 12)"
+echo "Longhorn UI login: admin / $LONGHORN_UI_PASS"
 kubectl -n longhorn-system create secret generic longhorn-basic-auth \
-  --from-literal=users="admin:$(openssl passwd -apr1 'change-me')"
+  --from-literal=users="admin:$(openssl passwd -apr1 "$LONGHORN_UI_PASS")" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 # Ingress for Longhorn UI, protected by a Traefik basicAuth Middleware
 kubectl apply -f - <<'EOF'

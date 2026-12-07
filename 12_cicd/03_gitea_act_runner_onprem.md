@@ -693,7 +693,9 @@ Base images in your `Containerfile` (such as `nginx:1.30-alpine`) must also come
 
 ### Pre-caching runner base images
 
-Pull the job image on a machine with internet access, save it, and load it into the runner's DinD daemon (jobs are started by DinD, not by containerd):
+Pull the job image on a machine with internet access, save it, and load it into the runner's DinD daemon (jobs are started by DinD, not by containerd).
+
+**Explanation only, for an air-gapped cluster:** the course node pulls from the internet and does not need this; the job image is about 1.7 GB.
 
 ```bash
 # On a machine with internet access
@@ -859,7 +861,7 @@ fi
 **Step 3: create the app and push it.** The same tiny app as in Lesson 02: one HTML page served by nginx, a `Containerfile`, a chart from `helm create`, and the workflow from this course. Set `COURSE_DIR` to where this course is checked out on the VM. The push uses the admin password once on the command line; it is not stored in the repository's config.
 
 ```bash
-COURSE_DIR="REPLACE_ME"     # e.g. ~/course_k3s
+( COURSE_DIR="REPLACE_ME"   # e.g. $HOME/course_k3s (a ~ inside quotes is not expanded)
 if [ "$COURSE_DIR" = REPLACE_ME ] || [ ! -f "$COURSE_DIR/12_cicd/labs/gitea-workflow.yml" ]; then
   echo "set COURSE_DIR to the course checkout first"
 elif [ -e ~/gitea-my-app ]; then
@@ -893,6 +895,7 @@ EOF
   git remote add origin "http://${NODE_IP}:30380/gitea-admin/my-app.git"
   git push "http://gitea-admin:${GITEA_PASS}@${NODE_IP}:30380/gitea-admin/my-app.git" main
 fi
+)   # the subshell keeps your directory and drops GITEA_PASS afterwards
 ```
 
 **Step 4: watch the pipeline and check the result.** Open `http://NODE_IP:30380/gitea-admin/my-app/actions`. The first run takes a few minutes, because the runner pulls the job image (~600 MB) into the DinD sidecar. Follow the runner with `kubectl logs -n gitea deploy/gitea-runner -c runner -f` (Ctrl+C to stop). When all three jobs are green:

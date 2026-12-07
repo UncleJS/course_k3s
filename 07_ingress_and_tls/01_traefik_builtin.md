@@ -216,9 +216,17 @@ Traefik has a web dashboard showing all routers, services, and middleware.
 The dashboard is served on Traefik's internal `traefik` entrypoint (port **8080** in the Traefik v3 chart). The chart only creates the dashboard route when `ingressRoute.dashboard.enabled: true` is set (see the `HelmChartConfig` below); without it, `/dashboard/` returns 404.
 
 ```bash
-kubectl port-forward -n kube-system deploy/traefik 8080:8080
+# Port-forward in the background, check the dashboard, then stop the forward.
+# 404 until the HelmChartConfig in "Traefik Configuration in k3s" below is applied.
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
+curl -s -o /dev/null -w "dashboard: HTTP %{http_code}\n" http://localhost:8080/dashboard/
+kill "$PF_PID"
 
-# Visit http://localhost:8080/dashboard/
+# To browse it from your workstation, keep a forward running on the node and
+# tunnel to it: ssh -L 8080:localhost:8080 <user>@<node>, then open
+# http://localhost:8080/dashboard/
 ```
 
 ### Expose via IngressRoute (persistent)
@@ -247,10 +255,10 @@ spec:
 
 ## Traefik Configuration in k3s
 
-Customise Traefik without uninstalling it by creating a `HelmChartConfig`:
+Customise Traefik without uninstalling it by creating a `HelmChartConfig`. The block writes it to k3s's auto-deploy folder on the server node:
 
-```yaml
-# /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+```bash
+sudo tee /var/lib/rancher/k3s/server/manifests/traefik-config.yaml >/dev/null <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -289,6 +297,12 @@ spec:
       limits:
         cpu: 300m
         memory: 150Mi
+EOF
+
+# k3s runs the helm-install-traefik Job for the new file; wait for it, then for the rollout
+sleep 5
+kubectl wait --for=condition=complete job/helm-install-traefik -n kube-system --timeout=180s
+kubectl rollout status deploy/traefik -n kube-system --timeout=180s
 ```
 
 > Drop any YAML file in `/var/lib/rancher/k3s/server/manifests/` and k3s auto-applies it at startup (and watches for changes).
@@ -366,18 +380,22 @@ To turn Traefik back on later: `sudo rm /etc/rancher/k3s/config.yaml.d/50-disabl
 The lab for this module is in `labs/ingress-basic.yaml` — it deploys a demo app and exposes it via both standard `Ingress` and Traefik's `IngressRoute`.
 
 ```bash
-# Apply
+# Apply, and wait for the demo app
+cd ~/course_k3s/07_ingress_and_tls
 kubectl apply -f labs/ingress-basic.yaml
+kubectl -n ingress-demo rollout status deployment/echo-server --timeout=120s
 
 # Check
-kubectl get ingress
-kubectl get ingressroute   # Traefik CRD
+kubectl get ingress -n ingress-demo
+kubectl get ingressroute -n ingress-demo   # Traefik CRD
 
 # Test against the node's IP
 NODE_IP=$(hostname -I | awk '{print $1}')   # on the node; from a workstation, set it by hand
 curl -H "Host: demo.example.com" "http://${NODE_IP}/"          # Ingress
 curl -H "Host: route.example.com" "http://${NODE_IP}/"         # IngressRoute
 ```
+
+Leave `ingress-demo` in place: the [Lesson 02](02_custom_ingress_rules.md) lab uses it again and deletes it at the end.
 
 > **From another machine:** Traefik's ports 80 and 443 are DNAT'd by k3s's ServiceLB, which firewalld usually lets through without a rule (see [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If `curl` from your workstation times out while it works on the node, open them: `sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`.
 

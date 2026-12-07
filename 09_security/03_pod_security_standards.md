@@ -377,7 +377,11 @@ kubectl label namespace my-app \
   pod-security.kubernetes.io/enforce=restricted --overwrite
 ```
 
-> **Before later modules:** `enforce=restricted` rejects most ordinary pods in `my-app`. Set it back when you are done: `kubectl label namespace my-app pod-security.kubernetes.io/enforce=baseline --overwrite`.
+> **Before later modules:** `enforce=restricted` rejects most ordinary pods in `my-app` (Module 14 reuses it). Set it back when you are done:
+
+```bash
+kubectl label namespace my-app pod-security.kubernetes.io/enforce=baseline --overwrite
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -602,8 +606,9 @@ If you are managing an older k3s cluster that was using PSP (k3s < 1.25) and you
 ### Step 1 — Audit your existing PSPs
 
 ```bash
-# List all PSPs and their usage
-kubectl get psp
+# List all PSPs and their usage. Only on an old (< 1.25) cluster: on the course
+# cluster (v1.37) the API is gone and this fails with "doesn't have a resource type"
+# kubectl get psp
 
 # Find which service accounts use each PSP via RBAC
 kubectl get clusterrolebindings,rolebindings -A \
@@ -634,9 +639,12 @@ done
 ### Step 4 — Review audit logs for violations
 
 ```bash
-# Grep audit log for PSA-generated annotations (if audit logging is enabled)
-sudo dnf install -y jq
-sudo grep 'pod-security' /var/lib/rancher/k3s/server/logs/audit.log | jq .
+# Grep audit log for PSA-generated annotations (only if audit logging is enabled;
+# the course cluster does not enable it by default)
+( LOG=/var/lib/rancher/k3s/server/logs/audit.log
+  sudo test -f "$LOG" || { echo "No $LOG: audit logging is not enabled, nothing to check"; exit 0; }
+  command -v jq >/dev/null || sudo dnf install -y jq
+  sudo grep 'pod-security' "$LOG" | jq . )
 ```
 
 ### Step 5 — Fix violations and promote to enforce
@@ -677,16 +685,22 @@ Kyverno is a Kubernetes-native policy engine that uses Kubernetes YAML — no Re
 
 The example policy is scoped to one demo namespace and starts in `Audit` mode. A cluster-wide `Enforce` version of it would reject nearly every pod in every later module (monitoring, Argo CD, Flux, Velero, …), because none of them pull from `registry.company.com`.
 
+Kyverno is optional: it needs about 0.3-0.5 GB of RAM. Set `INSTALL_KYVERNO=yes` to run the block; the cleanup below removes it again.
+
 ```bash
-# Install Kyverno
-# Pinned to v1.20.0; find newer releases at https://github.com/kyverno/kyverno/releases
-kubectl create -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml
+( INSTALL_KYVERNO=REPLACE_ME   # set to yes to install Kyverno and run the example
+[ "$INSTALL_KYVERNO" = yes ] || { echo "Skipped: set INSTALL_KYVERNO=yes"; exit 0; }
+
+# Install Kyverno (server-side apply: safe to re-run, and its CRDs are too big
+# for a client-side apply). Pinned to v1.20.0; find newer releases at
+# https://github.com/kyverno/kyverno/releases
+kubectl apply --server-side -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml
 
 # Wait for Kyverno's admission webhooks before creating policies
 kubectl wait --for=condition=Available deploy --all -n kyverno --timeout=180s
 
 # Example: require images to come from an approved registry, in kyverno-demo only
-kubectl create namespace kyverno-demo
+kubectl create namespace kyverno-demo --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f - <<EOF
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
@@ -712,16 +726,22 @@ spec:
 EOF
 
 # A pod from Docker Hub is admitted, but a violation is recorded
-kubectl run nginx --image=nginx:1.30-alpine -n kyverno-demo
+kubectl run nginx --image=nginx:1.30-alpine -n kyverno-demo \
+  --dry-run=client -o yaml | kubectl apply -f -
 sleep 15
 kubectl get policyreport -n kyverno-demo
+)
 ```
 
-Clean up before you move on, so the policy doesn't affect later modules:
+Clean up before you move on, so the policy and Kyverno itself don't affect later modules:
 
 ```bash
-kubectl delete clusterpolicy require-approved-registry
-kubectl delete namespace kyverno-demo
+kubectl delete clusterpolicy require-approved-registry --ignore-not-found
+kubectl delete namespace kyverno-demo --ignore-not-found
+# Remove Kyverno (its namespace, CRDs and webhooks)
+kubectl delete -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml --ignore-not-found
+# Kyverno creates its webhook configurations at runtime, so install.yaml does not list them
+kubectl delete validatingwebhookconfiguration,mutatingwebhookconfiguration -l webhook.kyverno.io/managed-by=kyverno --ignore-not-found
 ```
 
 ### OPA/Gatekeeper
@@ -809,7 +829,9 @@ metadata:
 
 ### Checking compliance
 
-```bash
+**Explanation only:** `secure-webapp` is the example Deployment above, which uses the placeholder image `myapp:1.2.3`, and `kubescape` is not installed by the course.
+
+```text
 # Validate an existing deployment against restricted policy
 kubectl get deployment secure-webapp -n my-app -o yaml | \
   kubectl apply --dry-run=server -f -

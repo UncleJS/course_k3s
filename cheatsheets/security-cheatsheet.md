@@ -323,9 +323,13 @@ spec:
 ## Sealed Secrets Workflow
 
 ```bash
-# Install kubeseal CLI
-curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
-tar xzf kubeseal-*.tar.gz && sudo mv kubeseal /usr/local/bin/
+# Install kubeseal CLI (pinned release tarball, checked against the release checksums)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/sealed-secrets_0.41.2_checksums.txt &&
+  grep ' kubeseal-0.41.2-linux-amd64.tar.gz$' sealed-secrets_0.41.2_checksums.txt | sha256sum -c - &&
+  tar xzf kubeseal-0.41.2-linux-amd64.tar.gz kubeseal &&
+  sudo install -m 755 kubeseal /usr/local/bin/kubeseal )
 
 # Install controller (Helm). The old bitnami-labs.github.io Helm repo is gone:
 # install the chart from its GitHub release (the URL pins chart 2.22.0).
@@ -364,9 +368,13 @@ kubectl create secret generic db-creds --dry-run=client -o yaml \
 ## Image Scanning (Trivy)
 
 ```bash
-# Install Trivy
-curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
-tar xzf trivy_*.tar.gz && sudo mv trivy /usr/local/bin/
+# Install Trivy (pinned release tarball, checked against the release checksums)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt &&
+  grep ' trivy_0.77.0_Linux-64bit.tar.gz$' trivy_0.77.0_checksums.txt | sha256sum -c - &&
+  tar xzf trivy_0.77.0_Linux-64bit.tar.gz trivy &&
+  sudo install -m 755 trivy /usr/local/bin/trivy )
 
 # Scan image
 trivy image nginx:1.30-alpine
@@ -399,29 +407,38 @@ trivy image --exit-code 1 --severity HIGH,CRITICAL myapp:1.0.0
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 kubectl wait --for=condition=complete job/kube-bench --timeout=300s
 kubectl logs job/kube-bench
-
-# k3s: use the native k3s benchmark (binary install; full path because of sudo's secure_path)
-sudo /usr/local/bin/kube-bench --benchmark k3s-cis-1.11
+kubectl delete job kube-bench --ignore-not-found
 
 # Run specific checks
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job-master.yaml
 kubectl wait --for=condition=complete job/kube-bench-master --timeout=300s
 kubectl logs job/kube-bench-master
+kubectl delete job kube-bench-master --ignore-not-found
 
-# Run locally (must be on cluster node)
-kube-bench run --targets node
-kube-bench run --targets master
-kube-bench run --targets etcd
+# Local runs (on a cluster node) use the release tarball extracted into
+# ~/kube-bench, as in Module 09 Lesson 05: the binary plus its cfg/ directory
+# (the 09/05 lab cleanup deletes ~/kube-bench: install it again first)
+[ -x ~/kube-bench/kube-bench ] || echo "No ~/kube-bench/kube-bench: install it as in Module 09 Lesson 05"
+kb() { sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml "$@"; }
+
+# k3s: use the native k3s benchmark
+kb --benchmark k3s-cis-1.11
+
+# Run one target at a time
+kb run --benchmark k3s-cis-1.11 --targets node
+kb run --benchmark k3s-cis-1.11 --targets master
+# etcd checks apply only to an etcd datastore (not the SQLite course node)
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then kb run --benchmark k3s-cis-1.11 --targets etcd; fi
 
 # Check specific CIS section
-kube-bench run --check 4.2.1
+kb run --benchmark k3s-cis-1.11 --check 4.2.1
 
 # Output as JSON
 # needs jq on the host: sudo dnf install -y jq
-kube-bench run --json | jq '.Controls[].tests[].results[]|select(.status=="FAIL")'
+kb run --benchmark k3s-cis-1.11 --json | jq '.Controls[].tests[].results[]|select(.status=="FAIL")'
 
 # Remediation report only
-kube-bench run --targets master 2>&1 | grep -A3 '\[FAIL\]'
+kb run --benchmark k3s-cis-1.11 --targets master 2>&1 | grep -A3 '\[FAIL\]'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

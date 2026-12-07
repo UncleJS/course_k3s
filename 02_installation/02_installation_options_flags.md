@@ -403,9 +403,16 @@ curl -sfL https://get.k3s.io | sh -s - \
 **Important:** `--disable` actively uninstalls an add-on that is already deployed. For Traefik, k3s removes the `traefik` and `traefik-crd` HelmCharts, and the Helm controller then removes the Traefik Deployment and Service. Check that it is gone after the restart:
 
 ```bash
+(
+RESTART=REPLACE_ME   # set to yes after you added traefik to disable: in config.yaml
+[ "$RESTART" = yes ] || { echo "Skipped: set RESTART=yes"; exit 0; }
 sudo systemctl restart k3s
+kubectl wait --for=condition=Ready node --all --timeout=180s
+# the Helm controller removes Traefik in the background: wait for it
+kubectl wait --for=delete deploy -n kube-system -l app.kubernetes.io/name=traefik --timeout=180s
 kubectl get helmchart -n kube-system
 kubectl get deploy,svc -n kube-system -l app.kubernetes.io/name=traefik
+)
 ```
 
 > **Note:** A `.skip` file (for example `traefik.yaml.skip`) is different: it only stops k3s from deploying the manifest on a fresh start. It does not remove anything that already exists.
@@ -513,12 +520,15 @@ tls-san:
 If you forget to add a SAN and need to add it later:
 
 ```bash
+(
+NEW_SAN=REPLACE_ME   # the IP or DNS name to add, e.g. k3s.example.com
+[ "$NEW_SAN" != REPLACE_ME ] || { echo "Skipped: set NEW_SAN first"; exit 0; }
 # 1. Add the new SAN in a drop-in file (tls-san+ appends to the SANs in config.yaml;
 #    appending a second tls-san: key to config.yaml would be a duplicate YAML key)
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-sudo tee /etc/rancher/k3s/config.yaml.d/50-extra-tls-san.yaml <<'EOF'
+sudo tee /etc/rancher/k3s/config.yaml.d/50-extra-tls-san.yaml <<EOF
 tls-san+:
-  - "new-ip-or-hostname.example.com"
+  - "${NEW_SAN}"
 EOF
 
 # 2. Stop k3s, then rotate (rotation requires the service stopped)
@@ -530,6 +540,7 @@ sudo systemctl start k3s
 
 # 4. Copy the new kubeconfig
 sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
 ```
 
 ### cluster-domain
@@ -568,9 +579,15 @@ k3s client and server certificates are valid for 1 year. Each time k3s **starts*
 
 ```bash
 # Force certificate rotation (the service must be stopped first)
+(
+ROTATE=REPLACE_ME   # set to yes to rotate the certificates now (k3s restarts)
+[ "$ROTATE" = yes ] || { echo "Skipped: set ROTATE=yes"; exit 0; }
 sudo systemctl stop k3s
 sudo /usr/local/bin/k3s certificate rotate
 sudo systemctl start k3s
+# The admin client certificate changed: copy the new kubeconfig
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
 
 # Check certificate expiry for all k3s certificates
 sudo /usr/local/bin/k3s certificate check --output table
@@ -588,7 +605,7 @@ sudo openssl x509 -enddate -noout \
 
 To replace Flannel with Calico or Cilium.
 
-> **Warning: separate throwaway VM only.** The CNI can only be chosen at first install. Don't run these blocks on your course VM: they need a host with no k3s on it, and the guard line stops them if k3s is installed. To go back afterwards, uninstall k3s on that VM ([Uninstall & Cleanup](04_uninstall_and_cleanup.md)).
+> **Warning: separate throwaway VM only.** The CNI can only be chosen at first install. Don't run these blocks on your course VM: they need a host with no k3s on it, and the guard lines stop them if k3s or flannel is already there. To go back afterwards, uninstall k3s on that VM ([Uninstall & Cleanup](04_uninstall_and_cleanup.md)).
 
 **Step 1: install k3s with Flannel disabled** (throwaway VM only):
 
@@ -601,12 +618,15 @@ curl -sfL https://get.k3s.io | sh -s - \
 )
 ```
 
-**Step 2: install ONE CNI.** Choose ONE of the two blocks below.
+**Step 2: install ONE CNI.** Choose ONE of the two blocks below, and set `CNI` in that block only.
 
 **Choice 1: Calico.** The plain manifest defaults to the pool `192.168.0.0/16`, which overlaps many home LANs and doesn't match k3s's `cluster-cidr`. Set it to `10.42.0.0/16` before you apply it:
 
 ```bash
 (
+CNI=REPLACE_ME   # set to calico to install Calico on the throwaway VM
+[ "$CNI" = calico ] || { echo "Skipped: set CNI=calico"; exit 0; }
+[ ! -e /run/flannel/subnet.env ] || { echo "STOP: flannel is running here (the course node). Fresh VM only."; exit 1; }
 set -euo pipefail
 curl -fsSLO https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
 sed -i -e 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|' \
@@ -620,15 +640,20 @@ kubectl apply -f calico.yaml
 **Choice 2: Cilium.** Needs `helm` (install it first from [helm.sh/docs/intro/install](https://helm.sh/docs/intro/install/)):
 
 ```bash
+(
+CNI=REPLACE_ME   # set to cilium to install Cilium on the throwaway VM
+[ "$CNI" = cilium ] || { echo "Skipped: set CNI=cilium"; exit 0; }
+[ ! -e /run/flannel/subnet.env ] || { echo "STOP: flannel is running here (the course node). Fresh VM only."; exit 1; }
 if ! command -v helm >/dev/null; then
   echo "Install helm first: https://helm.sh/docs/intro/install/"
 else
-  helm repo add cilium https://helm.cilium.io/
-  helm install cilium cilium/cilium \
+  helm repo add cilium https://helm.cilium.io/ --force-update
+  helm upgrade --install cilium cilium/cilium \
     --version 1.20.5 \
     --namespace kube-system \
     --set operator.replicas=1
 fi
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

@@ -125,8 +125,8 @@ kubectl get storageclass
 
 ## Creating a PVC
 
-```yaml
-# pvc-local-path.yaml
+```bash
+cat > pvc-local-path.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -139,27 +139,16 @@ spec:
   resources:
     requests:
       storage: 1Gi            # requested size (not enforced at OS level)
-```
-
-```bash
+EOF
 kubectl apply -f pvc-local-path.yaml
 
 # PVC shows Pending until a pod uses it (WaitForFirstConsumer)
 kubectl get pvc
 # NAME      STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
 # my-data   Pending                                      local-path     5s
-
-# Create a pod that uses it (the Deployment in the next section) — PVC transitions to Bound
-kubectl apply -f app-with-storage.yaml
-
-# Now check again
-kubectl get pvc
-# NAME      STATUS   VOLUME            CAPACITY   ACCESS MODES   STORAGECLASS   AGE
-# my-data   Bound    pvc-abc123...     1Gi        RWO            local-path     30s
-
-# See the PV that was automatically created
-kubectl get pv
 ```
+
+The PVC turns `Bound` once a pod uses it: the Deployment in the next section does that.
 
 ### Access modes
 
@@ -178,8 +167,8 @@ kubectl get pv
 
 ## Using PVCs in Pods
 
-```yaml
-# app-with-storage.yaml
+```bash
+cat > app-with-storage.yaml <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -204,6 +193,17 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: my-data   # must match PVC name
+EOF
+kubectl apply -f app-with-storage.yaml
+
+# Now the PVC is Bound
+kubectl wait --for=jsonpath='{.status.phase}'=Bound pvc/my-data --timeout=120s
+kubectl get pvc
+# NAME      STATUS   VOLUME            CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+# my-data   Bound    pvc-abc123...     1Gi        RWO            local-path     30s
+
+# See the PV that was automatically created
+kubectl get pv
 ```
 
 ```bash
@@ -298,8 +298,9 @@ flowchart LR
 When a PVC is deleted, the provisioner does NOT simply `rm -rf` on the host — it launches a short-lived **helper pod** (a plain Pod, not a Job):
 
 ```bash
-# Watch for the helper pod while you delete a PVC
-kubectl get pods -n kube-system -w
+# Look for the helper pod right after you delete a PVC (it lives only a few seconds;
+# to watch live, run "kubectl get pods -n kube-system -w" on its own and press Ctrl-C)
+kubectl get pods -n kube-system | grep helper-pod || echo "No helper pod right now"
 # NAME                                      READY   STATUS      RESTARTS   AGE
 # helper-pod-delete-pvc-abc123-def456-...   0/1     Completed   0          3s
 ```
@@ -324,20 +325,25 @@ If you want to keep data even after PVC deletion, you have two options:
 
 ### Change the default storage path
 
-> **k3s re-applies its packaged manifests on every start.** The `local-path-config` ConfigMap comes from `/var/lib/rancher/k3s/server/manifests/local-storage.yaml`, so a `kubectl edit` is reverted the next time k3s restarts. To change only the default path, use the k3s flag instead:
+> **k3s re-applies its packaged manifests on every start.** The `local-path-config` ConfigMap comes from `/var/lib/rancher/k3s/server/manifests/local-storage.yaml`, so a `kubectl edit` is reverted the next time k3s restarts. To change only the default path, use the k3s flag instead. **Explanation only:** this moves every new volume of the cluster, so don't run it on the course node. On an SELinux host, give the new folder the same label as the default path first:
 >
-> ```bash
+> ```text
 > # On each server node
+> sudo mkdir -p /var/k3s-storage
+> sudo semanage fcontext -a -e /var/lib/rancher/k3s/storage /var/k3s-storage
+> sudo restorecon -R /var/k3s-storage
 > sudo mkdir -p /etc/rancher/k3s/config.yaml.d
 > echo 'default-local-storage-path: "/var/k3s-storage"' | \
 >   sudo tee /etc/rancher/k3s/config.yaml.d/50-storage.yaml
 > sudo systemctl restart k3s
+> # Undo: sudo rm /etc/rancher/k3s/config.yaml.d/50-storage.yaml; sudo systemctl restart k3s
 > ```
 >
-> For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The `kubectl edit` steps below show what the config looks like, but they do not survive a restart on their own.
+> For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The command below shows the current config; an edit made with `kubectl edit` does not survive a restart on its own.
 
 ```bash
-kubectl edit configmap local-path-config -n kube-system
+# Show the current config (to change it: kubectl edit configmap local-path-config -n kube-system)
+kubectl get configmap local-path-config -n kube-system -o jsonpath='{.data.config\.json}'; echo
 ```
 
 ```json
@@ -437,8 +443,8 @@ kubectl top nodes   # doesn't show disk, only CPU/memory
 
 # For disk monitoring, you need a DaemonSet (node-exporter) or
 # check the node directly:
-df -h /var/lib/rancher/k3s/storage/
-du -sh /var/lib/rancher/k3s/storage/*/
+sudo df -h /var/lib/rancher/k3s/storage/
+sudo sh -c 'du -sh /var/lib/rancher/k3s/storage/*/'   # the folder is root-only
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -547,7 +553,8 @@ kubectl get pv $PV_NAME -o jsonpath='{.spec.hostPath.path}'
 ### Exercise 2 — Data persistence through pod restart
 
 ```bash
-# 1. Read the data from the pod
+# 1. Read the data from the pod (once it is running)
+kubectl wait --for=condition=Ready pod/data-writer --timeout=120s
 kubectl exec data-writer -- cat /data/log.txt
 
 # 2. Delete the pod
@@ -570,7 +577,11 @@ kubectl logs data-reader
 
 ```bash
 kubectl delete pod data-writer data-reader --ignore-not-found
-kubectl delete pvc lab-data
+kubectl delete pvc lab-data --ignore-not-found
+# The Deployment and PVC from the lesson sections above
+kubectl delete deployment app-with-storage --ignore-not-found
+kubectl delete pvc my-data --ignore-not-found
+rm -f pvc-local-path.yaml app-with-storage.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
