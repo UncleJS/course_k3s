@@ -106,7 +106,10 @@ else
 fi
 
 if [[ $RMQ -eq 1 ]]; then
-  for u in "${UNITS[@]}"; do rm -f "$QUADLET_DST_DIR/$u"; done
+  removed=0
+  for u in "${UNITS[@]}"; do
+    if [[ -e "$QUADLET_DST_DIR/$u" ]]; then rm -f "$QUADLET_DST_DIR/$u"; removed=$((removed + 1)); fi
+  done
   # Once no course-k3s unit (main or any job) is left, remove the directories
   # install.sh created (listed in the marker), if they are empty. Directories
   # the user made are never removed.
@@ -118,9 +121,13 @@ if [[ $RMQ -eq 1 ]]; then
       if rmdir "$d" 2>/dev/null; then log "removed directory $d (created by install.sh)"; fi
     done
   fi
-  systemctl --user daemon-reload
+  if [[ $removed -gt 0 ]]; then
+    systemctl --user daemon-reload
+    log "removed $removed Quadlet unit(s) from $QUADLET_DST_DIR"
+  else
+    log "no Quadlet units to remove in $QUADLET_DST_DIR"
+  fi
   systemctl --user reset-failed "${SERVICES[@]}" 2>/dev/null || true
-  log "removed Quadlet units from $QUADLET_DST_DIR"
 else
   log "kept Quadlet units in $QUADLET_DST_DIR (use --remove-quadlets)"
 fi
