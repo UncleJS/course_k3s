@@ -417,6 +417,8 @@ kubectl delete job kube-bench-master --ignore-not-found
 
 # Local runs (on a cluster node) use the release tarball extracted into
 # ~/kube-bench, as in Module 09 Lesson 05: the binary plus its cfg/ directory
+# (the 09/05 lab cleanup deletes ~/kube-bench: install it again first)
+[ -x ~/kube-bench/kube-bench ] || echo "No ~/kube-bench/kube-bench: install it as in Module 09 Lesson 05"
 kb() { sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml "$@"; }
 
 # k3s: use the native k3s benchmark
@@ -425,7 +427,8 @@ kb --benchmark k3s-cis-1.11
 # Run one target at a time
 kb run --benchmark k3s-cis-1.11 --targets node
 kb run --benchmark k3s-cis-1.11 --targets master
-kb run --benchmark k3s-cis-1.11 --targets etcd
+# etcd checks apply only to an etcd datastore (not the SQLite course node)
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then kb run --benchmark k3s-cis-1.11 --targets etcd; fi
 
 # Check specific CIS section
 kb run --benchmark k3s-cis-1.11 --check 4.2.1
