@@ -1128,6 +1128,8 @@ if sudo grep -q '^# module16-lab:' "$REG" 2>/dev/null; then
 else
   echo "registries.yaml was not written by this lab: left as it is"
 fi
+# The lab's scratch files (/tmp/hello-k3s holds the cosign key pair)
+rm -rf /tmp/hello-k3s /tmp/hello-k3s.tar /tmp/local-registry.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
