@@ -347,7 +347,10 @@ Create a least-privilege ServiceAccount for CI deployments. The Role below delib
 - The chart must not create its own ServiceAccount: install with `--set serviceAccount.create=false` (the default `helm create` chart supports this), or have an admin create it once.
 - Image pull Secrets and application Secrets are created once by an admin (you), not by the pipeline.
 
-```yaml
+Write the manifest and apply it:
+
+```bash
+cat > ci-deployer-rbac.yaml <<'EOF'
 ---
 # Namespace for the application
 apiVersion: v1
@@ -407,6 +410,8 @@ roleRef:
   kind: Role
   name: ci-deployer
   apiGroup: rbac.authorization.k8s.io
+EOF
+kubectl apply -f ci-deployer-rbac.yaml
 ```
 
 > **This Role is still powerful.** Anyone who can create or patch a Deployment in a namespace can start a pod that mounts **any Secret** in that namespace and runs as **any ServiceAccount** in it. Treat the CI kubeconfig as access to everything in `production`: keep real secrets for other apps out of that namespace, and never bind the namespace's ServiceAccounts to cluster-wide roles.
@@ -424,7 +429,8 @@ kubectl auth can-i get pods -n kube-system --as "$SA"            # no
 
 ### Generate a long-lived token (Kubernetes 1.24+)
 
-```yaml
+```bash
+cat > ci-deployer-token.yaml <<'EOF'
 # ServiceAccount token secret (explicit for CI use)
 apiVersion: v1
 kind: Secret
@@ -434,11 +440,14 @@ metadata:
   annotations:
     kubernetes.io/service-account.name: ci-deployer
 type: kubernetes.io/service-account-token
+EOF
+kubectl apply -f ci-deployer-token.yaml
 ```
 
 ```bash
-# Wait until the token controller has filled in the token, then show it
-until [ -n "$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' 2>/dev/null)" ]; do
+# Wait (up to 60 s) until the token controller has filled in the token, then show it
+for i in $(seq 30); do
+  [ -n "$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' 2>/dev/null)" ] && break
   sleep 2
 done
 kubectl get secret ci-deployer-token -n production \
@@ -455,9 +464,8 @@ else
   K3S_CA=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
   CI_TOKEN=$(kubectl get secret ci-deployer-token -n production -o jsonpath='{.data.token}' | base64 -d)
 
-  # Write the kubeconfig to a private file
-  umask 077
-  cat > "$HOME/ci-kubeconfig-production.yaml" <<EOF
+  # Write the kubeconfig to a private file (umask only inside the subshell)
+  (umask 077; cat > "$HOME/ci-kubeconfig-production.yaml") <<EOF
 apiVersion: v1
 kind: Config
 clusters:
