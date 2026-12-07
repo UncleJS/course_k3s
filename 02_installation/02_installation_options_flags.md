@@ -408,6 +408,8 @@ RESTART=REPLACE_ME   # set to yes after you added traefik to disable: in config.
 [ "$RESTART" = yes ] || { echo "Skipped: set RESTART=yes"; exit 0; }
 sudo systemctl restart k3s
 kubectl wait --for=condition=Ready node --all --timeout=180s
+# the Helm controller removes Traefik in the background: wait for it
+kubectl wait --for=delete deploy -n kube-system -l app.kubernetes.io/name=traefik --timeout=180s
 kubectl get helmchart -n kube-system
 kubectl get deploy,svc -n kube-system -l app.kubernetes.io/name=traefik
 )
