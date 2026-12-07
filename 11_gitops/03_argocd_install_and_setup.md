@@ -482,13 +482,19 @@ else
 fi
 ```
 
-**Lost the admin password?** Remove the stored hash and restart argocd-server; it then generates a new initial password in `argocd-initial-admin-secret`:
+**Lost the admin password?** Remove the stored hash and restart argocd-server; it then generates a new initial password in `argocd-initial-admin-secret`. Only run this if you really lost it: set `RESET=yes` on the first line. The restart ends any running port-forward to argocd-server, so the block starts a new one:
 
 ```bash
-kubectl -n argocd patch secret argocd-secret \
-  -p '{"data": {"admin.password": null, "admin.passwordMtime": null}}'
-kubectl -n argocd rollout restart deployment/argocd-server
-kubectl -n argocd rollout status deployment/argocd-server --timeout=180s
+( RESET=REPLACE_ME
+  [ "$RESET" = yes ] || { echo "Skipped: set RESET=yes only if you lost the password"; exit 0; }
+  kubectl -n argocd patch secret argocd-secret \
+    -p '{"data": {"admin.password": null, "admin.passwordMtime": null}}'
+  kubectl -n argocd rollout restart deployment/argocd-server
+  kubectl -n argocd rollout status deployment/argocd-server --timeout=180s
+  pkill -f "port-forward svc/argocd-server" || true
+  kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
+  sleep 3
+  echo "New password: $(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)" )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
