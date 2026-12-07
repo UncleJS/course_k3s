@@ -179,13 +179,13 @@ spec:
 Unlike kubeadm, k3s does **not** taint server nodes. Servers are schedulable by default, so regular workloads run on them too (this is what makes single-node k3s work):
 
 ```bash
-kubectl describe node server-01 | grep Taints
+kubectl describe nodes -l node-role.kubernetes.io/control-plane | grep Taints
 # Taints:             <none>
 ```
 
 To **keep regular workloads off the servers** (dedicated control plane), add the taint that k3s documents for this, `CriticalAddonsOnly=true:NoExecute`. Set it at install time so it is applied when the node registers:
 
-```bash
+```yaml
 # /etc/rancher/k3s/config.yaml on each server
 node-taint:
   - "CriticalAddonsOnly=true:NoExecute"
@@ -193,12 +193,19 @@ node-taint:
 
 Or add it to a running server. **Warning: only on a multi-node cluster with agent nodes.** On a single node this evicts every workload, and nothing else can schedule until you remove the taint:
 ```bash
+(
+kubectl get node server-01 >/dev/null 2>&1 || { echo "No node server-01: needs the multi-node cluster from 06/01"; exit 0; }
+[ "$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' --no-headers | wc -l)" -ge 1 ] || { echo "No agent nodes: not tainting the only server"; exit 0; }
 kubectl taint node server-01 CriticalAddonsOnly=true:NoExecute
+)
 ```
 
 The packaged k3s components (CoreDNS, Traefik, metrics-server, local-path-provisioner) tolerate `CriticalAddonsOnly`, so they keep running on the servers. To undo it:
 ```bash
+(
+kubectl get node server-01 >/dev/null 2>&1 || { echo "No node server-01: needs the multi-node cluster from 06/01"; exit 0; }
 kubectl taint node server-01 CriticalAddonsOnly=true:NoExecute-
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
