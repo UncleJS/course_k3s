@@ -445,8 +445,10 @@ sudo dnf install -y jq sqlite   # Ubuntu/Debian: sudo apt-get install -y jq sqli
 ```bash
 (
 set -euo pipefail
+umask 077   # the secrets export holds every Secret in clear text
 command -v jq >/dev/null || { echo "jq is not installed: run the dnf line above"; exit 1; }
 mkdir -p cluster-backup
+chmod 700 cluster-backup
 FILTER='.items |= map(select(.metadata.namespace != "kube-system" and .metadata.name != "kube-root-ca.crt"))
   | del(.items[].metadata.resourceVersion, .items[].metadata.uid,
         .items[].metadata.creationTimestamp, .items[].metadata.managedFields,
@@ -474,10 +476,14 @@ DATASTORE="REPLACE_ME"   # e.g. mysql://k3s:PASSWORD@tcp(DB_HOST:3306)/k3s
 [ "$DATASTORE" != REPLACE_ME ] || { echo "Set DATASTORE first"; exit 1; }
 [ -s cluster-backup/deployments.json ] || { echo "Run Step 1 first"; exit 1; }
 ! sudo grep -q '^datastore-endpoint:' /etc/rancher/k3s/config.yaml 2>/dev/null || { echo "config.yaml already has a datastore-endpoint"; exit 1; }
+umask 077
+# If the dump fails, start k3s again on the old datastore
+trap 'echo "Failed: starting k3s again on SQLite"; sudo systemctl start k3s' ERR
 sudo systemctl stop k3s
 # SQLite dump for reference (optional)
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump > sqlite-dump.sql
 chmod 600 sqlite-dump.sql
+trap - ERR
 sudo mkdir -p /etc/rancher/k3s
 # Append the key; add a newline first if config.yaml does not end with one
 { sudo test -s /etc/rancher/k3s/config.yaml && [ -n "$(sudo tail -c1 /etc/rancher/k3s/config.yaml)" ] && echo
