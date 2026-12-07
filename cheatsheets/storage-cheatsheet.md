@@ -308,8 +308,8 @@ kubectl get storageclass
 ### Access UI
 
 ```bash
-# Port-forward to Longhorn UI
-kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
+# Port-forward to Longhorn UI (run it on its own, in a second terminal):
+# kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
 
 # Basic-auth secret for Traefik (htpasswd-format "users" key), with a generated password
 LONGHORN_UI_PASS="$(openssl rand -hex 12)"
