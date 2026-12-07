@@ -330,6 +330,9 @@ The runner pod can reach the k3s API server from inside the cluster, so it needs
 See [Lesson 01: RBAC for CI Service Accounts](01_cicd_patterns_for_k3s.md#rbac-for-ci-service-accounts) for the details. Apply the `production` Namespace, the `ci-deployer` Role (no access to Secrets or ServiceAccounts) and the RoleBinding from that lesson first; the snippet below only adds the ServiceAccount and its token. Quick summary:
 
 ```bash
+# The namespace from Lesson 01 (created here too if it does not exist yet)
+kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
+
 # Apply the CI RBAC resources
 kubectl apply -f - <<'EOF'
 apiVersion: v1
