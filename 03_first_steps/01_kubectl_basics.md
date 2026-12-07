@@ -432,7 +432,9 @@ kubectl rollout resume deployment/my-deploy
 
 ## Deleting Resources
 
-```bash
+**Explanation only:** these are the forms of `kubectl delete`; the names are placeholders. The lesson's [Clean up](#clean-up) removes what you created.
+
+```text
 # Delete by file (recommended — mirrors what you applied)
 kubectl delete -f deployment.yaml
 
@@ -853,7 +855,8 @@ kubectl get pods -n lab-01 --sort-by=.metadata.creationTimestamp
 
 ```bash
 kubectl delete namespace lab-01 --ignore-not-found
-# Leftovers from the "create" examples earlier (my-svc is already deleted above)
+# Leftovers from the "create" examples earlier
+kubectl delete deployment nginx --ignore-not-found
 kubectl delete svc my-svc --ignore-not-found
 kubectl delete configmap my-config --ignore-not-found
 kubectl delete secret my-secret --ignore-not-found
