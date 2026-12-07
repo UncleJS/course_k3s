@@ -555,7 +555,9 @@ If the host was an agent in a cluster that still exists (you're just replacing t
 kubectl get nodes
 
 # Delete if present
-kubectl delete node old-node-name
+( OLD_NODE=REPLACE_ME   # the stale node's name from the list above
+  [ "$OLD_NODE" != REPLACE_ME ] || { echo "Skipped: set OLD_NODE first"; exit 0; }
+  kubectl delete node "$OLD_NODE" --ignore-not-found )
 ```
 
 ### Gotcha 3: Token Conflicts
