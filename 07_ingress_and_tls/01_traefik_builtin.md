@@ -379,18 +379,22 @@ To turn Traefik back on later: `sudo rm /etc/rancher/k3s/config.yaml.d/50-disabl
 The lab for this module is in `labs/ingress-basic.yaml` — it deploys a demo app and exposes it via both standard `Ingress` and Traefik's `IngressRoute`.
 
 ```bash
-# Apply
+# Apply, and wait for the demo app
+cd ~/course_k3s/07_ingress_and_tls
 kubectl apply -f labs/ingress-basic.yaml
+kubectl -n ingress-demo rollout status deployment/echo-server --timeout=120s
 
 # Check
-kubectl get ingress
-kubectl get ingressroute   # Traefik CRD
+kubectl get ingress -n ingress-demo
+kubectl get ingressroute -n ingress-demo   # Traefik CRD
 
 # Test against the node's IP
 NODE_IP=$(hostname -I | awk '{print $1}')   # on the node; from a workstation, set it by hand
 curl -H "Host: demo.example.com" "http://${NODE_IP}/"          # Ingress
 curl -H "Host: route.example.com" "http://${NODE_IP}/"         # IngressRoute
 ```
+
+Leave `ingress-demo` in place: the [Lesson 02](02_custom_ingress_rules.md) lab uses it again and deletes it at the end.
 
 > **From another machine:** Traefik's ports 80 and 443 are DNAT'd by k3s's ServiceLB, which firewalld usually lets through without a rule (see [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If `curl` from your workstation times out while it works on the node, open them: `sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`.
 
