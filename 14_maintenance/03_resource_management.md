@@ -366,10 +366,18 @@ VPA changes the pod size rather than the replica count.
 > VPA is **not** bundled with k3s and must be installed separately.
 
 ```bash
-# Install VPA
-git clone https://github.com/kubernetes/autoscaler.git
-cd autoscaler/vertical-pod-autoscaler
-./hack/vpa-up.sh
+# Install VPA, pinned to a release tag (needs git and openssl: sudo dnf install -y git openssl).
+# The subshell keeps your shell in the current directory.
+VPA_TAG=vertical-pod-autoscaler-1.8.1
+[ -d ~/autoscaler ] || git clone --depth 1 --branch "$VPA_TAG" https://github.com/kubernetes/autoscaler.git ~/autoscaler
+( cd ~/autoscaler/vertical-pod-autoscaler && ./hack/vpa-up.sh )
+kubectl get pods -n kube-system | grep vpa
+```
+
+When you are done, remove VPA (it runs three pods, which a 4 GB node notices):
+
+```bash
+( cd ~/autoscaler/vertical-pod-autoscaler && ./hack/vpa-down.sh ) && rm -rf ~/autoscaler
 ```
 
 ```yaml
