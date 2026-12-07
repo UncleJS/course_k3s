@@ -469,7 +469,7 @@ flowchart LR
     D --> F --> S --> FINAL
 ```
 
-> **Explanation only: don't run the blocks in this section.** They use the `prometheus` release from the example above, which you didn't install (Module 10 installs the real one). Run against nothing they fail with `release: not found` or a missing values file; `helm upgrade --install` would install a second, unpinned stack that clashes with Module 10 and doesn't fit on a 4 GB node. Try the same commands on a small chart instead, as in [Lesson 03](03_writing_charts.md).
+> **Explanation only: don't run the blocks in this section.** They use the `prometheus` release from the example above, which you didn't install (Module 10 installs the real one). Run against nothing they fail with `release: not found` or a missing values file; `helm upgrade --install` would install a second stack that clashes with Module 10 and doesn't fit on a 4 GB node. Try the same commands on a small chart instead, as in [Lesson 03](03_writing_charts.md).
 
 Multiple `--values` files are merged left to right:
 
