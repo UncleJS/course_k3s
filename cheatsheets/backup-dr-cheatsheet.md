@@ -232,7 +232,7 @@ The block does nothing until you set `CONFIRM=yes` in its first line.
 # Restore the newest .db backup (set BACKUP=/var/lib/rancher/k3s/backups/state-....db to pick another)
 ( CONFIRM=REPLACE_ME   # set to yes to replace the cluster state with the backup
 [ "$CONFIRM" = yes ] || { echo "Skipped: set CONFIRM=yes to restore"; exit 0; }
-BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)
+BACKUP=${BACKUP:-$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)}
 echo "Restoring: $BACKUP"
 [ -n "$BACKUP" ] && sudo test -s "$BACKUP" && \
 sudo systemctl stop k3s && \
