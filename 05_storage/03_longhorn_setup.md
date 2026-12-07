@@ -291,7 +291,7 @@ This is the single-node install: one replica per volume, `longhorn` not the defa
 
 ```bash
 # Install helm if "helm version" fails
-command -v helm >/dev/null || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
+command -v helm >/dev/null || curl -fsSL https://raw.githubusercontent.com/helm/helm/v4.3.2/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
 
 # Single-node values: 1 replica for the 'longhorn' StorageClass and for volumes
 # created in the UI. On a 3+ node cluster, use 3 instead of 1 in both places.

@@ -116,7 +116,7 @@ Files whose names begin with `_` (like `_helpers.tpl`) are never rendered direct
 
 # Method 1: Official install script, pinned (the script checks the checksum)
 command -v helm >/dev/null ||
-  curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
+  curl -fsSL https://raw.githubusercontent.com/helm/helm/v4.3.2/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
 
 # Method 2: Manual binary install from the release tarball, checked against
 # its published checksum, in a temporary folder
