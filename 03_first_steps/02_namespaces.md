@@ -314,8 +314,9 @@ kubectl label namespace development \
 ```bash
 # Specify namespace with -n flag
 kubectl get pods -n production
-kubectl apply -f deployment.yaml -n production
-kubectl delete pod my-pod -n staging
+# Forms only (no deployment.yaml or my-pod in this lesson):
+#   kubectl apply -f deployment.yaml -n production
+#   kubectl delete pod my-pod -n staging
 
 # View resources across all namespaces
 kubectl get pods --all-namespaces
