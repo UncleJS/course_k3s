@@ -289,6 +289,7 @@ stateDiagram-v2
 
 ```bash
 # Full PVC lifecycle demo (labs/pvc-local-path.yaml holds a PVC and a pod that mounts it at /data)
+cd ~/course_k3s/05_storage
 kubectl apply -f labs/pvc-local-path.yaml
 
 # Check PVC status (Bound once the pod is scheduled)
@@ -296,7 +297,7 @@ kubectl get pvc local-path-pvc
 
 # Write to the volume from the pod
 kubectl wait --for=condition=Ready pod/test-local-path --timeout=120s
-kubectl exec -it test-local-path -- sh -c "echo data > /data/test.txt"
+kubectl exec test-local-path -- sh -c "echo data > /data/test.txt"
 
 # Delete the pod (data stays)
 kubectl delete pod test-local-path
