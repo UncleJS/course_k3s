@@ -52,7 +52,7 @@ NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="
 echo "NODE_IP=$NODE_IP"
 HOST="podinfo.${NODE_IP}.sslip.io"
 sed -i "s/podinfo\.192\.168\.1\.10\.sslip\.io/${HOST}/g" app/certificate.yaml app/ingress.yaml
-grep -nE '^\s*(- |host: )podinfo\.' app/certificate.yaml app/ingress.yaml   # 4 lines, all with your IP
+grep -n 'podinfo\.' app/certificate.yaml app/ingress.yaml   # 6 lines: 4 with your IP, 2 comments with <your-node-ip>
 ```
 
 Render the result without touching the cluster. This is exactly what Flux will apply:
