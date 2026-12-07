@@ -247,7 +247,19 @@ Three things to notice:
 2. **Flux told you.** `Ready=False` on the Kustomization is the signal. In production, Flux's notification-controller sends it to chat (a `Provider` plus an `Alert` object), so nobody has to poll for it.
 3. **The fix is a commit.** `git revert --no-edit HEAD && git push`.
 
-Revert it now and wait until the Kustomization is `Ready True` again.
+Revert it now and wait until the Kustomization is `Ready True` again. The block only reverts if the bad commit is still the latest one, so pasting it twice is safe:
+
+```bash
+if [ "$(git -C ~/k3s-e2e-lab log -1 --format=%s)" = "podinfo: bump to a version that does not exist" ]; then
+  git -C ~/k3s-e2e-lab revert --no-edit HEAD && git -C ~/k3s-e2e-lab push
+else
+  echo "The latest commit is not the bad image tag: nothing to revert"
+fi
+sleep 70                                                # or: flux reconcile kustomization podinfo --with-source
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl -n podinfo rollout status deploy/podinfo --timeout=180s
+kubectl get pods -n podinfo                             # no ImagePullBackOff pod left
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -298,7 +310,18 @@ kubectl get pdb -n podinfo            # No resources found
 
 Because of `prune: true`, Flux deleted the object from the cluster. Without it, the PDB would stay forever as an orphan that nobody remembers creating.
 
-Put it back the same way (`git revert --no-edit HEAD && git push`). You need it in Lesson 06.
+Put it back the same way, with a revert. You need it in Lesson 06:
+
+```bash
+if [ "$(git -C ~/k3s-e2e-lab log -1 --format=%s)" = "podinfo: drop the PDB" ]; then
+  git -C ~/k3s-e2e-lab revert --no-edit HEAD && git -C ~/k3s-e2e-lab push
+else
+  echo "The latest commit is not the PDB removal: nothing to revert"
+fi
+sleep 70                              # or: flux reconcile kustomization podinfo --with-source
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl get pdb -n podinfo            # podinfo is back
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
