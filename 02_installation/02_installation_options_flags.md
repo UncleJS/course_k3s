@@ -403,9 +403,14 @@ curl -sfL https://get.k3s.io | sh -s - \
 **Important:** `--disable` actively uninstalls an add-on that is already deployed. For Traefik, k3s removes the `traefik` and `traefik-crd` HelmCharts, and the Helm controller then removes the Traefik Deployment and Service. Check that it is gone after the restart:
 
 ```bash
+(
+RESTART=REPLACE_ME   # set to yes after you added traefik to disable: in config.yaml
+[ "$RESTART" = yes ] || { echo "Skipped: set RESTART=yes"; exit 0; }
 sudo systemctl restart k3s
+kubectl wait --for=condition=Ready node --all --timeout=180s
 kubectl get helmchart -n kube-system
 kubectl get deploy,svc -n kube-system -l app.kubernetes.io/name=traefik
+)
 ```
 
 > **Note:** A `.skip` file (for example `traefik.yaml.skip`) is different: it only stops k3s from deploying the manifest on a fresh start. It does not remove anything that already exists.
@@ -572,9 +577,15 @@ k3s client and server certificates are valid for 1 year. Each time k3s **starts*
 
 ```bash
 # Force certificate rotation (the service must be stopped first)
+(
+ROTATE=REPLACE_ME   # set to yes to rotate the certificates now (k3s restarts)
+[ "$ROTATE" = yes ] || { echo "Skipped: set ROTATE=yes"; exit 0; }
 sudo systemctl stop k3s
 sudo /usr/local/bin/k3s certificate rotate
 sudo systemctl start k3s
+# The admin client certificate changed: copy the new kubeconfig
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
 
 # Check certificate expiry for all k3s certificates
 sudo /usr/local/bin/k3s certificate check --output table
