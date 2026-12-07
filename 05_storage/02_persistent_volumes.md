@@ -121,7 +121,7 @@ spec:
 ```
 
 ```bash
-kubectl create namespace production
+kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f pvc.yaml
 kubectl get pvc -n production
 # NAME       STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
