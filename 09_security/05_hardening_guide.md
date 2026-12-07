@@ -821,15 +821,17 @@ trivy image nginx:1.30-alpine
 # Scan with severity filter — fail CI if HIGH or CRITICAL found
 trivy image --exit-code 1 --severity HIGH,CRITICAL nginx:1.30-alpine
 
+# The next three use placeholders (a manifest folder, a pod and an image of
+# your own), so they are commented out:
 # Scan for misconfigurations in Kubernetes manifests
-trivy config ./k8s-manifests/
+# trivy config ./k8s-manifests/
 
 # Scan a running pod's image
-POD_IMAGE=$(kubectl get pod my-pod -o jsonpath='{.spec.containers[0].image}')
-trivy image "$POD_IMAGE"
+# POD_IMAGE=$(kubectl get pod my-pod -o jsonpath='{.spec.containers[0].image}')
+# trivy image "$POD_IMAGE"
 
 # Generate an SBOM (Software Bill of Materials)
-trivy image --format spdx-json --output sbom.json myapp:1.0.0
+# trivy image --format spdx-json --output sbom.json myapp:1.0.0
 
 # Scan all images currently running in the cluster
 kubectl get pods --all-namespaces \
