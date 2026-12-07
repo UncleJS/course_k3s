@@ -799,6 +799,22 @@ argocd app list
 kubectl get pods -n podinfo   # podinfo listens on 9898
 ```
 
+**Tear down when you finish the lab.** Run this before you move on: Argo CD takes 0.6-1.0 GB, and [Module 19](../19_end_to_end_lab/02_platform_setup.md) deploys its own podinfo into the same `podinfo` namespace with Flux, so a leftover Argo CD Application (with `selfHeal`) would fight it. Delete the Application first, while the Argo CD controller still runs, so its finalizer removes podinfo too:
+
+```bash
+# Application and AppProject first: the controller cascades the delete to podinfo
+kubectl delete -f labs/argocd-application.yaml --ignore-not-found
+kubectl wait --for=delete ns/podinfo --timeout=180s || true
+
+# Stop any Argo CD port-forwards from this lesson
+pkill -f "port-forward svc/argocd-server" || true
+
+# Then Argo CD itself. The chart keeps its CRDs on uninstall (crds.keep=true), so delete them too.
+helm uninstall argocd -n argocd --ignore-not-found
+kubectl delete ns argocd --ignore-not-found
+kubectl delete crd applications.argoproj.io applicationsets.argoproj.io appprojects.argoproj.io --ignore-not-found
+```
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 

@@ -48,6 +48,7 @@ If you already did Modules 07, 10 and 11 on this cluster, check the versions and
 kubectl get deploy -n cert-manager cert-manager 2>/dev/null && helm list -n cert-manager
 helm list -n monitoring 2>/dev/null | grep kube-prometheus-stack
 kubectl get deploy -n flux-system 2>/dev/null && kubectl get gitrepository -n flux-system 2>/dev/null
+kubectl get ns argocd >/dev/null 2>&1 && echo "WARNING: Argo CD from Module 11 is still installed: run the teardown at the end of 11_gitops/03_argocd_install_and_setup.md first (it also frees the podinfo namespace)"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
