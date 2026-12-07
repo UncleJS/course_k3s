@@ -305,9 +305,9 @@ defaultSettings:
   defaultReplicaCount: '{"v1":"1","v2":"1"}'
 EOF
 
-helm repo add longhorn https://charts.longhorn.io
+helm repo add longhorn https://charts.longhorn.io --force-update
 helm repo update
-helm install longhorn longhorn/longhorn \
+helm upgrade --install longhorn longhorn/longhorn \
   --namespace longhorn-system \
   --create-namespace \
   --version 1.13.0 \
