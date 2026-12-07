@@ -459,6 +459,17 @@ Then:
 5. **Consult the [Glossary](GLOSSARY.md)** to look up unfamiliar terms at any point
 6. **Re-read the troubleshooting module** whenever you get stuck in production
 
+**Blocks that change the node wait for you.** A block that restarts k3s, changes the firewall or deletes data starts with a line such as `( CONFIRM=REPLACE_ME`. Pasted as is, it prints why it skipped and changes nothing; set the value as its comment explains to run it. Steps that only fit an etcd (HA) cluster check for etcd first and skip on the single-node course VM. Other `REPLACE_ME` values are placeholders for your own names, IPs or tokens: fill them in before you run the block.
+
+**What later modules reuse.** If you jump ahead, set these up first; the lesson cleanups keep them unless you opt in to removing them:
+
+| Set up in | What | Used by |
+|---|---|---|
+| [Module 07, Lesson 03](07_ingress_and_tls/03_cert_manager_lets_encrypt.md) | cert-manager and the `lab-ca` ClusterIssuer | Modules 10, 16 and 19 |
+| [Module 07, Lesson 01](07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) | The one Traefik settings file, `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml` | Module 08 (Lesson 02) and Module 15 (Lesson 05) add to it |
+| [Module 09, Lesson 04](09_security/04_secrets_management.md) | The sealed-secrets controller | Module 16, Lesson 04 |
+| [Module 13, Lesson 02](13_backup_and_dr/02_velero_backup.md#create-a-demo-workload) | The `my-app` demo workload (`my-api`) | Modules 14 and 15 |
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
 
