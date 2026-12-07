@@ -187,8 +187,10 @@ sudo sh -c 'cat /var/lib/rancher/k3s/agent/etc/cni/net.d/*.conflist' | grep -i t
 # Quick test: apply a deny-all policy and verify it is enforced
 kubectl create namespace netpol-test --dry-run=client -o yaml | kubectl apply -f -
 # --expose also creates a Service named "server", so http://server resolves
-kubectl run server --image=nginx:1.30-alpine -n netpol-test --expose --port=80
-kubectl run client --image=busybox:1.38 -n netpol-test -- sleep 3600
+# a deny-all left from an earlier run would make the "before" test fail
+kubectl delete networkpolicy deny-all -n netpol-test --ignore-not-found
+kubectl get pod server -n netpol-test >/dev/null 2>&1 || kubectl run server --image=nginx:1.30-alpine -n netpol-test --expose --port=80
+kubectl get pod client -n netpol-test >/dev/null 2>&1 || kubectl run client --image=busybox:1.38 -n netpol-test -- sleep 3600
 kubectl wait --for=condition=ready pod/server pod/client -n netpol-test --timeout=120s
 
 # Before policy: should succeed
