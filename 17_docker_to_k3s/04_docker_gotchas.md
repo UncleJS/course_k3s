@@ -868,9 +868,9 @@ python3 -m http.server 9090 &
 HOST_PID=$!
 
 # Step 2: Try to reach it from a Pod using host.docker.internal (will fail)
-kubectl run net-test --rm -it --restart=Never \
+kubectl run net-test --rm --attach --restart=Never \
   --image=curlimages/curl:8.23.0 \
-  -- curl -sS http://host.docker.internal:9090 || true
+  -- curl -sS --max-time 5 http://host.docker.internal:9090 || true
 # Expected: curl: Could not resolve host
 
 # Step 3: Get the host's actual LAN IP
@@ -904,10 +904,10 @@ subsets:
 EOF
 
 # Step 5: Try again using the Service name
-kubectl run net-test --rm -it --restart=Never \
+kubectl run net-test --rm --attach --restart=Never \
   -n lab-gotchas \
   --image=curlimages/curl:8.23.0 \
-  -- curl -sS http://host-http:9090
+  -- curl -sS --max-time 5 http://host-http:9090
 # Expected: directory listing from python HTTP server
 
 kill $HOST_PID
