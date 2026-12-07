@@ -445,7 +445,9 @@ There are two host firewalls below. **Choose ONE**: UFW is for Ubuntu/Debian onl
 
 **UFW (choose ONE): Ubuntu/Debian only, not for Rocky/RHEL.**
 
-```bash
+**Explanation only** on the course VM (Rocky/RHEL has no `ufw`; use the firewalld steps below). On an Ubuntu/Debian node, replace the example networks with your own before you run it.
+
+```text
 # Using UFW (Ubuntu/Debian)
 # Default deny incoming, allow outgoing
 sudo ufw default deny incoming
