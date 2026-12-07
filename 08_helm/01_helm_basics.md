@@ -154,8 +154,8 @@ helm repo update
 # List configured repositories
 helm repo list
 
-# Remove a repository
-helm repo remove podinfo
+# Remove a repository (shown commented out: the rest of this module uses podinfo)
+# helm repo remove podinfo
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
