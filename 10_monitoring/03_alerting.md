@@ -432,7 +432,7 @@ A silence **mutes** alerts for a defined time window. Useful during planned main
 
 **Via the amtool CLI:**
 
-amtool also ships inside the Alertmanager container, so you don't have to install it. To use it on the node instead, take it from the alertmanager tarball on the [Alertmanager releases page](https://github.com/prometheus/alertmanager/releases). The commands below expect a port-forward to Alertmanager in a separate terminal: `kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093`.
+amtool also ships inside the Alertmanager container, so you don't have to install it. To use it on the node instead, take it from the alertmanager tarball on the [Alertmanager releases page](https://github.com/prometheus/alertmanager/releases).
 
 The block below runs amtool inside the Alertmanager pod, so it needs neither an install nor a port-forward. With amtool on the node, drop the `kubectl exec ... --` prefix.
 
@@ -504,11 +504,12 @@ Artificially spike CPU to trigger `HighNodeCPUUsage`:
 
 ```bash
 # Run a CPU-intensive pod: one busy loop per core, because the alert uses the
-# node's average CPU and a single loop only fills one core. "timeout 600" stops
-# the loops by itself after 10 minutes, even if you forget the cleanup below.
+# node's average CPU and a single loop only fills one core. Each loop runs under
+# its own "timeout 600", so they all stop after 10 minutes even if you forget the
+# cleanup below.
 kubectl delete pod cpu-stress --ignore-not-found
 kubectl run cpu-stress --image=busybox:1.38 --restart=Never -- \
-  timeout 600 sh -c 'for i in $(seq "$(nproc)"); do (while true; do :; done) & done; wait'
+  sh -c 'for i in $(seq "$(nproc)"); do timeout 600 sh -c "while :; do :; done" & done; wait'
 
 # After ~5 minutes, check Prometheus /alerts for FIRING state
 ```
