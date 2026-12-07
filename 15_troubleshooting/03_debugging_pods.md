@@ -1016,8 +1016,11 @@ kubectl debug node/"${NODE}" \
 #   journalctl -u k3s -n 50
 #   ls /var/lib/rancher/k3s/
 #   dmesg -T | tail -20
+```
 
-# kubectl debug node/ leaves a finished node-debugger-* pod behind; delete it:
+`kubectl debug node/` leaves a finished `node-debugger-*` pod behind. Back on the node, delete it:
+
+```bash
 kubectl get pods -o name | grep '^pod/node-debugger-' | xargs -r kubectl delete
 ```
 
@@ -1292,8 +1295,11 @@ kubectl debug node/"${NODE}" \
   -it \
   --image=ubuntu:26.04 \
   --profile=sysadmin
+```
 
-# kubectl debug node/ leaves a finished node-debugger-* pod behind; delete it:
+Back on the node, delete the finished `node-debugger-*` pods:
+
+```bash
 kubectl get pods -o name | grep '^pod/node-debugger-' | xargs -r kubectl delete
 ```
 
