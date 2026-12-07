@@ -288,8 +288,8 @@ kubectl delete secret e2e-lab-git-auth -n flux-system --ignore-not-found
   && kubectl delete -f "$COURSE"/19_end_to_end_lab/labs/platform-issuers.yaml --ignore-not-found \
   || echo "set COURSE first, then delete platform-issuers.yaml"
 
-# Leftovers outside the cluster
-rm -f "$CA"
+# Leftovers outside the cluster (~/lab-ca.crt exists if you re-exported the CA in Lesson 05)
+rm -f "$CA" ~/lab-ca.crt
 ```
 
 If you imported `lab-ca.crt` into a browser or your system trust store, **remove it now**. A trusted CA whose private key sat in a lab cluster is a standing risk.
