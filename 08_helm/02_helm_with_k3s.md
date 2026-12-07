@@ -228,7 +228,7 @@ flowchart TD
 
 ### Customising Traefik (Real Example)
 
-There is only one `traefik` HelmChartConfig, and [Module 07](../07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) already wrote it to `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`. The block below rewrites that same file with Module 07's settings (including the dashboard) plus the new ones, so nothing from Module 07 is lost:
+There is only one `traefik` HelmChartConfig, and [Module 07](../07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) already wrote it to `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`. The block below rewrites that same file with Module 07's settings (including the dashboard) plus the new ones, so nothing from Module 07 is lost. If you also enabled the Gateway API provider there, add its `providers:` lines to the heredoc again before you run it:
 
 ```bash
 sudo tee /var/lib/rancher/k3s/server/manifests/traefik-config.yaml >/dev/null <<'EOF'
@@ -277,8 +277,9 @@ spec:
         entryPoint: traefik
 EOF
 
-# k3s applies the file within seconds; wait for Traefik to restart with the new config
-sleep 15
+# k3s runs the helm-install-traefik Job for the new file; wait for it, then for the rollout
+sleep 5
+kubectl wait --for=condition=complete job/helm-install-traefik -n kube-system --timeout=180s
 kubectl rollout status deploy/traefik -n kube-system --timeout=180s
 ```
 

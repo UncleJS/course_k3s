@@ -299,8 +299,9 @@ spec:
         memory: 150Mi
 EOF
 
-# k3s applies the file within seconds; wait for Traefik to roll out again
-sleep 15
+# k3s runs the helm-install-traefik Job for the new file; wait for it, then for the rollout
+sleep 5
+kubectl wait --for=condition=complete job/helm-install-traefik -n kube-system --timeout=180s
 kubectl rollout status deploy/traefik -n kube-system --timeout=180s
 ```
 
