@@ -1064,6 +1064,15 @@ curl -fsSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.4
 # Newer releases: https://github.com/bitnami-labs/sealed-secrets/releases
 
 # ── Seal a secret ─────────────────────────────────────────────────────────
+# Work in a separate folder for your app's manifests (~/taskr-app), not in
+# the course clone. k8s/ is the manifests folder of that app repo.
+mkdir -p ~/taskr-app/k8s
+cd ~/taskr-app
+git rev-parse --git-dir >/dev/null 2>&1 || git init -q
+
+# The SealedSecret lives in namespace taskr: create it first (no-op if it exists)
+kubectl apply -f ~/course_k3s/16_podman_to_k3s/labs/taskr/namespace.yaml
+
 # Start from a plain secret file (never committed)
 cat > /tmp/taskr-secrets-plain.yaml <<'EOF'
 apiVersion: v1
@@ -1079,16 +1088,20 @@ stringData:
   redis-url: "redis://redis:6379"
 EOF
 
-# Seal it (uses the cluster's public key). k8s/ is your manifests folder
-# in the app's git repo; create both if you don't have them yet.
-mkdir -p k8s
-git rev-parse --git-dir >/dev/null 2>&1 || git init
+# Seal it (uses the cluster's public key)
 kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/taskr-secrets-sealed.yaml
 rm -f /tmp/taskr-secrets-plain.yaml   # don't leave the plaintext behind
 
-# ✅ SAFE to commit to git
+# ✅ SAFE to commit to git. Commits only if git knows your name and email
+# and the file changed; otherwise it says so and goes on.
 git add k8s/taskr-secrets-sealed.yaml
-git commit -m "chore: add sealed secrets for taskr"
+if ! git config user.email >/dev/null; then
+  echo "Not committed: set git config user.name and user.email first"
+elif git diff --cached --quiet; then
+  echo "Nothing new to commit"
+else
+  git commit -q -m "chore: add sealed secrets for taskr"
+fi
 
 # ── Apply the sealed secret ────────────────────────────────────────────────
 kubectl apply -f k8s/taskr-secrets-sealed.yaml
