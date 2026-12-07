@@ -11,6 +11,9 @@ no_args "$@"
 
 need_podman
 take_lock
+# A build killed with SIGKILL could not clean up after itself. The lock means no
+# other build for this prefix is running, so its working containers are leftovers.
+rm_working_containers
 
 # The Containerfile's LABEL line carries the main label; a JOB build gets its own
 # value in the instruction text itself (fed to podman on stdin), so its layers
