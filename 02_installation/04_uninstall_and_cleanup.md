@@ -264,7 +264,7 @@ Recommended order in HA clusters:
 
 > **Warning: this tears down every node of the cluster, with no undo.** The node names below (`agent-01`, `server-02`) are examples: run each step by hand with your own names rather than pasting the block.
 
-```bash
+```text
 # Step 1: List all nodes to understand the topology
 kubectl get nodes -o wide
 
