@@ -104,7 +104,9 @@ graph LR
 
 ### Example LimitRange
 
-```yaml
+```bash
+# Writes the LimitRange to default-limits.yaml (applied in the next block)
+cat > default-limits.yaml <<'EOF'
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -135,6 +137,7 @@ spec:
       max:
         cpu: "4"
         memory: "4Gi"
+EOF
 ```
 
 ```bash
@@ -143,7 +146,7 @@ command -v jq >/dev/null || sudo dnf install -y jq
 
 # Create the namespace (idempotent), then apply
 kubectl create namespace my-app --dry-run=client -o yaml | kubectl apply -f -
-kubectl apply -f limit-range.yaml
+kubectl apply -f default-limits.yaml   # written by the block above
 
 # View effective limits
 kubectl describe limitrange default-limits -n my-app
@@ -157,7 +160,14 @@ kubectl run test-defaults \
 
 kubectl get pod test-defaults -n my-app \
   -o jsonpath='{.spec.containers[0].resources}' | jq .
+
+# Clean up: the LimitRange would otherwise cap every later pod in my-app
+kubectl delete pod test-defaults -n my-app --ignore-not-found
+kubectl delete limitrange default-limits -n my-app --ignore-not-found
+rm -f default-limits.yaml
 ```
+
+> The lab file `labs/limit-range.yaml` is a separate, longer example in its own namespace `limits-demo`; its header lists its own commands.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
