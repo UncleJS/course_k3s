@@ -368,9 +368,13 @@ kubectl create secret generic db-creds --dry-run=client -o yaml \
 ## Image Scanning (Trivy)
 
 ```bash
-# Install Trivy
-curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
-tar xzf trivy_*.tar.gz && sudo mv trivy /usr/local/bin/
+# Install Trivy (pinned release tarball, checked against the release checksums)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt &&
+  grep ' trivy_0.77.0_Linux-64bit.tar.gz$' trivy_0.77.0_checksums.txt | sha256sum -c - &&
+  tar xzf trivy_0.77.0_Linux-64bit.tar.gz trivy &&
+  sudo install -m 755 trivy /usr/local/bin/trivy )
 
 # Scan image
 trivy image nginx:1.30-alpine
