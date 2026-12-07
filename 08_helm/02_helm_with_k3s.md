@@ -462,6 +462,8 @@ flowchart LR
     D --> F --> S --> FINAL
 ```
 
+> **Explanation only: don't run the blocks in this section.** They use the `prometheus` release from the example above, which you didn't install (Module 10 installs the real one). Run against nothing they fail with `release: not found` or a missing values file; `helm upgrade --install` would install a second, unpinned stack that clashes with Module 10 and doesn't fit on a 4 GB node. Try the same commands on a small chart instead, as in [Lesson 03](03_writing_helm_charts.md).
+
 Multiple `--values` files are merged left to right:
 
 ```bash
@@ -484,10 +486,11 @@ helm upgrade prometheus prometheus-community/kube-prometheus-stack \
   --values values-prometheus.yaml \
   --wait
 
-# Upgrade only if installed, install if not
+# Upgrade only if installed, install if not (always pin --version)
 helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --create-namespace \
+  --version 94.5.0 \
   --values values-prometheus.yaml
 
 # Diff before upgrading (requires the helm-diff plugin, which needs git to install).
