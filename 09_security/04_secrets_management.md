@@ -59,19 +59,20 @@ flowchart LR
 Creating a generic Secret imperatively:
 
 ```bash
-# From literal values
+# From literal values (dry-run + apply: safe to run again)
 kubectl create secret generic db-credentials \
   --from-literal=username=admin \
-  --from-literal=password='S3cur3P@ss!'
+  --from-literal=password='S3cur3P@ss!' \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-# From files
-kubectl create secret generic tls-config \
-  --from-file=tls.crt=./server.crt \
-  --from-file=tls.key=./server.key
+# From files (shown commented out: needs your own server.crt and server.key)
+# kubectl create secret generic tls-config \
+#   --from-file=tls.crt=./server.crt \
+#   --from-file=tls.key=./server.key
 
-# From an env file
-kubectl create secret generic app-config \
-  --from-env-file=.env.prod
+# From an env file (shown commented out: needs your own .env.prod)
+# kubectl create secret generic app-config \
+#   --from-env-file=.env.prod
 
 # Inspect (decoded for readability)
 kubectl get secret db-credentials -o jsonpath='{.data.password}' | base64 -d
@@ -160,13 +161,14 @@ data:
 ```
 
 ```bash
-# Create a registry pull secret imperatively (preferred for credentials)
+# Create a registry pull secret imperatively (preferred for credentials).
+# Example values, in the default namespace; the Lab cleanup deletes it
 kubectl create secret docker-registry registry-credentials \
   --docker-server=registry.example.com \
   --docker-username=my-user \
   --docker-password='my-password' \
   --docker-email=me@example.com \
-  -n my-app
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -478,10 +480,15 @@ kubectl create secret generic db-credentials \
 # Option B: seal from an existing file
 kubeseal --format yaml < plain-secret.yaml > sealed-secret.yaml
 
+# The plain db-credentials Secret from the start of this lesson is in the way:
+# the controller never overwrites a Secret it does not own, so delete it first
+kubectl delete secret db-credentials --ignore-not-found
+
 # Apply to the cluster
 kubectl apply -f sealed-db-credentials.yaml
 
 # The controller automatically creates the plain Secret
+kubectl wait --for=create secret/db-credentials --timeout=60s
 kubectl get secret db-credentials
 ```
 
@@ -711,6 +718,10 @@ echo
 kubectl delete namespace secrets-demo --ignore-not-found
 kubectl delete namespace sealed-demo --ignore-not-found
 rm -f sealed-app-credentials.yaml
+# The examples from earlier in the lesson, in the default namespace
+kubectl delete sealedsecret db-credentials --ignore-not-found
+kubectl delete secret db-credentials registry-credentials --ignore-not-found
+rm -f sealed-db-credentials.yaml
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for the Sealed Secrets workflow.
