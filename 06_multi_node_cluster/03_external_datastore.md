@@ -663,13 +663,13 @@ sudo /usr/local/bin/k3s-uninstall.sh
 Then remove MariaDB, its data and its secrets (this deletes the lab database for good):
 
 ```bash
-systemctl --user stop mariadb-k3s.service
+systemctl --user stop mariadb-k3s.service 2>/dev/null || true
 rm -f ~/.config/containers/systemd/mariadb-k3s.container ~/.config/containers/systemd/mariadb-k3s.volume
 systemctl --user daemon-reload
 systemctl --user reset-failed 2>/dev/null || true
 podman volume rm -f mariadb-k3s-data
-podman secret rm mariadb-k3s-pass mariadb-k3s-root
-podman image rm docker.io/library/mariadb:12.3
+podman secret rm --ignore mariadb-k3s-pass mariadb-k3s-root
+podman image rm --ignore docker.io/library/mariadb:12.3
 rm -f ~/.mariadb-k3s.pass
 # Optional, if no other user service needs to run at boot:
 # sudo loginctl disable-linger "$USER"
