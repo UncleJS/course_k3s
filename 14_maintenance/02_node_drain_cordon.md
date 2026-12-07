@@ -352,9 +352,9 @@ else
   # Force restart a specific DaemonSet pod (for debugging)
   kubectl delete pod "${POD}" -n kube-system
 
-  # Rolling update of a DaemonSet
-  kubectl rollout restart daemonset/node-exporter -n monitoring
-  kubectl rollout status daemonset/node-exporter -n monitoring
+  # Rolling update of a DaemonSet (the node exporter from Module 10's kube-prometheus-stack)
+  kubectl rollout restart daemonset/kube-prometheus-stack-prometheus-node-exporter -n monitoring
+  kubectl rollout status daemonset/kube-prometheus-stack-prometheus-node-exporter -n monitoring
 fi
 ```
 
@@ -673,7 +673,11 @@ sequenceDiagram
 ### Step-by-step commands
 
 ```bash
-NODE="worker-1"
+( NODE="worker-1"   # the worker you are maintaining
+# Refuse on a single-node cluster or an unknown node: draining the only node
+# stops every workload, and step 3 stops k3s.
+kubectl get node "${NODE}" >/dev/null 2>&1 || { echo "node ${NODE} not found: set NODE to a worker"; exit 0; }
+[ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ] || { echo "single-node cluster: nothing to drain to"; exit 0; }
 
 # --- PRE-MAINTENANCE ---
 
@@ -742,6 +746,7 @@ kubectl get pods -A -o wide
 # (e.g., curl the health endpoint of your service)
 
 # 16. Close change ticket and notify team
+)
 ```
 
 ### Maintenance scheduling tips
@@ -817,8 +822,10 @@ Back on the server, remove the node object:
 
 ```bash
 # Step 5: Delete the node from the cluster
-OLD_NODE="worker-1"
-kubectl delete node "${OLD_NODE}"
+( OLD_NODE="worker-1"
+  kubectl get node "${OLD_NODE}" >/dev/null 2>&1 || { echo "node ${OLD_NODE} not found: nothing to delete"; exit 0; }
+  [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ] || { echo "single-node cluster: not deleting the only node"; exit 0; }
+  kubectl delete node "${OLD_NODE}" )
 ```
 
 ### PersistentVolume cleanup
@@ -876,7 +883,10 @@ If you are replacing a node with a new one using the same hostname:
 
 ```bash
 # 1. Delete the old node entry first
-kubectl delete node ${OLD_NODE}
+( OLD_NODE="${OLD_NODE:-worker-1}"
+  kubectl get node "${OLD_NODE}" >/dev/null 2>&1 || { echo "node ${OLD_NODE} not found: nothing to delete"; exit 0; }
+  [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ] || { echo "single-node cluster: not deleting the only node"; exit 0; }
+  kubectl delete node "${OLD_NODE}" )
 
 ```
 
