@@ -195,11 +195,16 @@ curl -s --cacert "$CA" "https://${HOST}/" | grep message
 
 The rollout never drops below the desired count, thanks to `maxUnavailable: 0`.
 
-**Rollback** is a commit too:
+**Rollback** is a commit too. To try it, set `ROLLBACK=yes`; the block only reverts if Step 4's commit is still the latest one:
 
 ```bash
-git revert --no-edit HEAD
-git push
+( ROLLBACK=REPLACE_ME
+[ "$ROLLBACK" = yes ] || { echo "Skipped: set ROLLBACK=yes to revert Step 4"; exit 0; }
+if [ "$(git -C ~/k3s-e2e-lab log -1 --format=%s)" = "podinfo: new message, 3 replicas" ]; then
+  git -C ~/k3s-e2e-lab revert --no-edit HEAD && git -C ~/k3s-e2e-lab push
+else
+  echo "The latest commit is not Step 4's change: nothing to revert"
+fi )
 ```
 
 Leave the revert in place or not, as you like; the rest of the lab works either way.
