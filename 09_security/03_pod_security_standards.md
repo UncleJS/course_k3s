@@ -740,6 +740,8 @@ kubectl delete clusterpolicy require-approved-registry --ignore-not-found
 kubectl delete namespace kyverno-demo --ignore-not-found
 # Remove Kyverno (its namespace, CRDs and webhooks)
 kubectl delete -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml --ignore-not-found
+# Kyverno creates its webhook configurations at runtime, so install.yaml does not list them
+kubectl delete validatingwebhookconfiguration,mutatingwebhookconfiguration -l webhook.kyverno.io/managed-by=kyverno --ignore-not-found
 ```
 
 ### OPA/Gatekeeper
