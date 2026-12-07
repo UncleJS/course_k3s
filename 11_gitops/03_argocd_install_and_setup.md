@@ -273,12 +273,13 @@ kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 
 ### Install
 
-There are two ways to install. **Choose ONE**; running both would try to install the release `argocd` twice. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
+There are two ways to install. **Choose ONE**; the values-file variant is the recommended one on a 4 GB node. Each block skips the install if the release `argocd` already exists, so pasting both installs only the first. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
 
 **With `--set` flags (choose ONE):**
 
 ```bash
 # --version pins the chart: argo-cd chart 10.20.4 = Argo CD v3.6.4
+helm status argocd -n argocd >/dev/null 2>&1 && echo "Argo CD already installed" || \
 helm install argocd argo/argo-cd \
   --namespace argocd \
   --version 10.20.4 \
@@ -345,6 +346,7 @@ redis:
       memory: 64Mi
 EOF
 
+helm status argocd -n argocd >/dev/null 2>&1 && echo "Argo CD already installed" || \
 helm install argocd argo/argo-cd \
   --namespace argocd \
   --version 10.20.4 \
