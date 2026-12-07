@@ -614,9 +614,10 @@ BasicAuth protects routes with username/password credentials stored in an `htpas
 # Install htpasswd (package httpd-tools on Rocky/RHEL)
 sudo dnf install -y httpd-tools
 
-# Generate a hashed password entry
-htpasswd -nb admin 'MySecretPassword'
-# Output: admin:$apr1$xyz...
+# Generate a hashed (bcrypt) password entry. -i reads the password from stdin,
+# so it does not show up in the process list (printf is a shell builtin)
+printf '%s\n' 'MySecretPassword' | htpasswd -niB admin
+# Output: admin:$2y$05$xyz...
 
 # Base64-encode for use in a Kubernetes Secret stringData
 # (stringData handles encoding, so you can paste the raw htpasswd line)
