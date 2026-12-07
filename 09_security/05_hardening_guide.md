@@ -710,7 +710,7 @@ sudo ss -tlnp | grep 6443    # 0.0.0.0:6443 or *:6443 means every interface
 
 > **Before you change the bind address:** afterwards the API no longer answers on 127.0.0.1, so every kubeconfig that points at `https://127.0.0.1:6443` (for example a copy in `~/.kube/config` on the node, or an SSH tunnel) stops working until you change its `server:` to `https://NODE_IP:6443`. k3s rewrites `/etc/rancher/k3s/k3s.yaml` itself on restart. The address must be one that this host really has, or k3s fails to start; the block below checks that.
 
-This is optional: the rest of the course works either way. The block only runs if you set `BIND_API=yes` on its first line. It copies the rewritten `k3s.yaml` to `~/.kube/config` again, so `kubectl` on the node keeps working.
+This is optional. If you do it, a few later blocks that use `https://127.0.0.1:6443` directly need `NODE_IP` instead: the CI kubeconfig in Module 12 Lesson 02 (`K3S_SERVER`), the certificate check in Module 12 Lesson 01, and the pprof URL in Module 15 Lesson 05. The block only runs if you set `BIND_API=yes` on its first line. It copies the rewritten `k3s.yaml` to `~/.kube/config` again, so `kubectl` on the node keeps working.
 
 ```bash
 ( BIND_API=REPLACE_ME   # set to yes to bind the API server to one address (127.0.0.1:6443 stops working)
