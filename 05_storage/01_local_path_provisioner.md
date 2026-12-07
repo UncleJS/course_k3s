@@ -553,7 +553,8 @@ kubectl get pv $PV_NAME -o jsonpath='{.spec.hostPath.path}'
 ### Exercise 2 — Data persistence through pod restart
 
 ```bash
-# 1. Read the data from the pod
+# 1. Read the data from the pod (once it is running)
+kubectl wait --for=condition=Ready pod/data-writer --timeout=120s
 kubectl exec data-writer -- cat /data/log.txt
 
 # 2. Delete the pod
