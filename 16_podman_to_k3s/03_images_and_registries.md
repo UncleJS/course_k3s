@@ -473,10 +473,10 @@ spec:
 
 ## Running a Local Registry Inside k3s
 
-For development or air-gapped environments, run a registry as a k3s Deployment:
+For development or air-gapped environments, run a registry as a k3s Deployment. This block writes the manifest to `/tmp/local-registry.yaml`; the next one applies it:
 
-```yaml
-# local-registry.yaml
+```bash
+cat > /tmp/local-registry.yaml <<'EOF'
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -537,20 +537,27 @@ spec:
     - port: 5000
       targetPort: 5000
   type: NodePort
+EOF
 ```
 
 ```bash
-kubectl apply -f local-registry.yaml
+kubectl apply -f /tmp/local-registry.yaml
+kubectl rollout status deployment/registry -n registry --timeout=180s
 
 # Find the NodePort
 kubectl get svc registry -n registry
 # NAME       TYPE       CLUSTER-IP    EXTERNAL-IP   PORT(S)          AGE
 # registry   NodePort   10.43.5.200   <none>        5000:31234/TCP   1m
+REGISTRY_PORT=$(kubectl get svc registry -n registry -o jsonpath='{.spec.ports[0].nodePort}')
 
-# Push to it from the host
-podman tag myorg/taskr-web:2.1.0 localhost:31234/myorg/taskr-web:2.1.0
-podman push --tls-verify=false localhost:31234/myorg/taskr-web:2.1.0
+# Push to it from the host (your own image; skipped if you haven't built it)
+( IMG=myorg/taskr-web:2.1.0
+  podman image exists "$IMG" || { echo "Skipped: no local image $IMG"; exit 0; }
+  podman tag "$IMG" "localhost:${REGISTRY_PORT}/$IMG"
+  podman push --tls-verify=false "localhost:${REGISTRY_PORT}/$IMG" )
 ```
+
+The lab at the end of this lesson uses this same `registry` namespace and removes it in its cleanup.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
