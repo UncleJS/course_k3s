@@ -630,25 +630,48 @@ The script detects whether cert-manager is already installed and reacts accordin
 
 #### Usage Examples
 
+The scripts run on the management VM, which does not have the course yet. Clone it there and work from the `labs/` folder:
+
 ```bash
-# Quickstart — zero config, auto-detect hostname, self-signed cert
-sudo ./install-rancher.sh
+# Get the course on this VM (skipped if it is already there), then go to the scripts
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s/18_rancher/labs
+```
 
+`sudo` drops your environment, so use `sudo -E` to pass an exported `RANCHER_BOOTSTRAP_PASSWORD` (from step 3 above) through to the script; without it, the script generates a password and prints it once.
+
+```bash
+cd ~/course_k3s/18_rancher/labs
 # Dry-run first to review every command
-sudo ./install-rancher.sh --dry-run
+sudo -E ./install-rancher.sh --dry-run
 
-# Let's Encrypt with a real public domain
-sudo ./install-rancher.sh \
-  --tls letsencrypt \
-  --hostname rancher.example.com \
-  --le-email you@example.com
+# Quickstart — zero config, auto-detect hostname, self-signed cert
+sudo -E ./install-rancher.sh
+```
 
-# Pin version, 3 replicas, password from the environment, skip confirmation
-export RANCHER_BOOTSTRAP_PASSWORD="$(openssl rand -base64 18)"
-sudo ./install-rancher.sh \
-  --rancher-version 2.16.0 \
-  --replicas 3 \
-  --force
+The next two examples change a running install (public hostname and Let's Encrypt, or 3 replicas). They are guarded: set the values first.
+
+```bash
+# Let's Encrypt with a real public domain that resolves to this VM, port 80 open
+( cd ~/course_k3s/18_rancher/labs
+  LE_HOST="REPLACE_ME"    # e.g. rancher.example.com (a domain you control)
+  LE_EMAIL="REPLACE_ME"   # your email for Let's Encrypt
+  [ "$LE_HOST" != REPLACE_ME ] && [ "$LE_EMAIL" != REPLACE_ME ] || { echo "Skipped: set LE_HOST and LE_EMAIL"; exit 0; }
+  sudo -E ./install-rancher.sh \
+    --tls letsencrypt \
+    --hostname "$LE_HOST" \
+    --le-email "$LE_EMAIL" )
+
+# Pin version, 3 replicas, password from the environment, skip confirmation.
+# 3 replicas need a multi-node management cluster.
+( cd ~/course_k3s/18_rancher/labs
+  THREE_REPLICAS=REPLACE_ME   # set to yes on a 3-node management cluster
+  [ "$THREE_REPLICAS" = yes ] || { echo "Skipped: set THREE_REPLICAS=yes"; exit 0; }
+  export RANCHER_BOOTSTRAP_PASSWORD="${RANCHER_BOOTSTRAP_PASSWORD:-$(openssl rand -base64 18)}"
+  sudo -E ./install-rancher.sh \
+    --rancher-version 2.16.0 \
+    --replicas 3 \
+    --force )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -679,6 +702,7 @@ Removes Rancher and all cluster resources created during the install. Every step
 | `--force` | Skip all confirmation prompts |
 
 ```bash
+cd ~/course_k3s/18_rancher/labs   # see "Usage Examples" above for the clone
 # Standard interactive removal (keeps cert-manager)
 sudo ./uninstall-rancher.sh
 
@@ -695,6 +719,7 @@ sudo ./uninstall-rancher.sh --dry-run
 # Full teardown including cert-manager, no prompts (management VM only)
 ( REMOVE_CERT_MANAGER=REPLACE_ME   # set to yes only on a management VM you are tearing down
   [ "$REMOVE_CERT_MANAGER" = yes ] || { echo "Skipped: set REMOVE_CERT_MANAGER=yes"; exit 0; }
+  cd ~/course_k3s/18_rancher/labs
   sudo ./uninstall-rancher.sh --remove-cert-manager --force )
 ```
 

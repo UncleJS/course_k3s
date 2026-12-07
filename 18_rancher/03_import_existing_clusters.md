@@ -823,12 +823,14 @@ Fleet is automatically deployed to imported clusters by Rancher. You can now cre
 ### Using the Automation Script
 
 For repeatable imports across many clusters. Use it **instead of** Steps 1-3, not after them: a
-cluster that is already imported must not be imported again. Run it from the course root on the
-management VM. It needs `curl`, `jq` and `kubectl`, and refuses a `--kubeconfig` whose cluster runs
+cluster that is already imported must not be imported again. Run it from the course root
+(`~/course_k3s`) on the management VM; the block clones the course there if it is missing. It needs `curl`, `jq` and `kubectl`, and refuses a `--kubeconfig` whose cluster runs
 Rancher.
 
 ```bash
 sudo dnf install -y jq
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s
 
 RANCHER_URL="REPLACE_ME"          # e.g. https://rancher.192.168.1.10.sslip.io (your RANCHER_HOST)
 DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
@@ -851,6 +853,7 @@ fi
 If the dry-run looks right, run the same command again without `--dry-run`:
 
 ```bash
+cd ~/course_k3s
 RANCHER_URL="${RANCHER_URL:-REPLACE_ME}"
 if [ "$RANCHER_URL" = REPLACE_ME ] || [ -z "${RANCHER_TOKEN:-}" ]; then
   echo "set RANCHER_URL and RANCHER_TOKEN first (previous block)"
