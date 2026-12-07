@@ -544,27 +544,49 @@ else
 fi
 ```
 
-**Step 4: lock down the default zone, with an automatic undo.** This removes SSH and Cockpit from `public` in the **runtime** config only, and schedules a `--reload` in 5 minutes, which restores the permanent config (where `public` still allows SSH). If you get locked out, wait 5 minutes and reconnect.
+**Step 4: lock down the default zone, with an automatic undo.** This removes SSH and Cockpit from `public` in the **runtime** config only, and schedules a `--reload` in 5 minutes, which restores the permanent config (where `public` still allows SSH). If you get locked out, wait 5 minutes and reconnect. The block does nothing unless steps 1-3 created a `k3s-mgmt` zone with sources and SSH.
 
 ```bash
+(
+# Without a k3s-mgmt zone that has sources and SSH (steps 1-3), removing SSH
+# from public would lock you out: stop here
+if ! sudo firewall-cmd --zone=k3s-mgmt --list-sources 2>/dev/null | grep -q . ||
+   ! sudo firewall-cmd --zone=k3s-mgmt --query-service=ssh >/dev/null 2>&1; then
+  echo "k3s-mgmt has no sources or no SSH: set MGMT_NET and run steps 1-3 first; nothing changed"
+  exit 0
+fi
 # Clear a failed fw-revert unit left over from an earlier try, then remove SSH
 # and Cockpit only if the automatic undo was really scheduled
 sudo systemctl reset-failed fw-revert.timer fw-revert.service 2>/dev/null || true
 if sudo systemd-run --unit=fw-revert --on-active=5m /usr/bin/firewall-cmd --reload; then
   sudo firewall-cmd --zone=public --remove-service=ssh
   sudo firewall-cmd --zone=public --remove-service=cockpit
+  echo "SSH and Cockpit removed from public until the automatic undo in 5 minutes"
 else
   echo "Could not schedule the automatic undo: nothing removed."
   echo "If fw-revert.timer is still active from an earlier try, wait 5 minutes or run: sudo systemctl stop fw-revert.timer"
 fi
+)
 ```
 
-Now open a **new** SSH session from your workstation (keep the old one open) and run `kubectl get nodes` from the workstation. Only if both work, cancel the undo and make the change permanent:
+Now open a **new** SSH session from your workstation (keep the old one open) and run `kubectl get nodes` from the workstation. Only if both work, set `CONFIRMED=yes` on the first line below and run it **within the 5 minutes**: it cancels the undo and makes the change permanent.
 
 ```bash
+( CONFIRMED=REPLACE_ME   # set to yes only after a new SSH session and kubectl from your workstation both worked
+[ "$CONFIRMED" = yes ] || { echo "Skipped: test a new SSH session first, then set CONFIRMED=yes"; exit 0; }
+if ! sudo firewall-cmd --zone=k3s-mgmt --list-sources 2>/dev/null | grep -q . ||
+   ! sudo firewall-cmd --zone=k3s-mgmt --query-service=ssh >/dev/null 2>&1; then
+  echo "k3s-mgmt has no sources or no SSH: run steps 1-4 first; nothing changed"
+  exit 0
+fi
+if ! systemctl is-active --quiet fw-revert.timer; then
+  echo "The automatic undo is not pending (it already ran, or step 4 did not run): run step 4 again, test, then this block; nothing changed"
+  exit 0
+fi
 sudo systemctl stop fw-revert.timer
 sudo firewall-cmd --runtime-to-permanent
 sudo firewall-cmd --get-active-zones
+)
 ```
 
 > On a live cluster, prefer adding rules both with `--permanent` and without it (runtime) over `--reload`.
