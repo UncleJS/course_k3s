@@ -376,6 +376,7 @@ echo "Using backup: ${BACKUP:-NONE FOUND, create one in Lesson 02}"
 This restores every namespace in the backup. On your course node most of them still exist, so only the missing objects come back; the demo namespace is deleted first to show the effect.
 
 ```bash
+( [ -n "$BACKUP" ] || { echo "BACKUP is empty: run the BACKUP block above first (nothing deleted)"; exit 0; }
 # List available backups
 velero backup get
 
@@ -394,6 +395,7 @@ velero restore logs "${RESTORE}"
 
 # Check final status (should be "Completed")
 velero restore get
+)
 ```
 
 ### Restore to a Fresh Cluster
@@ -443,17 +445,20 @@ velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
 ### Restore a Single Namespace
 
 ```bash
+( [ -n "$BACKUP" ] || { echo "BACKUP is empty: run the BACKUP block above first (nothing deleted)"; exit 0; }
 kubectl delete namespace my-app --wait=true     # simulate the loss (demo namespace)
 velero restore create "ns-restore-$(date +%Y%m%d-%H%M)" \
   --from-backup "${BACKUP}" \
   --include-namespaces my-app --wait
 
 kubectl get all -n my-app
+)
 ```
 
 ### Restore a Single Resource Type
 
 ```bash
+( [ -n "$BACKUP" ] || { echo "BACKUP is empty: run the BACKUP block above first (nothing deleted)"; exit 0; }
 # Restore only Secrets across all namespaces (existing ones are skipped)
 velero restore create "secrets-restore-$(date +%Y%m%d-%H%M)" \
   --from-backup "${BACKUP}" \
@@ -468,6 +473,7 @@ velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --include-namespaces my-app \
   --selector "app=my-api" --wait
 kubectl get configmap my-config -n my-app
+)
 ```
 
 ### Namespace Mapping (Restore to Different Namespace)
