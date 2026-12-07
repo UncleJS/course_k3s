@@ -456,13 +456,15 @@ kubectl get pods -n kube-system -l app.kubernetes.io/name=sealed-secrets
 ### Installing kubeseal CLI
 
 ```bash
-# Linux (amd64)
-# Pinned; newer releases: https://github.com/bitnami-labs/sealed-secrets/releases
-KUBESEAL_VERSION=0.41.2
-curl -Lo kubeseal.tar.gz \
-  "https://github.com/bitnami-labs/sealed-secrets/releases/download/v${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION}-linux-amd64.tar.gz"
-tar xzf kubeseal.tar.gz
-sudo install -m 755 kubeseal /usr/local/bin/kubeseal
+# Linux (amd64): release tarball, pinned and checked against the release
+# checksums (newer releases: https://github.com/bitnami-labs/sealed-secrets/releases)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/sealed-secrets_0.41.2_checksums.txt &&
+  grep ' kubeseal-0.41.2-linux-amd64.tar.gz$' sealed-secrets_0.41.2_checksums.txt | sha256sum -c - &&
+  tar xzf kubeseal-0.41.2-linux-amd64.tar.gz kubeseal &&
+  sudo install -m 755 kubeseal /usr/local/bin/kubeseal )
+kubeseal --version
 ```
 
 ### Sealing a secret
@@ -477,8 +479,9 @@ kubectl create secret generic db-credentials \
     --controller-name sealed-secrets-controller \
     --format yaml > sealed-db-credentials.yaml
 
-# Option B: seal from an existing file
-kubeseal --format yaml < plain-secret.yaml > sealed-secret.yaml
+# Option B: seal from an existing file (shown commented out: needs your own
+# plain-secret.yaml, which must never be committed)
+# kubeseal --format yaml < plain-secret.yaml > sealed-secret.yaml
 
 # The plain db-credentials Secret from the start of this lesson is in the way:
 # the controller never overwrites a Secret it does not own, so delete it first
