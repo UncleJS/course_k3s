@@ -286,6 +286,10 @@ echo "Bundle ready: $OUT"
 )
 ```
 
+> **If Step 1 stops at a checksum or a 404.** The values at the top of the block are pinned to this course's versions. To use another k3s release, or if `k3s-selinux` has a newer release, refresh them:
+> - `INSTALL_SH_SHA256`: download `https://raw.githubusercontent.com/k3s-io/k3s/<K3S_VERSION>/install.sh`, read it, then take `sha256sum install.sh`. There is no official checksum file for it, so reading it yourself is the check.
+> - `SELINUX_TAG` and `SELINUX_RPM`: take the newest `vX.Y.stable.N` tag and its `el9` RPM name from the [k3s-selinux releases](https://github.com/k3s-io/k3s-selinux/releases). The checksum file name (`sha256sum-centos9-noarch.txt`) is listed with the same release; if it differs there, change it in the block too.
+
 ### What you're downloading
 
 | File | Size (~) | Purpose |
