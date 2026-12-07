@@ -341,29 +341,45 @@ sudo sysctl --system
 Set the CPU scaling governor to `performance` to eliminate frequency scaling latency:
 
 ```bash
-# Check current governor
-cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+# Check current governor. Most VMs have no cpufreq: then there is nothing to tune.
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null \
+  || echo "no cpufreq on this machine (common on VMs): skip this section"
+```
 
-# Set to performance (apply to all CPUs)
-echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+The next block sets every CPU to `performance` now and at each boot, with a small systemd unit (`cpupower frequency-set -g performance` from the `kernel-tools` package does the same once, but does not persist). It does nothing until you set `SET_GOVERNOR=yes` in its first line, or if the machine has no cpufreq.
 
-# Persist across reboots (using cpupower)
-sudo dnf install -y kernel-tools   # provides cpupower on Rocky/RHEL
-sudo cpupower frequency-set -g performance
-
-# Or via systemd:
-cat <<'EOF' | sudo tee /etc/systemd/system/cpu-performance.service
+```bash
+( SET_GOVERNOR=REPLACE_ME   # set to yes to use the performance governor (undo with the next block)
+[ "$SET_GOVERNOR" = yes ] || { echo "Skipped: set SET_GOVERNOR=yes"; exit 0; }
+[ -e /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ] || { echo "no cpufreq on this machine: nothing changed"; exit 0; }
+# One write per CPU: a redirect to a glob that matches several files fails.
+# $$ is how a systemd unit passes a literal $ to the shell.
+cat <<'EOF' | sudo tee /etc/systemd/system/cpu-performance.service >/dev/null
 [Unit]
 Description=Set CPU governor to performance
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'echo performance > /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor'
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$$f"; done'
 
 [Install]
 WantedBy=multi-user.target
 EOF
+sudo systemctl daemon-reload
 sudo systemctl enable --now cpu-performance
+cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort | uniq -c
+)
+```
+
+Undo: remove the unit. The governor goes back to the default at the next reboot.
+
+```bash
+( SET_GOVERNOR=REPLACE_ME   # set to yes to remove the cpu-performance unit
+[ "$SET_GOVERNOR" = yes ] || { echo "Skipped: set SET_GOVERNOR=yes"; exit 0; }
+sudo systemctl disable cpu-performance 2>/dev/null || true
+sudo rm -f /etc/systemd/system/cpu-performance.service
+sudo systemctl daemon-reload
+)
 ```
 
 ### Disk Scheduler
