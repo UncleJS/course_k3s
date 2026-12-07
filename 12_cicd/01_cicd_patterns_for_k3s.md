@@ -116,6 +116,8 @@ See Module 11 (GitOps Concepts) for a detailed comparison. In summary:
 
 Simplest approach. The CI pipeline applies YAML manifests directly.
 
+**Explanation only:** this runs in a CI job, with the job's repository checked out; the course node has no `deploy/deployment.yaml`.
+
 ```bash
 # In your CI pipeline
 kubectl apply -f deploy/deployment.yaml
@@ -128,6 +130,8 @@ kubectl rollout status deployment/my-app --timeout=3m
 ### Pattern 2: Helm upgrade --install
 
 Deploy or upgrade a Helm release from CI.
+
+**Explanation only:** this runs in a CI job that has `GIT_SHA`, a `Containerfile` and the `charts/my-app` chart; the course node has none of them.
 
 ```bash
 # Build and push image (reads ./Containerfile)
@@ -192,6 +196,8 @@ git push
 
 ### GHCR (recommended for GitHub-hosted projects)
 
+**Explanation only:** this runs in a GitHub Actions job, which sets `GITHUB_TOKEN`, `GITHUB_ACTOR`, `GITHUB_REPOSITORY_OWNER` and `GITHUB_SHA`.
+
 ```bash
 # Login (in CI, use ${{ secrets.GITHUB_TOKEN }})
 echo "$GITHUB_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -213,16 +219,28 @@ podman push "ghcr.io/$GITHUB_REPOSITORY_OWNER/my-app:1.0.0"
 Run a local registry alongside k3s:
 
 ```bash
-# Run a local registry
-podman run -d \
+# Run a local registry (skipped if it already exists)
+podman container exists registry || podman run -d \
   --restart=always \
   --name registry \
   -p 5000:5000 \
   docker.io/library/registry:3
 
-# Push to local registry (plain HTTP, so skip TLS verification)
-podman tag my-app:1.0.0 localhost:5000/my-app:1.0.0
-podman push --tls-verify=false localhost:5000/my-app:1.0.0
+# Push to local registry (plain HTTP, so skip TLS verification).
+# Needs an image called my-app:1.0.0 built with podman first.
+if podman image exists my-app:1.0.0; then
+  podman tag my-app:1.0.0 localhost:5000/my-app:1.0.0
+  podman push --tls-verify=false localhost:5000/my-app:1.0.0
+else
+  echo "no my-app:1.0.0 image: build one with podman first"
+fi
+```
+
+When you no longer need the registry, remove it with its stored images:
+
+```bash
+podman rm -f -v registry 2>/dev/null   # -v also removes its anonymous storage volume
+podman rmi -f localhost:5000/my-app:1.0.0 docker.io/library/registry:3 2>/dev/null || true
 ```
 
 Configure k3s to trust the local registry by creating `/etc/rancher/k3s/registries.yaml`:
@@ -301,9 +319,12 @@ fi
 
 ```bash
 # Restart the k3s server so it reissues its serving certificate with the new name
-sudo systemctl restart k3s
-until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done   # wait for the API server
-kubectl wait --for=condition=Ready node --all --timeout=120s
+# (only when a tls-san list exists, that is, after the block above added it)
+( sudo grep -q '^tls-san:' /etc/rancher/k3s/config.yaml 2>/dev/null \
+    || { echo "no tls-san in /etc/rancher/k3s/config.yaml: no restart needed"; exit 0; }
+  sudo systemctl restart k3s
+  for i in $(seq 60); do kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 2; done   # wait up to 2 min
+  kubectl wait --for=condition=Ready node --all --timeout=120s )
 
 # Check that the certificate now lists the name (look for it under "Subject Alternative Name")
 echo | openssl s_client -connect 127.0.0.1:6443 2>/dev/null \
