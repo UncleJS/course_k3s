@@ -339,7 +339,7 @@ If you want to keep data even after PVC deletion, you have two options:
 > # Undo: sudo rm /etc/rancher/k3s/config.yaml.d/50-storage.yaml; sudo systemctl restart k3s
 > ```
 >
-> For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The `kubectl edit` steps below show what the config looks like, but they do not survive a restart on their own.
+> For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The command below shows the current config; an edit made with `kubectl edit` does not survive a restart on its own.
 
 ```bash
 # Show the current config (to change it: kubectl edit configmap local-path-config -n kube-system)
