@@ -434,25 +434,23 @@ A silence **mutes** alerts for a defined time window. Useful during planned main
 
 amtool also ships inside the Alertmanager container, so you don't have to install it. To use it on the node instead, take it from the alertmanager tarball on the [Alertmanager releases page](https://github.com/prometheus/alertmanager/releases). The commands below expect a port-forward to Alertmanager in a separate terminal: `kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093`.
 
-```bash
-# Or run amtool inside the pod, without installing anything:
-#   kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 \
-#     -c alertmanager -- amtool silence query --alertmanager.url=http://localhost:9093
+The block below runs amtool inside the Alertmanager pod, so it needs neither an install nor a port-forward. With amtool on the node, drop the `kubectl exec ... --` prefix.
 
+```bash
 # Create a 4-hour silence for all alerts in namespace production
-amtool silence add \
+kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool silence add \
   --alertmanager.url=http://localhost:9093 \
   --duration=4h \
   --comment="Planned maintenance window" \
   namespace=production
 
 # List active silences
-amtool silence query --alertmanager.url=http://localhost:9093
+kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool silence query --alertmanager.url=http://localhost:9093
 
 # Expire (delete) a silence: take its ID from the query output above
 SILENCE_ID="REPLACE_ME"
 if [ "$SILENCE_ID" = REPLACE_ME ]; then echo "set SILENCE_ID first"; else
-  amtool silence expire --alertmanager.url=http://localhost:9093 "$SILENCE_ID"; fi
+  kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 -c alertmanager -- amtool silence expire --alertmanager.url=http://localhost:9093 "$SILENCE_ID"; fi
 ```
 
 **Via kubectl (temporary silence as a YAML):**
@@ -506,13 +504,19 @@ Artificially spike CPU to trigger `HighNodeCPUUsage`:
 
 ```bash
 # Run a CPU-intensive pod: one busy loop per core, because the alert uses the
-# node's average CPU and a single loop only fills one core
+# node's average CPU and a single loop only fills one core. "timeout 600" stops
+# the loops by itself after 10 minutes, even if you forget the cleanup below.
+kubectl delete pod cpu-stress --ignore-not-found
 kubectl run cpu-stress --image=busybox:1.38 --restart=Never -- \
-  sh -c 'for i in $(seq "$(nproc)"); do (while true; do :; done) & done; wait'
+  timeout 600 sh -c 'for i in $(seq "$(nproc)"); do (while true; do :; done) & done; wait'
 
 # After ~5 minutes, check Prometheus /alerts for FIRING state
-# Clean up
-kubectl delete pod cpu-stress
+```
+
+When you have seen the alert fire, clean up:
+
+```bash
+kubectl delete pod cpu-stress --ignore-not-found
 ```
 
 ### Method 3: amtool check-config
@@ -520,8 +524,9 @@ kubectl delete pod cpu-stress
 amtool comes from the alertmanager tarball on the [Alertmanager releases page](https://github.com/prometheus/alertmanager/releases).
 
 ```bash
-# Validate alertmanager config syntax
-amtool check-config /path/to/alertmanager.yaml
+# Validate alertmanager config syntax (replace the path with your file)
+command -v amtool >/dev/null || echo "amtool not installed: see the releases page above"
+# amtool check-config /path/to/alertmanager.yaml
 ```
 
 ### Method 4: promtool check rules
@@ -531,8 +536,10 @@ promtool comes from the prometheus tarball on the [Prometheus releases page](htt
 ```bash
 # promtool reads plain Prometheus rule files, not the PrometheusRule CR
 # (it fails on apiVersion, kind and spec). Extract .spec first with yq:
-yq '.spec' /path/to/prometheusrule.yaml > /path/to/rules.yaml
-promtool check rules /path/to/rules.yaml
+# (replace the paths with your files)
+command -v promtool >/dev/null && command -v yq >/dev/null || echo "promtool or yq not installed: see the releases pages above"
+# yq '.spec' /path/to/prometheusrule.yaml > /path/to/rules.yaml
+# promtool check rules /path/to/rules.yaml
 
 # Example output:
 # Checking /path/to/rules.yaml
@@ -545,7 +552,9 @@ The Alertmanager web UI has no "send test notification" button. Post a test aler
 
 ```bash
 # Send a test alert to Alertmanager (v2 API; the v1 /api/v1/alerts endpoint
-# was removed in Alertmanager 0.27+)
+# was removed in Alertmanager 0.27+), through a short-lived port-forward
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093 >/dev/null & PF_PID=$!
+sleep 3
 curl -X POST http://localhost:9093/api/v2/alerts \
   -H "Content-Type: application/json" \
   -d '[{
@@ -558,8 +567,9 @@ curl -X POST http://localhost:9093/api/v2/alerts \
       "summary": "This is a test alert",
       "description": "Testing Alertmanager configuration"
     },
-    "startsAt": "2026-01-01T00:00:00Z"
+    "startsAt": "'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"
   }]'
+kill "$PF_PID"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -642,11 +652,12 @@ kubectl apply -f labs/alertmanager-config.yaml
 kubectl -n monitoring rollout status deploy/alert-sink --timeout=120s
 
 # 2. Verify the rules are loaded in Prometheus
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090 &
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null & PROM_PF=$!
 # Visit http://localhost:9090/rules: find the "node.alerts" and "pod.alerts" groups
 
 # 3. Verify Alertmanager
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093 &
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093 >/dev/null & AM_PF=$!
+sleep 3
 # Visit http://localhost:9093
 
 # 4. Send a test alert
@@ -676,7 +687,7 @@ kubectl -n monitoring logs deploy/alert-sink --tail=20
 #    Duration: 1h
 
 # 7. Stop the port-forwards when you are done
-kill %1 %2 2>/dev/null
+kill "$PROM_PF" "$AM_PF" 2>/dev/null
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
