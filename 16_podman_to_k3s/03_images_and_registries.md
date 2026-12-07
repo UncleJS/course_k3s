@@ -1052,7 +1052,15 @@ trivy image \
   --input /tmp/hello-k3s.tar
 
 # ── Part 3: Sign the image ─────────────────────────────────────────────────
-cosign generate-key-pair   # creates cosign.key and cosign.pub
+# Keys go in /tmp/hello-k3s. An empty COSIGN_PASSWORD skips the interactive
+# password prompt (lab only: protect real keys with a password or a KMS).
+# Pasting again keeps the existing pair instead of prompting to overwrite.
+cd /tmp/hello-k3s
+if [ -f cosign.key ]; then
+  echo "cosign.key exists in /tmp/hello-k3s; keeping it"
+else
+  COSIGN_PASSWORD= cosign generate-key-pair   # creates cosign.key and cosign.pub
+fi
 # Signing a local (not yet pushed) image — sign after push in production
 echo "Keys generated. In production: sign after pushing to registry."
 
