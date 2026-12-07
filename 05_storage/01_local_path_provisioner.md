@@ -570,7 +570,11 @@ kubectl logs data-reader
 
 ```bash
 kubectl delete pod data-writer data-reader --ignore-not-found
-kubectl delete pvc lab-data
+kubectl delete pvc lab-data --ignore-not-found
+# The Deployment and PVC from the lesson sections above
+kubectl delete deployment app-with-storage --ignore-not-found
+kubectl delete pvc my-data --ignore-not-found
+rm -f pvc-local-path.yaml app-with-storage.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
