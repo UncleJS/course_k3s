@@ -920,18 +920,28 @@ flowchart TD
 
 The commands below install Falco 0.45.2 (Helm chart `falcosecurity/falco` 9.2.2) with the modern eBPF driver, which needs no kernel headers.
 
-```bash
-# Install via Helm
-helm repo add falcosecurity https://falcosecurity.github.io/charts
-helm repo update
+Falco runs a pod on every node and uses a few hundred MB of RAM. The [Lab](#lab) installs it too, so this block is opt-in: set `INSTALL_FALCO=yes` to run it here.
 
-helm install falco falcosecurity/falco \
+```bash
+( INSTALL_FALCO=REPLACE_ME   # set to yes to install Falco now
+[ "$INSTALL_FALCO" = yes ] || { echo "Skipped: set INSTALL_FALCO=yes"; exit 0; }
+
+# Install via Helm (upgrade --install: safe to run again)
+helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update
+helm repo update falcosecurity
+
+helm upgrade --install falco falcosecurity/falco \
   --version 9.2.2 \
   --namespace falco \
   --create-namespace \
   --set driver.kind=modern_ebpf \
-  --set falcosidekick.enabled=true \
-  --set falcosidekick.config.slack.webhookurl="https://hooks.slack.com/..."
+  --set falcosidekick.enabled=true
+)
+
+# To send alerts to Slack, add your own webhook to the command above:
+#   --set falcosidekick.config.slack.webhookurl="https://hooks.slack.com/..."
+
+# Remove Falco again: helm uninstall falco -n falco --ignore-not-found; kubectl delete ns falco --ignore-not-found
 ```
 
 ### Key Falco rules
