@@ -273,11 +273,14 @@ kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 
 ### Install
 
-There are two ways to install. **Choose ONE**; the values-file variant is the recommended one on a 4 GB node. Each block skips the install if the release `argocd` already exists, so pasting both installs only the first. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
+There are two ways to install. **Choose ONE**; the values-file variant is the recommended one on a 4 GB node, and the `--set` block only runs if you set `USE_SET_FLAGS=yes` in it. Each block skips the install if the release `argocd` already exists. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
 
 **With `--set` flags (choose ONE):**
 
 ```bash
+# No resource limits: on a 4 GB node use the values-file block below instead.
+( USE_SET_FLAGS=REPLACE_ME
+[ "$USE_SET_FLAGS" = yes ] || { echo "Skipped: using the values-file install below"; exit 0; }
 # --version pins the chart: argo-cd chart 10.20.4 = Argo CD v3.6.4
 helm status argocd -n argocd >/dev/null 2>&1 && echo "Argo CD already installed" || \
 helm install argocd argo/argo-cd \
@@ -285,7 +288,7 @@ helm install argocd argo/argo-cd \
   --version 10.20.4 \
   --set server.service.type=NodePort \
   --set server.service.nodePortHttp=30080 \
-  --set server.service.nodePortHttps=30443
+  --set server.service.nodePortHttps=30443 )
 ```
 
 **With a values file (choose ONE), recommended on a 4 GB node** because it sets resource requests and limits. Note that `server.insecure: true` makes argocd-server speak plain HTTP; use `--plaintext` instead of `--insecure` with `argocd login` then. The block writes the file, then installs:
@@ -481,8 +484,9 @@ if [ "$NEW_PW" = REPLACE_ME ]; then
 elif ! command -v argocd >/dev/null; then
   echo "install the argocd CLI first"
 else
-  # (values-file install with server.insecure: true: use --plaintext instead of --insecure)
-  argocd login localhost:8080 --username admin --password "$ARGOCD_PW" --insecure &&
+  # --plaintext if argocd-server serves plain HTTP (values-file install), else --insecure
+  ARGO_TLS=$([ "$(kubectl get cm argocd-cmd-params-cm -n argocd -o jsonpath='{.data.server\.insecure}' 2>/dev/null)" = true ] && echo --plaintext || echo --insecure)
+  argocd login localhost:8080 --username admin --password "$ARGOCD_PW" $ARGO_TLS &&
   argocd account update-password --current-password "$ARGOCD_PW" --new-password "$NEW_PW" &&
   kubectl delete secret argocd-initial-admin-secret -n argocd
 fi
@@ -804,13 +808,15 @@ command -v argocd >/dev/null || {
 ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
   -o jsonpath="{.data.password}" | base64 -d)
 
-# 5. Port-forward and login (with the values-file install, use --plaintext instead of --insecure)
+# 5. Port-forward and login
 kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
 sleep 3
+# --plaintext if argocd-server serves plain HTTP (values-file install), else --insecure
+ARGO_TLS=$([ "$(kubectl get cm argocd-cmd-params-cm -n argocd -o jsonpath='{.data.server\.insecure}' 2>/dev/null)" = true ] && echo --plaintext || echo --insecure)
 argocd login localhost:8080 \
   --username admin \
   --password "$ARGOCD_PW" \
-  --insecure
+  $ARGO_TLS
 
 # 6. Apply the lab Application from labs/argocd-application.yaml
 #    Expected on Kubernetes 1.37+: one "Warning: metadata.finalizers: ... prefer a
