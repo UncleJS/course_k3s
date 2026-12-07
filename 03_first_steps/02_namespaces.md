@@ -335,20 +335,21 @@ kubectl delete namespace staging
 
 ### kubens — Namespace Switcher
 
-The `kubens` tool (part of `kubectx`) makes namespace switching fast:
+The `kubens` tool (part of `kubectx`) makes namespace switching fast. [Lesson 01](01_kubectl_basics.md) installs it through krew as the `ns` plugin, so you run it as `kubectl ns`:
 
 ```bash
-# Install kubens
-# https://github.com/ahmetb/kubectx
+if kubectl ns --help >/dev/null 2>&1; then
+  # List all namespaces (current marked with *)
+  kubectl ns
 
-# List all namespaces (current marked with *)
-kubens
+  # Switch to production namespace
+  kubectl ns production
 
-# Switch to production namespace
-kubens production
-
-# Switch back to previous namespace
-kubens -
+  # Switch back to previous namespace
+  kubectl ns -
+else
+  echo "The ns plugin is not installed: see the krew section in Lesson 01"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
