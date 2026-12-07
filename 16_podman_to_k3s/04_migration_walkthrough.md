@@ -1092,11 +1092,15 @@ metadata:
   namespace: taskr
 type: Opaque
 stringData:
+  postgres-user: taskr
   postgres-password: "secretpassword"
+  postgres-db: taskr
   session-secret: "my-super-secret"
   database-url: "postgres://taskr:secretpassword@postgres:5432/taskr"
   redis-url: "redis://redis:6379"
 EOF
+# Same keys as labs/taskr/secrets.yaml: the controller owns this Secret and
+# resets it to the sealed keys, so none may be missing.
 
 # Seal it (uses the cluster's public key)
 kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/taskr-secrets-sealed.yaml
