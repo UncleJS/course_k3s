@@ -217,8 +217,9 @@ sequenceDiagram
 ### Creating and using a ServiceAccount
 
 ```bash
-# Create a ServiceAccount
-kubectl create serviceaccount my-app -n my-namespace
+# Create a ServiceAccount. --dry-run=client only prints it, because the example
+# namespace my-namespace does not exist; drop it to create one in a real namespace
+kubectl create serviceaccount my-app -n my-namespace --dry-run=client -o yaml
 
 # Reference it in a Pod/Deployment
 # spec:
