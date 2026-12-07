@@ -83,13 +83,23 @@ Start the stack and add sample data, so you have something to verify after the m
 cd ~/course_k3s/16_podman_to_k3s
 # Start the Lesson 02 stack (no-op if it is already running)
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d
+# Wait up to 120 s for PostgreSQL to accept connections
+pg_ok=no
+for i in $(seq 1 60); do
+  podman exec taskr-postgres pg_isready -U taskr -d taskr >/dev/null 2>&1 && { pg_ok=yes; break; }
+  sleep 2
+done
+[ "$pg_ok" = yes ] && echo "PostgreSQL is ready" \
+  || echo "PostgreSQL not ready after 120 s: check 'podman logs taskr-postgres'"
 # Wait up to 120 s for Caddy -> podinfo to answer
 for i in $(seq 1 60); do curl -fs http://localhost:8080/healthz >/dev/null && break; sleep 2; done
 
-# PostgreSQL: a tasks table with two rows
+# PostgreSQL: a tasks table with two rows (pasting again adds no duplicates)
 podman exec -i taskr-postgres psql -U taskr -d taskr -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false);
-INSERT INTO tasks (title) VALUES ('write manifests'), ('migrate data');
+INSERT INTO tasks (title)
+SELECT t FROM (VALUES ('write manifests'), ('migrate data')) AS v(t)
+WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title = v.t);
 SELECT * FROM tasks;
 SQL
 
