@@ -375,11 +375,12 @@ if [ "$RESTORE_NODE" = REPLACE_ME ]; then
   echo "set RESTORE_NODE first"
 elif [ "$(hostname)" = "$RESTORE_NODE" ]; then
   echo "this is the restored server: do NOT delete its db here"
-else
+else (
+  sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
   # Remove the stale etcd data, then restart k3s; it re-joins the restored cluster
   sudo rm -rf /var/lib/rancher/k3s/server/db/
   sudo systemctl start k3s
-fi
+) fi
 ```
 
 **Step 5 — Re-join agent nodes**

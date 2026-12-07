@@ -317,10 +317,11 @@ if [ "$RESTORE_NODE" = REPLACE_ME ]; then
   echo "set RESTORE_NODE first"
 elif [ "$(hostname)" = "$RESTORE_NODE" ]; then
   echo "this is the restored server: do NOT delete its db here"
-else
+else (
+  sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
   sudo rm -rf /var/lib/rancher/k3s/server/db/
   sudo systemctl start k3s
-fi
+) fi
 ```
 
 Then, from server-1, check that the node appears and becomes `Ready` before you do the next one:
@@ -599,13 +600,14 @@ if [ "$FAILED_NODE" = REPLACE_ME ]; then
   echo "set FAILED_NODE first"
 elif [ "$(hostname)" != "$FAILED_NODE" ]; then
   echo "this is $(hostname), not $FAILED_NODE: nothing removed"
-else
+else (
+  sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
   # Step 4: stop k3s and remove etcd data (resets the node so it can rejoin cleanly)
   sudo systemctl stop k3s
   sudo rm -rf /var/lib/rancher/k3s/server/db/
   # Step 5: restart k3s; it rejoins and syncs etcd data from the healthy nodes
   sudo systemctl start k3s
-fi
+) fi
 ```
 
 Step 6, from a healthy node: all three nodes should reach `Ready` within 2-5 minutes.
