@@ -323,9 +323,13 @@ spec:
 ## Sealed Secrets Workflow
 
 ```bash
-# Install kubeseal CLI
-curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
-tar xzf kubeseal-*.tar.gz && sudo mv kubeseal /usr/local/bin/
+# Install kubeseal CLI (pinned release tarball, checked against the release checksums)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz &&
+  curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/sealed-secrets_0.41.2_checksums.txt &&
+  grep ' kubeseal-0.41.2-linux-amd64.tar.gz$' sealed-secrets_0.41.2_checksums.txt | sha256sum -c - &&
+  tar xzf kubeseal-0.41.2-linux-amd64.tar.gz kubeseal &&
+  sudo install -m 755 kubeseal /usr/local/bin/kubeseal )
 
 # Install controller (Helm). The old bitnami-labs.github.io Helm repo is gone:
 # install the chart from its GitHub release (the URL pins chart 2.22.0).
