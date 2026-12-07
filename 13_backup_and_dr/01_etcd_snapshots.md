@@ -406,7 +406,7 @@ sudo /usr/local/bin/k3s kubectl cluster-info
 Single-node k3s installations use SQLite by default (`/var/lib/rancher/k3s/server/db/state.db`).
 The `k3s etcd-snapshot` command is **not available** for SQLite clusters.
 
-Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first, or use Option 3, which needs no extra tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore.
+Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first, or use Option 3, which needs no extra tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore. If you turned on secrets encryption ([Module 09, Lesson 04](../09_security/04_secrets_management.md)), back up its key directory `/var/lib/rancher/k3s/server/cred/` with every backup too: without the matching key, restored Secrets can't be decrypted.
 
 ```bash
 sudo dnf install -y sqlite
@@ -416,7 +416,7 @@ The examples write to `/var/lib/rancher/k3s/backups/`, the same folder the cron 
 
 ### Manual SQLite Backup
 
-Choose ONE of the three options.
+Choose ONE of the three options. After it, run the [key and token backup](#key-and-token-backup) block below.
 
 **Option 1:** SQLite's `.backup` command (online backup API; safe while k3s is running):
 
@@ -442,6 +442,16 @@ sudo systemctl stop k3s
 sudo tar czf /var/lib/rancher/k3s/backups/k3s-db-$(date +%Y%m%d-%H%M%S).tar.gz \
   -C /var/lib/rancher/k3s/server db
 sudo systemctl start k3s
+```
+
+#### Key and token backup
+
+Run this after any of the options. It copies the token and, if secrets encryption is on, the `cred/` directory with its key (`[ -d ... ]` skips it otherwise):
+
+```bash
+sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
+sudo sh -c '[ -d /var/lib/rancher/k3s/server/cred ] && tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "no cred/ directory: skipped"
+sudo ls -l /var/lib/rancher/k3s/backups/
 ```
 
 ### SQLite Restore
@@ -470,6 +480,8 @@ else
 fi
 ```
 
+Restoring on the same node keeps its current key, which is right unless you rotated the key after this backup was taken. On a new node, or after a rotation, stop k3s, extract the matching `k3s-cred-*.tar.gz` with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server` and put the backed-up `token` back before you start k3s.
+
 ### Automating SQLite Backups with Cron
 
 Cron does not support `\` line continuation, so put the work in a script and call it from a
@@ -483,7 +495,12 @@ BACKUP_DIR=/var/lib/rancher/k3s/backups
 mkdir -p "${BACKUP_DIR}"
 sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "VACUUM INTO '${BACKUP_DIR}/state-$(date +%Y%m%d-%H%M%S).db'"
-find "${BACKUP_DIR}" -name 'state-*.db' -mtime +7 -delete
+cp /var/lib/rancher/k3s/server/token "${BACKUP_DIR}/token"
+# Secrets-encryption key (Module 09), if enabled
+if [ -d /var/lib/rancher/k3s/server/cred ]; then
+  tar czf "${BACKUP_DIR}/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred
+fi
+find "${BACKUP_DIR}" \( -name 'state-*.db' -o -name 'k3s-cred-*.tar.gz' \) -mtime +7 -delete
 EOF
 sudo chmod 700 /usr/local/sbin/k3s-sqlite-backup.sh
 

@@ -183,7 +183,8 @@ etcd-s3-region: us-east-1
 
 The course's single node uses SQLite (`/var/lib/rancher/k3s/server/db/state.db`). Methods 2 and 3
 need the `sqlite3` CLI: `sudo dnf install -y sqlite`. Back up the server token
-(`/var/lib/rancher/k3s/server/token`) as well: a restore needs the same token.
+(`/var/lib/rancher/k3s/server/token`) as well: a restore needs the same token. With secrets
+encryption on, also back up `/var/lib/rancher/k3s/server/cred/` (its key): run the key and token block after any method.
 
 Backups (choose ONE method):
 
@@ -211,6 +212,12 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump | \
 ```
 
 ```bash
+# After any method: the token and, if secrets encryption is on, its key (cred/)
+sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
+sudo sh -c '[ -d /var/lib/rancher/k3s/server/cred ] && tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "no cred/ directory: skipped"
+```
+
+```bash
 # Verify the newest backup (needs sqlite3; expect "ok")
 BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)
 echo "Checking: $BACKUP"
@@ -233,6 +240,8 @@ sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db && \
 sudo systemctl start k3s || echo "RESTORE STOPPED: check BACKUP and the errors above (k3s may still be stopped)"
 # The old state.db, state.db-wal and state.db-shm stay in db-before-restore-*;
 # a stale WAL must never sit next to the restored state.db.
+# New node, or key rotated since the backup: with k3s stopped, also put back the token and
+# the matching k3s-cred-*.tar.gz (sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server).
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -520,6 +529,7 @@ sudo mkdir -p /var/lib/rancher/k3s/backups
 sudo systemctl stop k3s
 sudo sh -c 'cp /var/lib/rancher/k3s/server/db/state.db "/var/lib/rancher/k3s/backups/state-pre-upgrade-$(date +%Y%m%d-%H%M%S).db"'
 sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
+sudo sh -c '[ -d /var/lib/rancher/k3s/server/cred ] && tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || true
 sudo systemctl start k3s
 sudo ls -l /var/lib/rancher/k3s/backups/
 ```
