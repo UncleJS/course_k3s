@@ -686,8 +686,9 @@ If you used **Method 1 (Helm)**:
 (
 ! kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 || { echo "Installed with Method 3: use the HelmChart block below"; exit 0; }
 kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . || { echo "No Helm release 'longhorn': skipped"; exit 0; }
+[ "$(kubectl -n longhorn-system get settings.longhorn.io deleting-confirmation-flag -o jsonpath='{.value}' 2>/dev/null)" = true ] || { echo "Run Step 1 first: the deleting-confirmation-flag is not set"; exit 1; }
 # runs Longhorn's uninstall job as a hook, then removes the release
-helm uninstall longhorn -n longhorn-system
+helm uninstall longhorn -n longhorn-system || { echo "helm uninstall failed: namespace kept"; exit 1; }
 kubectl delete namespace longhorn-system --ignore-not-found
 kubectl delete storageclass longhorn-3-replicas --ignore-not-found
 rm -f ~/longhorn-values.yaml
@@ -699,8 +700,9 @@ If you used **Method 3 (HelmChart CRD)**: deleting the HelmChart makes k3s run `
 ```bash
 (
 kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 || { echo "No HelmChart 'longhorn' (not Method 3): skipped"; exit 0; }
+[ "$(kubectl -n longhorn-system get settings.longhorn.io deleting-confirmation-flag -o jsonpath='{.value}' 2>/dev/null)" = true ] || { echo "Run Step 1 first: the deleting-confirmation-flag is not set"; exit 1; }
 # kubectl waits until k3s's helm-delete job has finished
-kubectl delete helmchart longhorn -n kube-system --timeout=10m
+kubectl delete helmchart longhorn -n kube-system --timeout=10m || { echo "HelmChart delete did not finish: namespace kept"; exit 1; }
 kubectl delete namespace longhorn-system --ignore-not-found
 kubectl delete storageclass longhorn-3-replicas --ignore-not-found
 )
@@ -712,8 +714,10 @@ If you used **Method 2 (kubectl apply)**: run the uninstall job, wait for it, th
 (
 kubectl get ns longhorn-system >/dev/null 2>&1 || { echo "Namespace longhorn-system is gone: skipped"; exit 0; }
 ! kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . || { echo "Installed with Helm (Method 1 or 3): use that block instead"; exit 0; }
+[ "$(kubectl -n longhorn-system get settings.longhorn.io deleting-confirmation-flag -o jsonpath='{.value}' 2>/dev/null)" = true ] || { echo "Run Step 1 first: the deleting-confirmation-flag is not set"; exit 1; }
 kubectl create -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
-kubectl wait --for=condition=complete job/longhorn-uninstall -n longhorn-system --timeout=600s
+kubectl wait --for=condition=complete job/longhorn-uninstall -n longhorn-system --timeout=600s \
+  || { echo "The uninstall job did not complete: manifests kept"; exit 1; }
 kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
 )
