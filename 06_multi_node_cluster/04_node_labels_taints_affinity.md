@@ -459,20 +459,29 @@ See [`labs/affinity-deployment.yaml`](labs/affinity-deployment.yaml) for a compl
 
 ```bash
 # Needs 3 schedulable nodes (server + 2 workers from 06/01): on one node, 2 of the 3 replicas stay Pending
-# (required anti-affinity). Run from the course repo clone: cd ~/course_k3s/06_multi_node_cluster
+# (required anti-affinity).
+cd ~/course_k3s/06_multi_node_cluster
 # Apply the lab
 kubectl apply -f labs/affinity-deployment.yaml
 
 # Watch pod distribution
 kubectl get pods -o wide -l app=affinity-demo
 
-# Label your nodes to see affinity in action
-kubectl label node worker-01 tier=compute
-kubectl label node worker-02 tier=compute
-kubectl label node worker-03 tier=storage
+# Label your nodes to see affinity in action (only the worker nodes that exist)
+for n in worker-01 worker-02; do
+  kubectl get node "$n" >/dev/null 2>&1 && kubectl label node "$n" tier=compute --overwrite
+done
+kubectl get node worker-03 >/dev/null 2>&1 && kubectl label node worker-03 tier=storage --overwrite
 
 # Verify spread
 kubectl get pods -o wide -l app=affinity-demo
+```
+
+Clean up when you are done (removes the Deployment, the Service and the labels this lesson added):
+
+```bash
+kubectl delete -f ~/course_k3s/06_multi_node_cluster/labs/affinity-deployment.yaml --ignore-not-found
+kubectl label nodes --all tier- zone- role-
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
