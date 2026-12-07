@@ -334,32 +334,39 @@ helm upgrade --install rancher rancher-stable/rancher \
   --set ingress.tls.source=rancher
 ```
 
-**Option B — Let's Encrypt (public DNS; replace `rancher.example.com` and the email with a real domain and address you control):**
+**Option B — Let's Encrypt (public DNS; set a real domain and address you control).** The block is guarded: pasted as is, it does nothing. Run over Option A, it would re-point the running Rancher to the new hostname.
 
 ```bash
-helm upgrade --install rancher rancher-stable/rancher \
-  --namespace cattle-system \
-  --version 2.16.0 \
-  --set hostname=rancher.example.com \
-  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
-  --set replicas=3 \
-  --set ingress.tls.source=letsEncrypt \
-  --set letsEncrypt.email=admin@example.com \
-  --set letsEncrypt.environment=production \
-  --set letsEncrypt.ingress.class=traefik
+( LE_HOST="REPLACE_ME"    # e.g. rancher.example.com: resolves to this VM, port 80 open
+  LE_EMAIL="REPLACE_ME"   # your email for Let's Encrypt
+  [ "$LE_HOST" != REPLACE_ME ] && [ "$LE_EMAIL" != REPLACE_ME ] || { echo "Skipped: set LE_HOST and LE_EMAIL (Option B)"; exit 0; }
+  helm upgrade --install rancher rancher-stable/rancher \
+    --namespace cattle-system \
+    --version 2.16.0 \
+    --set hostname="$LE_HOST" \
+    --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
+    --set replicas=3 \
+    --set ingress.tls.source=letsEncrypt \
+    --set letsEncrypt.email="$LE_EMAIL" \
+    --set letsEncrypt.environment=production \
+    --set letsEncrypt.ingress.class=traefik )
 ```
 
-**Option C — BYO Certificate (replace `rancher.example.com` with the name on your certificate):**
+**Option C — BYO Certificate (set the name on your certificate).** Guarded like Option B. It needs the `tls-rancher-ingress` Secret (and `tls-ca` for a private CA) in `cattle-system` first; the block stops if the Secret is missing.
 
 ```bash
-helm upgrade --install rancher rancher-stable/rancher \
-  --namespace cattle-system \
-  --version 2.16.0 \
-  --set hostname=rancher.example.com \
-  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
-  --set replicas=3 \
-  --set ingress.tls.source=secret \
-  --set privateCA=true
+( BYO_HOST="REPLACE_ME"   # the name on your certificate, e.g. rancher.example.com
+  [ "$BYO_HOST" != REPLACE_ME ] || { echo "Skipped: set BYO_HOST (Option C)"; exit 0; }
+  kubectl -n cattle-system get secret tls-rancher-ingress >/dev/null 2>&1 \
+    || { echo "Skipped: create the tls-rancher-ingress Secret in cattle-system first"; exit 0; }
+  helm upgrade --install rancher rancher-stable/rancher \
+    --namespace cattle-system \
+    --version 2.16.0 \
+    --set hostname="$BYO_HOST" \
+    --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
+    --set replicas=3 \
+    --set ingress.tls.source=secret \
+    --set privateCA=true )
 ```
 
 ### Key Helm Values Explained
