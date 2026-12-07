@@ -1284,14 +1284,12 @@ The new cluster must reach the object store over the network. The in-cluster nam
 Then, with kubectl pointing at the **new** cluster:
 
 ```bash
+( # Steps 1-3 run only once S3_URL is set: they are meant for the NEW cluster
 # 1. Install Velero on the new cluster, pointing to the same object store
 #    (same bucket AND prefix the backups were written under)
 S3_URL="REPLACE_ME"    # e.g. http://192.168.1.50:30833 or https://s3.example.net
-if [ "$S3_URL" = REPLACE_ME ]; then
-  echo "set S3_URL to an S3 endpoint the new cluster can reach"
-elif [ ! -s /tmp/velero-credentials ]; then
-  echo "create /tmp/velero-credentials first (step 0)"
-else
+[ "$S3_URL" != REPLACE_ME ] || { echo "Skipped: set S3_URL to an S3 endpoint the new cluster can reach"; exit 0; }
+[ -s /tmp/velero-credentials ] || { echo "create /tmp/velero-credentials first (step 0)"; exit 0; }
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
@@ -1301,7 +1299,6 @@ velero install \
   --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
-fi
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
 # Velero discovers existing backups automatically from the BSL
@@ -1319,6 +1316,7 @@ else
   velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
     --from-backup "$BACKUP" --wait
 fi
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

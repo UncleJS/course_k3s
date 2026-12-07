@@ -401,15 +401,13 @@ velero restore get
 If restoring to a brand-new cluster after total loss: `velero install` needs the S3 credentials file again. Create `/tmp/velero-credentials` first as shown in [Lesson 02, Restore to a Fresh Cluster](02_velero_backup.md#restore-to-a-fresh-cluster-total-loss-scenario) (from the `cloud-credentials` Secret of a cluster that still has Velero, or from the S3 keys you stored outside the cluster).
 
 ```bash
+( # Steps 1-3 run only once S3_URL is set: they are meant for the NEW cluster
 # 1. Install Velero on the new cluster, pointing to the same object store.
 #    S3_URL must be reachable from the new cluster: the *.svc name of the old
 #    cluster is not (see Lesson 02, "Expose SeaweedFS for the Drill").
 S3_URL="REPLACE_ME"    # e.g. http://192.168.1.50:30833
-if [ "$S3_URL" = REPLACE_ME ]; then
-  echo "set S3_URL first"
-elif [ ! -s /tmp/velero-credentials ]; then
-  echo "create /tmp/velero-credentials first (see above)"
-else
+[ "$S3_URL" != REPLACE_ME ] || { echo "Skipped: set S3_URL first"; exit 0; }
+[ -s /tmp/velero-credentials ] || { echo "create /tmp/velero-credentials first (see above)"; exit 0; }
 velero install \
   --provider aws \
   --plugins velero/velero-plugin-for-aws:v1.15.0 \
@@ -419,7 +417,6 @@ velero install \
   --backup-location-config "region=us-east-1,s3ForcePathStyle=true,s3Url=${S3_URL}" \
   --use-node-agent
 rm -f /tmp/velero-credentials
-fi
 
 # 2. Wait for Velero to sync the backup inventory from the bucket
 # (Velero discovers existing backups automatically from the BSL)
@@ -431,8 +428,10 @@ BACKUP=$(kubectl get backups.velero.io -n velero \
   --sort-by=.metadata.creationTimestamp \
   -o jsonpath='{range .items[?(@.status.phase=="Completed")]}{.metadata.name}{"\n"}{end}' \
   | grep '^full-cluster' | tail -1)
-[ -n "$BACKUP" ] && velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
+[ -n "$BACKUP" ] || { echo "no Completed full-cluster backup synced yet"; exit 0; }
+velero restore create "from-old-cluster-$(date +%Y%m%d-%H%M)" \
   --from-backup "$BACKUP" --wait
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
