@@ -100,7 +100,8 @@ spec:
 The lab file `labs/clusterip-service.yaml` contains this Service plus the `demo` Deployment it selects (nginx on port 80).
 
 ```bash
-# Run from the course repo clone (see Module 02.4): cd ~/course_k3s/04_networking
+# Run from the course repo clone (see Module 02.4)
+cd ~/course_k3s/04_networking
 kubectl apply -f labs/clusterip-service.yaml
 kubectl get svc demo-clusterip
 # NAME             TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
