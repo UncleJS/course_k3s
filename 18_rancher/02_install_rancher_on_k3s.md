@@ -77,7 +77,8 @@ Recommended: install Rancher on a **dedicated management cluster** separate from
 > cert-manager, Rancher, `rancher-webhook` and Fleet cause OOMKilled or evicted pods, or a node that
 > stops responding. If you installed Rancher there anyway, remove it with
 > [`uninstall-rancher.sh`](labs/uninstall-rancher.sh) (see [Uninstall](#uninstall)) before
-> Module 19.
+> Module 19, **without** `--remove-cert-manager`: Module 19 needs cert-manager and the `lab-ca`
+> ClusterIssuer from Module 07.
 
 ### Set up the management VM
 
@@ -678,14 +679,23 @@ Removes Rancher and all cluster resources created during the install. Every step
 | `--force` | Skip all confirmation prompts |
 
 ```bash
-# Standard interactive removal
+# Standard interactive removal (keeps cert-manager)
 sudo ./uninstall-rancher.sh
-
-# Full teardown including cert-manager, no prompts
-sudo ./uninstall-rancher.sh --remove-cert-manager --force
 
 # Dry-run — inspect everything that would be removed
 sudo ./uninstall-rancher.sh --dry-run
+```
+
+> **Never run the next block on the course VM.** `--remove-cert-manager` deletes cert-manager and
+> its CRDs, which also deletes every Certificate, Issuer and ClusterIssuer, including `lab-ca`.
+> Module 19 needs cert-manager and `lab-ca`. Use it only on a dedicated management VM that you are
+> tearing down completely.
+
+```bash
+# Full teardown including cert-manager, no prompts (management VM only)
+( REMOVE_CERT_MANAGER=REPLACE_ME   # set to yes only on a management VM you are tearing down
+  [ "$REMOVE_CERT_MANAGER" = yes ] || { echo "Skipped: set REMOVE_CERT_MANAGER=yes"; exit 0; }
+  sudo ./uninstall-rancher.sh --remove-cert-manager --force )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -721,12 +731,18 @@ else
 fi
 ```
 
-If you installed cert-manager only for Rancher and no longer need it, remove it separately:
+If you installed cert-manager only for Rancher and no longer need it, remove it separately.
+
+> **Never run this on the course VM.** Deleting the cert-manager CRDs also deletes every
+> Certificate, Issuer and ClusterIssuer, including `lab-ca`. Module 19 needs cert-manager and
+> `lab-ca`. Run it only on a management VM that installed cert-manager just for Rancher.
 
 ```bash
-helm -n cert-manager uninstall cert-manager
-kubectl delete namespace cert-manager
-kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml
+( REMOVE_CERT_MANAGER=REPLACE_ME   # set to yes only on a management VM, never on the course VM
+  [ "$REMOVE_CERT_MANAGER" = yes ] || { echo "Skipped: set REMOVE_CERT_MANAGER=yes"; exit 0; }
+  helm -n cert-manager uninstall cert-manager
+  kubectl delete namespace cert-manager --ignore-not-found
+  kubectl delete --ignore-not-found -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml )
 ```
 
 > **Note:** `helm uninstall` leaves Rancher's CRDs and many `cattle-*` namespaces behind. Do not bulk-delete every `*.cattle.io` CRD: k3s itself uses `helm.cattle.io` and `k3s.cattle.io`. For a thorough cleanup use SUSE's [`rancher-cleanup`](https://github.com/rancher/rancher-cleanup) job.
