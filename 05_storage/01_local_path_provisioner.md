@@ -125,8 +125,8 @@ kubectl get storageclass
 
 ## Creating a PVC
 
-```yaml
-# pvc-local-path.yaml
+```bash
+cat > pvc-local-path.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -139,27 +139,16 @@ spec:
   resources:
     requests:
       storage: 1Gi            # requested size (not enforced at OS level)
-```
-
-```bash
+EOF
 kubectl apply -f pvc-local-path.yaml
 
 # PVC shows Pending until a pod uses it (WaitForFirstConsumer)
 kubectl get pvc
 # NAME      STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
 # my-data   Pending                                      local-path     5s
-
-# Create a pod that uses it (the Deployment in the next section) — PVC transitions to Bound
-kubectl apply -f app-with-storage.yaml
-
-# Now check again
-kubectl get pvc
-# NAME      STATUS   VOLUME            CAPACITY   ACCESS MODES   STORAGECLASS   AGE
-# my-data   Bound    pvc-abc123...     1Gi        RWO            local-path     30s
-
-# See the PV that was automatically created
-kubectl get pv
 ```
+
+The PVC turns `Bound` once a pod uses it: the Deployment in the next section does that.
 
 ### Access modes
 
@@ -178,8 +167,8 @@ kubectl get pv
 
 ## Using PVCs in Pods
 
-```yaml
-# app-with-storage.yaml
+```bash
+cat > app-with-storage.yaml <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -204,6 +193,17 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: my-data   # must match PVC name
+EOF
+kubectl apply -f app-with-storage.yaml
+
+# Now the PVC is Bound
+kubectl wait --for=jsonpath='{.status.phase}'=Bound pvc/my-data --timeout=120s
+kubectl get pvc
+# NAME      STATUS   VOLUME            CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+# my-data   Bound    pvc-abc123...     1Gi        RWO            local-path     30s
+
+# See the PV that was automatically created
+kubectl get pv
 ```
 
 ```bash
