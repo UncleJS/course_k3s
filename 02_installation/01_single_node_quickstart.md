@@ -425,9 +425,13 @@ fi
 > # Add to config.yaml first (edit with: sudo vi /etc/rancher/k3s/config.yaml):
 > # tls-san:
 > #   - 203.0.113.10        # your server's address
-> sudo systemctl stop k3s        # rotate requires the service stopped
-> sudo /usr/local/bin/k3s certificate rotate
-> sudo systemctl start k3s
+> ( ROTATE=REPLACE_ME   # set to yes once tls-san is in config.yaml (k3s restarts)
+>   [ "$ROTATE" = yes ] || { echo "Skipped: set ROTATE=yes"; exit 0; }
+>   sudo systemctl stop k3s        # rotate requires the service stopped
+>   sudo /usr/local/bin/k3s certificate rotate
+>   sudo systemctl start k3s
+>   # The admin client certificate changed: copy the new kubeconfig
+>   sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config )
 > ```
 
 ### Using Multiple Kubeconfigs
