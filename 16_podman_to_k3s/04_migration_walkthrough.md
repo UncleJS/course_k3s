@@ -1065,7 +1065,8 @@ Plain Kubernetes `Secret` objects are base64-encoded, not encrypted — committi
 # Already installed with Helm in Module 09. Do NOT apply the upstream
 # controller.yaml on top: it clashes with the Helm release (immutable
 # Deployment selector, broken Helm ownership). Just verify it:
-kubectl -n kube-system get deploy sealed-secrets-controller
+( kubectl -n kube-system get deploy sealed-secrets-controller >/dev/null 2>&1 || {
+  echo "STOP: no sealed-secrets controller. Install it as in Module 09, then paste this block again"; exit 0; }
 kubectl rollout status deployment/sealed-secrets-controller -n kube-system --timeout=120s
 
 # ── Install kubeseal CLI ──────────────────────────────────────────────────
@@ -1102,8 +1103,14 @@ EOF
 # Same keys as labs/taskr/secrets.yaml: the controller owns this Secret and
 # resets it to the sealed keys, so none may be missing.
 
-# Seal it (uses the cluster's public key)
-kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/taskr-secrets-sealed.yaml
+# Seal it (uses the cluster's public key). Seal to a temp file first, so a
+# failed kubeseal never leaves an empty sealed file behind.
+if kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/.sealed.tmp && [ -s k8s/.sealed.tmp ]; then
+  mv k8s/.sealed.tmp k8s/taskr-secrets-sealed.yaml
+else
+  rm -f k8s/.sealed.tmp /tmp/taskr-secrets-plain.yaml
+  echo "STOP: kubeseal failed (see above)"; exit 0
+fi
 rm -f /tmp/taskr-secrets-plain.yaml   # don't leave the plaintext behind
 
 # ✅ SAFE to commit to git. Commits only if git knows your name and email
@@ -1121,7 +1128,8 @@ fi
 kubectl apply -f k8s/taskr-secrets-sealed.yaml
 
 # The controller decrypts it and creates a plain Secret in the cluster
-kubectl get secret taskr-secrets -n taskr
+sleep 3
+kubectl get secret taskr-secrets -n taskr )
 ```
 
 ```yaml
