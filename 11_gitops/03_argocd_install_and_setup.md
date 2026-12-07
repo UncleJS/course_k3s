@@ -374,9 +374,13 @@ kubectl get pods -n argocd
 
 ### Port-forward (quick access)
 
+The port-forward runs in the background, so you can keep using this terminal; the later blocks reuse `localhost:8080`. Stop it when you are done with `kill %1` (or `pkill -f "port-forward svc/argocd-server"`; the Lab teardown does this).
+
 ```bash
-kubectl port-forward svc/argocd-server -n argocd 8080:443
-# Access at https://localhost:8080 (self-signed cert warning is expected)
+kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
+sleep 2
+# Access at https://localhost:8080 (self-signed cert warning is expected;
+# with the values-file install, server.insecure: true, it is plain http://localhost:8080)
 ```
 
 ### NodePort access
