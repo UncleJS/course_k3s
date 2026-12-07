@@ -562,6 +562,8 @@ When you increment `version` in `Chart.yaml`, Helm treats the next `helm upgrade
 Run these from the `08_helm/` directory, where the chart lives in `labs/mychart`.
 
 ```bash
+cd ~/course_k3s/08_helm
+
 # Lint (syntax check)
 helm lint labs/mychart
 
@@ -573,8 +575,10 @@ helm install my-release labs/mychart \
   --values labs/values-override.yaml \
   --dry-run=server --debug
 
-# Run helm tests (tests are pods that run and exit 0)
-helm install my-release labs/mychart --values labs/values-override.yaml
+# Run helm tests (tests are pods that run and exit 0). --wait: the test pod
+# needs the app to be ready first
+helm upgrade --install my-release labs/mychart --values labs/values-override.yaml \
+  --wait --timeout 120s
 helm test my-release
 helm uninstall my-release
 ```
@@ -631,17 +635,21 @@ When you are done: `rm -rf "$PKG"`.
 The `labs/mychart/` directory contains a complete working chart skeleton. Try:
 
 ```bash
+cd ~/course_k3s/08_helm
+
 # Lint
 helm lint labs/mychart
 
 # Render templates
 helm template demo labs/mychart --values labs/values-override.yaml
 
-# Install
-helm install demo labs/mychart \
+# Install (upgrade --install: safe to run again). --wait: helm test below
+# needs the app to be ready
+helm upgrade --install demo labs/mychart \
   --namespace helm-lab \
   --create-namespace \
-  --values labs/values-override.yaml
+  --values labs/values-override.yaml \
+  --wait --timeout 120s
 
 # Verify
 kubectl get all -n helm-lab
@@ -661,6 +669,7 @@ helm upgrade demo labs/mychart \
 
 # Uninstall
 helm uninstall demo -n helm-lab
+kubectl delete namespace helm-lab --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
