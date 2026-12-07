@@ -354,12 +354,13 @@ kubectl create service clusterip my-svc --tcp=80:80 --dry-run=client -o yaml > s
 `kubectl edit` fetches the resource YAML, opens it in your `$EDITOR` (defaults to `vi`), and applies your changes on save. Quick for one-off fixes but not tracked in Git — use with care in production.
 
 ```bash
-kubectl edit deployment my-deploy
-kubectl edit configmap my-config
-kubectl edit svc my-service
+# Run these on their own: each opens an editor and would swallow the rest of a pasted block
+# kubectl edit deployment my-deploy
+# kubectl edit configmap my-config
+# kubectl edit svc my-service
 
 # Change editor
-EDITOR=nano kubectl edit deployment my-deploy
+# EDITOR=nano kubectl edit deployment my-deploy
 ```
 
 ### Surgical changes with `kubectl patch`
