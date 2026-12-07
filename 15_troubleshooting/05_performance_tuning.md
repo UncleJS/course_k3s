@@ -185,33 +185,70 @@ Traefik processes all ingress traffic and can become a bottleneck under high req
 ```bash
 # Check Traefik CPU/memory
 kubectl top pods -n kube-system -l app.kubernetes.io/name=traefik
+```
 
-# Increase Traefik replicas (horizontal scaling)
-kubectl scale deployment traefik --replicas=3 -n kube-system
+To scale Traefik, set the replica count in its `HelmChartConfig`. A plain `kubectl scale deployment traefik` does not last: the k3s Helm controller resets it on the next chart run. There is only one `HelmChartConfig` named `traefik`, and applying a new one replaces its `valuesContent`, so the block below keeps the values you already have (Module 07's access logs, dashboard and resource limits, or Module 08's metrics) and only adds `deployment.replicas`. It saves the old values to `~/traefik-values-before-15-05.yaml` for the revert block. It does nothing until you set `SCALE_TRAEFIK=yes` in its first line.
 
-# Or configure via HelmChartConfig.
-# Warning: there is only one HelmChartConfig named "traefik". If you created
-# one in Module 07, applying this REPLACES its valuesContent. Check first and
-# merge these values into your existing file instead:
-kubectl -n kube-system get helmchartconfig traefik -o yaml 2>/dev/null | head -40
-cat <<EOF | kubectl apply -f -
-apiVersion: helm.cattle.io/v1
-kind: HelmChartConfig
-metadata:
-  name: traefik
-  namespace: kube-system
-spec:
-  valuesContent: |-
-    deployment:
-      replicas: 3
-    resources:
-      requests:
-        cpu: 200m
-        memory: 128Mi
-      limits:
-        cpu: 2000m
-        memory: 512Mi
+```bash
+( SCALE_TRAEFIK=REPLACE_ME   # set to yes to run 3 Traefik replicas (undo with the next block)
+[ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
+# Save the current values once (empty file = no HelmChartConfig yet)
+[ -f ~/traefik-values-before-15-05.yaml ] || \
+  kubectl -n kube-system get helmchartconfig traefik -o jsonpath='{.spec.valuesContent}' \
+    > ~/traefik-values-before-15-05.yaml 2>/dev/null || true
+if grep -q '^deployment:' ~/traefik-values-before-15-05.yaml; then
+  echo "your HelmChartConfig already has a deployment: key: add replicas: 3 under it by hand"; exit 0
+fi
+if [ -s ~/traefik-values-before-15-05.yaml ]; then
+  { cat ~/traefik-values-before-15-05.yaml; echo; } > traefik-values-scaled.txt   # echo: saved values lack a final newline
+else
+  # No HelmChartConfig yet: start from the Module 07 settings
+  cat > traefik-values-scaled.txt <<'EOF'
+logs:
+  access:
+    enabled: true
+ingressRoute:
+  dashboard:
+    enabled: true
+resources:
+  requests:
+    cpu: 100m
+    memory: 50Mi
+  limits:
+    cpu: 300m
+    memory: 150Mi
 EOF
+fi
+# The one new setting (each replica keeps the small Module 07 requests,
+# which matters on the 4 GB course node)
+printf 'deployment:\n  replicas: 3\n' >> traefik-values-scaled.txt
+{ printf 'apiVersion: helm.cattle.io/v1\nkind: HelmChartConfig\nmetadata:\n  name: traefik\n  namespace: kube-system\nspec:\n  valuesContent: |-\n'
+  sed 's/^/    /' traefik-values-scaled.txt; } > traefik-scaled.yaml
+kubectl apply -f traefik-scaled.yaml
+)
+```
+
+Check that three replicas come up (the Helm controller needs a minute to run):
+
+```bash
+sleep 60
+kubectl -n kube-system get deploy traefik
+```
+
+Undo: put back the values you had before (or remove the `HelmChartConfig` if there was none):
+
+```bash
+( SCALE_TRAEFIK=REPLACE_ME   # set to yes to undo the scaling above
+[ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
+[ -f ~/traefik-values-before-15-05.yaml ] || { echo "nothing to undo"; exit 0; }
+if [ -s ~/traefik-values-before-15-05.yaml ]; then
+  { printf 'apiVersion: helm.cattle.io/v1\nkind: HelmChartConfig\nmetadata:\n  name: traefik\n  namespace: kube-system\nspec:\n  valuesContent: |-\n'
+    sed 's/^/    /' ~/traefik-values-before-15-05.yaml; } | kubectl apply -f -
+else
+  kubectl -n kube-system delete helmchartconfig traefik --ignore-not-found
+fi
+rm -f ~/traefik-values-before-15-05.yaml traefik-values-scaled.txt traefik-scaled.yaml
+)
 ```
 
 ### etcd Tuning (Embedded etcd Clusters)
