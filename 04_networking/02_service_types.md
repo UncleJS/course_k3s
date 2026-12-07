@@ -206,7 +206,9 @@ spec:
 
 LoadBalancer is the standard Kubernetes mechanism for provisioning an external IP from the underlying infrastructure. In cloud environments (AWS, GCP, Azure), it provisions a cloud load balancer. On bare metal, k3s ships with **Klipper** to fill this role.
 
-```yaml
+```bash
+# Write the Service manifest, then apply it (cleaned up at the end of this lesson)
+cat > my-app-lb.yaml <<'EOF'
 apiVersion: v1
 kind: Service
 metadata:
@@ -218,10 +220,7 @@ spec:
     - port: 8080       # not 80: Traefik's LoadBalancer already holds 80 and 443
       targetPort: 80
   type: LoadBalancer
-```
-
-```bash
-# Save the YAML above as my-app-lb.yaml, then:
+EOF
 kubectl apply -f my-app-lb.yaml
 kubectl get svc my-app-lb
 # NAME        TYPE           CLUSTER-IP    EXTERNAL-IP     PORT(S)          AGE
@@ -229,8 +228,10 @@ kubectl get svc my-app-lb
 # EXTERNAL-IP lists the IP of every node that runs an svclb pod
 # (on a single node, that's the node's own IP)
 
-# Access directly on port 8080
-curl http://192.168.1.10:8080
+# Access directly on port 8080 (the first EXTERNAL-IP; wait a few seconds if it is still <pending>)
+kubectl wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/my-app-lb --timeout=60s
+EXT_IP=$(kubectl get svc my-app-lb -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+curl "http://$EXT_IP:8080"
 ```
 
 ### How Klipper works
