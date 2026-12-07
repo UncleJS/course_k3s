@@ -443,8 +443,8 @@ kubectl get storageclass
 
 With the Method 1 or Method 3 values, the `longhorn` StorageClass keeps **one replica** per volume, which is right for a single node. Keep lab volumes small (2 GiB here) on a 20 GB disk.
 
-```yaml
-# pvc-longhorn.yaml
+```bash
+cat > pvc-longhorn.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -456,11 +456,7 @@ spec:
   resources:
     requests:
       storage: 2Gi
-```
-
-Save the YAML above as `pvc-longhorn.yaml`, then:
-
-```bash
+EOF
 kubectl apply -f pvc-longhorn.yaml
 kubectl get pvc longhorn-data
 # STATUS: Bound immediately (Immediate binding mode)
