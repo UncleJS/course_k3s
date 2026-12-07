@@ -1090,8 +1090,9 @@ The lab file `labs/ingress-basic.yaml` creates the `ingress-demo` namespace with
 
 ```bash
 # Apply all lab resources
+cd ~/course_k3s/07_ingress_and_tls
 kubectl apply -f labs/ingress-basic.yaml
-kubectl -n ingress-demo rollout status deployment/echo-server
+kubectl -n ingress-demo rollout status deployment/echo-server --timeout=120s
 
 # Verify the Ingress, IngressRoute and Middleware are registered
 kubectl get ingress,ingressroute,middleware -n ingress-demo
@@ -1117,12 +1118,14 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Host: nope.example.com" "http://$NO
 
 # View all routes in the Traefik dashboard
 # (needs ingressRoute.dashboard.enabled: true, see lesson 01)
-kubectl port-forward -n kube-system deploy/traefik 8080:8080 &
-echo "Open http://localhost:8080/dashboard/"
+kubectl port-forward -n kube-system deploy/traefik 8080:8080 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
+curl -s http://localhost:8080/api/http/routers | head -c 600; echo
+kill "$PF_PID"
 
 # Clean up
-kill %1
-kubectl delete -f labs/ingress-basic.yaml
+kubectl delete -f labs/ingress-basic.yaml --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
