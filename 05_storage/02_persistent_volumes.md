@@ -248,7 +248,7 @@ What happens to a PV when its PVC is deleted:
 
 ```bash
 # Check PV's reclaim policy
-PV_NAME=$(kubectl get pv -o jsonpath='{.items[0].metadata.name}')   # or pick one from: kubectl get pv
+PV_NAME=$(kubectl get pv -o jsonpath='{.items[*].metadata.name}' | awk '{print $1}')   # or pick one from: kubectl get pv
 if [ -n "$PV_NAME" ]; then
   kubectl get pv "$PV_NAME" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'; echo
 else
