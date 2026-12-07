@@ -821,13 +821,13 @@ kubectl get endpointslices -n lab-01 -l kubernetes.io/service-name=nginx
 kubectl logs -n lab-01 -l app=nginx --all-containers=true --tail=20
 
 # 2. Exec into one pod
-kubectl exec -it -n lab-01 $(kubectl get pod -n lab-01 -l app=nginx -o name | head -1) -- sh
-
-# Inside the container:
-# hostname; cat /etc/nginx/nginx.conf; exit
+#    (no -it here: an interactive shell would swallow the rest of a pasted block)
+kubectl exec -n lab-01 "$(kubectl get pod -n lab-01 -l app=nginx -o name | head -1)" -- \
+  sh -c 'hostname; head -5 /etc/nginx/nginx.conf'
 
 # 3. Port-forward to nginx
 kubectl port-forward -n lab-01 svc/nginx 8080:80 &
+sleep 2   # give the tunnel a moment to open
 curl -s http://localhost:8080 | head -5
 kill %1   # stop the port-forward
 ```
