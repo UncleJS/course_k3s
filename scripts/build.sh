@@ -11,8 +11,10 @@ no_args "$@"
 
 need_podman
 take_lock
-# A build killed with SIGKILL could not clean up after itself. The lock means no
-# other build for this prefix is running, so its working containers are leftovers.
+# A build killed with SIGKILL could not clean up after itself. Its podman build
+# may even still be running on its own (it does not hold the lock); it would
+# race this build for the same image tag, so its working containers are removed
+# too, which stops it.
 rm_working_containers
 
 # The Containerfile's LABEL line carries the main label; a JOB build gets its own
