@@ -306,8 +306,9 @@ If you want to use a different Ingress controller (NGINX, Istio, Contour), disab
 > **Explanation only: don't run this on the course node.** The lab below and the rest of this module need Traefik. Re-running the installer also upgrades k3s to whatever version it serves today, unless you pin `INSTALL_K3S_VERSION`.
 
 ```bash
-# On a NEW node only, pinned to the course version:
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -s - --disable=traefik
+# On a NEW node only, pinned to the course version. Refuses to run where k3s is installed.
+( if command -v k3s >/dev/null 2>&1; then echo "STOP: k3s is installed here. Use a fresh VM."; exit 1; fi
+  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -s - --disable=traefik )
 ```
 
 Or add to `/etc/rancher/k3s/config.yaml`:
