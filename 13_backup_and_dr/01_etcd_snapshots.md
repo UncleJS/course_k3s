@@ -521,6 +521,18 @@ sudo /usr/local/sbin/k3s-sqlite-backup.sh && sudo ls -lt /var/lib/rancher/k3s/ba
 
 Rocky/RHEL runs `/etc/cron.d` jobs through `cronie` (`sudo systemctl enable --now crond` if it is not running).
 
+With four runs a day and 7 days kept, the job holds about 28 database copies, which adds up on the 20 GB course disk. When you no longer want the scheduled backups (for example after Module 13), remove the job and its script. The block does nothing until you set `STOP_BACKUPS=yes`; it keeps the backups already taken, and the last line shows how to delete those too.
+
+```bash
+( STOP_BACKUPS=REPLACE_ME   # set to yes to remove the scheduled SQLite backup
+[ "$STOP_BACKUPS" = yes ] || { echo "Skipped: set STOP_BACKUPS=yes"; exit 0; }
+sudo rm -f /etc/cron.d/k3s-sqlite-backup /usr/local/sbin/k3s-sqlite-backup.sh
+sudo du -sh /var/lib/rancher/k3s/backups 2>/dev/null
+)
+# To delete the old backups as well:
+#   sudo sh -c 'rm -f /var/lib/rancher/k3s/backups/state-*.db /var/lib/rancher/k3s/backups/k3s-cred-*.tar.gz'
+```
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
