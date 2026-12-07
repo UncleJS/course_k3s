@@ -296,7 +296,9 @@ spec:
   renewBefore: 360h     # renew 15 days before expiry
 ```
 
-```bash
+**Explanation only:** these commands need the `example-com-tls` Certificate above, which needs a real domain. The [Lab](#lab) creates a certificate you can inspect the same way.
+
+```text
 # Watch certificate status
 kubectl get certificate
 kubectl describe certificate example-com-tls
@@ -424,14 +426,16 @@ spec:
 
 cert-manager automatically renews certificates before they expire. By default it renews when roughly one-third of the lifetime remains — about 30 days before expiry for a 90-day Let's Encrypt certificate (consistent with the `renewBefore` discussion above). No manual action required.
 
-```bash
+**Explanation only:** these commands work on the `myapp-cert` Certificate in `tls-demo` that the [Lab](#lab) creates; run them after the lab and before its cleanup. `cmctl` is a separate CLI that the course does not install.
+
+```text
 # Check certificate expiry
 kubectl get certificate -A
 # NAMESPACE   NAME        READY   SECRET      AGE
-# default     myapp-cert  True    myapp-tls   10d
+# tls-demo    myapp-cert  True    myapp-tls   10d
 
 # See detailed status including expiry
-kubectl describe certificate myapp-cert | grep -A5 "Renewal Time"
+kubectl describe certificate myapp-cert -n tls-demo | grep -A5 "Renewal Time"
 
 # Force an immediate renewal with the cert-manager CLI (preferred)
 cmctl renew myapp-cert -n tls-demo
@@ -447,7 +451,9 @@ kubectl delete secret myapp-tls -n tls-demo
 
 ## Troubleshooting Certificates
 
-```bash
+**Explanation only:** use these when the `myapp-cert` Certificate from the [Lab](#lab) does not become ready. Orders and Challenges exist only for Let's Encrypt (Path B).
+
+```text
 # Step 1: Check certificate status
 kubectl describe certificate myapp-cert -n tls-demo
 
