@@ -499,8 +499,8 @@ and can be copied into your team's incident management system.
 sudo systemctl status k3s
 sudo journalctl -u k3s -n 50
 
-# 3. Attempt a simple restart (if this is transient)
-sudo systemctl restart k3s
+# 3. Attempt a simple restart (if this is transient); skipped while k3s is running
+systemctl is-active --quiet k3s && echo "k3s is running: no restart needed" || sudo systemctl restart k3s
 sleep 30
 sudo /usr/local/bin/k3s kubectl get nodes
 
@@ -515,10 +515,12 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "PRAGMA integrity_check;"
 sudo ls -l /var/lib/rancher/k3s/backups/
 ```
 
-> **Step 6 replaces the cluster state** with the newest backup. It runs only if a backup file is found, so the database is never moved away without something to put back.
+> **Step 6 replaces the cluster state** with the newest backup: everything changed since then is lost. It does nothing until you set `CONFIRM=yes` in its first line, and it runs only if a backup file is found, so the database is never moved away without something to put back.
 
 ```bash
 # 6. Pick the newest backup, stop k3s, keep the corrupt copy, and restore the backup
+( CONFIRM=REPLACE_ME   # set to yes to replace the cluster state with the newest backup
+[ "$CONFIRM" = yes ] || { echo "Skipped: set CONFIRM=yes to restore"; exit 0; }
 BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/*.db 2>/dev/null' | head -1)
 if [ -z "$BACKUP" ]; then
   echo "no .db backup in /var/lib/rancher/k3s/backups: nothing changed (see Lesson 01 for tar archives)"
@@ -532,6 +534,7 @@ else
   # 7. Restart k3s
   sudo systemctl start k3s
 fi
+)
 # No state.db-wal / state.db-shm may be left from the old database (moved away above).
 # If you backed up the whole db/ directory with k3s stopped (tar), extract that
 # instead: it already holds a consistent state.db, state.db-wal and state.db-shm.

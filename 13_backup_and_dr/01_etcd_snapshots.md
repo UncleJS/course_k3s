@@ -458,9 +458,11 @@ sudo ls -l /var/lib/rancher/k3s/backups/
 
 > **This replaces the cluster state** with the backup's. Everything changed since the backup is lost. Run it on the server node.
 
-The block picks the newest `state-*.db` backup and stops before touching the database if none is found. To restore an Option 3 archive instead, stop k3s, move `server/db` aside and extract the archive with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server`.
+The block does nothing until you set `CONFIRM=yes` in its first line. It then picks the newest `state-*.db` backup and stops before touching the database if none is found. To restore an Option 3 archive instead, stop k3s, move `server/db` aside and extract the archive with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server`.
 
 ```bash
+( CONFIRM=REPLACE_ME   # set to yes to replace the cluster state with the newest backup
+[ "$CONFIRM" = yes ] || { echo "Skipped: set CONFIRM=yes to restore"; exit 0; }
 BACKUP=$(sudo sh -c 'ls -t /var/lib/rancher/k3s/backups/state-*.db 2>/dev/null' | head -1)
 if [ -z "$BACKUP" ]; then
   echo "no state-*.db backup found in /var/lib/rancher/k3s/backups: nothing changed"
@@ -469,7 +471,7 @@ else
   sudo systemctl stop k3s
   # Keep the current database files, then replace them with the backup
   sudo mkdir -p /var/lib/rancher/k3s/db-before-restore
-  sudo sh -c 'cp -a /var/lib/rancher/k3s/server/db/state.db* /var/lib/rancher/k3s/db-before-restore/' 
+  sudo sh -c 'cp -a /var/lib/rancher/k3s/server/db/state.db* /var/lib/rancher/k3s/db-before-restore/'
   sudo cp "$BACKUP" /var/lib/rancher/k3s/server/db/state.db
   # Remove the old write-ahead log files, or SQLite may replay them over the restored database
   sudo rm -f /var/lib/rancher/k3s/server/db/state.db-wal \
@@ -477,7 +479,7 @@ else
   sudo chown root:root /var/lib/rancher/k3s/server/db/state.db
   sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db
   sudo systemctl start k3s
-fi
+fi)
 ```
 
 Restoring on the same node keeps its current key, which is right unless you rotated the key after this backup was taken. On a new node, or after a rotation, stop k3s, extract the matching `k3s-cred-*.tar.gz` with `sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server` and put the backed-up `token` back before you start k3s.
