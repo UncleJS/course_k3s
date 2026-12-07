@@ -360,9 +360,11 @@ kubectl auth can-i --list \
 
 Beyond `can-i`, several tools help you audit the full permission surface of your cluster.
 
+**Explanation only:** the plugins below install through [krew](https://krew.sigs.k8s.io/), the kubectl plugin manager, which the course does not install. The examples also use a `production` namespace and a `ci-bot` ServiceAccount from your own cluster.
+
 ### rakkess — access matrix
 
-```bash
+```text
 # Install
 kubectl krew install access-matrix
 
@@ -377,7 +379,7 @@ kubectl access-matrix \
 
 ### rbac-lookup
 
-```bash
+```text
 # Install
 kubectl krew install rbac-lookup
 
