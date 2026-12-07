@@ -242,9 +242,10 @@ bridge fdb show dev flannel.1
 sudo ls /run/flannel/
 
 # Check for VXLAN tunnel traffic (should show UDP:8472 between nodes)
-# (needs tcpdump: sudo dnf install -y tcpdump; Ctrl-C to stop. NIC name from: ip -br addr)
+# (needs tcpdump: sudo dnf install -y tcpdump. NIC name from: ip -br addr)
+# On a single node no VXLAN traffic is expected: the capture just times out after 10 seconds.
 IFACE=$(ip route show default | awk '{print $5; exit}')
-sudo tcpdump -i "$IFACE" udp port 8472 -n -c 20
+sudo timeout 10 tcpdump -i "$IFACE" udp port 8472 -n -c 20 || true
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
