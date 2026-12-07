@@ -14,13 +14,13 @@
 #   7. IngressRoute (Traefik — replaces Caddy)
 #
 # Prerequisites:
-#   - cert-manager and the "letsencrypt-staging" ClusterIssuer from Module 07.
+#   - cert-manager and the "lab-ca" ClusterIssuer from Module 07.
 #     Without the cert-manager CRDs, `kubectl apply` rejects the Certificate
 #     at the end of this file ("no matches for kind Certificate").
-#     taskr.example.com is a placeholder: Let's Encrypt only issues for a real
-#     domain you control that resolves to this node. Change both host names,
-#     or the Certificate stays Pending (the app still works over plain HTTP
-#     inside the cluster).
+#     lab-ca is the course's private CA, so the Certificate is issued for
+#     taskr.example.com without public DNS (browsers warn unless you trust the
+#     lab CA). For a real domain, switch the issuer to a Let's Encrypt
+#     ClusterIssuer and change both host names.
 #   - The web container uses the public podinfo demo image as a stand-in for
 #     the Taskr app (port 9898, probes /healthz and /readyz). podinfo keeps
 #     its data in Redis (/cache API) and does not use PostgreSQL; the database
@@ -437,7 +437,7 @@ spec:
 # ════════════════════════════════════════════════
 # 7. IngressRoute (Traefik)
 #    Replaces: Compose service "proxy" (Caddy) + Caddyfile TLS config.
-#    Requires: cert-manager with the "letsencrypt-staging" ClusterIssuer
+#    Requires: cert-manager with the "lab-ca" ClusterIssuer
 #    See Module 07 for cert-manager setup.
 #
 #    External traffic flow:
@@ -481,7 +481,7 @@ spec:
   dnsNames:
     - taskr.example.com
   issuerRef:
-    name: letsencrypt-staging   # Module 07; switch to letsencrypt-prod once staging works
+    name: lab-ca   # Module 07 private CA; use a Let's Encrypt issuer for a real domain
     kind: ClusterIssuer
 
 ---

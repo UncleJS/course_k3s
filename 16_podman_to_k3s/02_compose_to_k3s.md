@@ -1092,10 +1092,9 @@ echo "=== kompose output ===" && ls /tmp/kompose-out/
 # Review the manifest before applying (open it in another terminal with
 # `less labs/compose-to-k3s.yaml`; a pager here would stop the paste).
 # Note two things in this file:
-# - It ends with a cert-manager Certificate that uses the
-#   "letsencrypt-staging" ClusterIssuer from Module 07. taskr.example.com is
-#   a placeholder: the Certificate stays Pending unless you change it to a
-#   real domain you control. The rest of the stack works without it.
+# - It ends with a cert-manager Certificate that uses the "lab-ca"
+#   ClusterIssuer from Module 07 (the course's private CA), so taskr-tls is
+#   issued for taskr.example.com without public DNS.
 # - The web container is the public podinfo demo image, standing in for
 #   your own taskr-web image.
 
