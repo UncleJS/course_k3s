@@ -449,7 +449,9 @@ ResourceQuotas and LimitRanges are the primary tools for constraining resource c
 
 A `ResourceQuota` limits the total resources that can be consumed within a namespace:
 
-```yaml
+```bash
+# Write quota.yaml in the current directory (removed in the cleanup at the end)
+cat > quota.yaml <<'EOF'
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -476,10 +478,9 @@ spec:
     # Service types (restrict expensive types)
     services.loadbalancers: "2"
     services.nodeports: "5"
-```
+EOF
 
-```bash
-# Apply quota to a namespace
+# Apply quota to a namespace (the production namespace was created earlier in this lesson)
 kubectl apply -f quota.yaml
 
 # Check quota usage
@@ -501,7 +502,9 @@ kubectl describe resourcequota production-quota -n production
 
 A `LimitRange` sets default and maximum resource limits for individual containers in a namespace. This is useful when you want to ensure no single container monopolizes resources:
 
-```yaml
+```bash
+# Write limitrange.yaml in the current directory, then apply it
+cat > limitrange.yaml <<'EOF'
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -533,9 +536,9 @@ spec:
       storage: "20Gi"   # Maximum PVC size
     min:
       storage: "1Gi"    # Minimum PVC size
-```
+EOF
+kubectl apply -f limitrange.yaml
 
-```bash
 # Check what limits are active in a namespace
 kubectl describe limitrange production-limits -n production
 ```
