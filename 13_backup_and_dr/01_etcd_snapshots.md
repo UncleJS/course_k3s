@@ -315,8 +315,10 @@ sequenceDiagram
 **Step 1 — Stop all k3s server nodes**
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # On EVERY server node (not just the leader):
 sudo systemctl stop k3s
+)
 ```
 
 **Step 2 — Restore on the first server node only**
@@ -324,13 +326,16 @@ sudo systemctl stop k3s
 Choose ONE: a local snapshot or an S3 snapshot. Replace the example snapshot name with yours (from `etcd-snapshot list`).
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # Local snapshot:
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
+)
 ```
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # S3 snapshot (k3s downloads it automatically):
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
@@ -341,6 +346,7 @@ sudo /usr/local/bin/k3s server \
   --etcd-s3-bucket=my-k3s-backups \
   --etcd-s3-access-key="$AWS_ACCESS_KEY_ID" \
   --etcd-s3-secret-key="$AWS_SECRET_ACCESS_KEY"
+)
 ```
 
 When the reset is done, k3s stops and logs a message like:
@@ -381,7 +387,7 @@ fi
 Agent nodes do not store etcd data. Simply restart them:
 
 ```bash
-sudo systemctl restart k3s-agent
+if systemctl cat k3s-agent >/dev/null 2>&1; then sudo systemctl restart k3s-agent; else echo "no k3s-agent on this host: run this on agent nodes only"; fi
 ```
 
 **Step 6 — Verify cluster health**

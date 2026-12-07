@@ -234,12 +234,14 @@ sudo /usr/local/bin/k3s etcd-snapshot ls --etcd-s3 --etcd-s3-bucket my-k3s-backu
 Perform this on **every** server node simultaneously (or in quick succession).
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 # Server node 1 (and 2, 3...)
 sudo systemctl stop k3s
 
 # Confirm the k3s server process is gone. containerd-shim processes for
 # running pods may remain: that is expected and does not block the restore.
 pgrep -a -x k3s-server || echo "k3s server stopped"
+)
 ```
 
 ### Phase 3 — Restore on the First Server Node
@@ -251,14 +253,17 @@ Choose ONE: a local snapshot or an S3 snapshot. Replace the example snapshot nam
 **Local snapshot:**
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=/var/lib/rancher/k3s/server/db/snapshots/etcd-snapshot-server1-1772344800
+)
 ```
 
 **S3 snapshot** (k3s downloads it):
 
 ```bash
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
 sudo /usr/local/bin/k3s server \
   --cluster-reset \
   --cluster-reset-restore-path=etcd-snapshot-server1-1772344800 \
@@ -269,6 +274,7 @@ sudo /usr/local/bin/k3s server \
   --etcd-s3-region=us-east-1 \
   --etcd-s3-access-key="${AWS_ACCESS_KEY_ID}" \
   --etcd-s3-secret-key="${AWS_SECRET_ACCESS_KEY}"
+)
 ```
 
 The command exits after logging a message like:
@@ -326,7 +332,7 @@ sudo /usr/local/bin/k3s kubectl get nodes
 
 ```bash
 # On each agent node:
-sudo systemctl restart k3s-agent
+if systemctl cat k3s-agent >/dev/null 2>&1; then sudo systemctl restart k3s-agent; else echo "no k3s-agent on this host: run this on agent nodes only"; fi
 ```
 
 Agents do not hold etcd data, so no data directory removal is needed.
@@ -553,7 +559,7 @@ Multi-node only: then restart the agents, on each agent node:
 
 ```bash
 # 8. Restart agents
-sudo systemctl restart k3s-agent
+if systemctl cat k3s-agent >/dev/null 2>&1; then sudo systemctl restart k3s-agent; else echo "no k3s-agent on this host: run this on agent nodes only"; fi
 ```
 
 ---
