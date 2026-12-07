@@ -164,16 +164,16 @@ kubectl get pods -A --field-selector=spec.nodeName=NODE
 kubectl describe node NAME | grep -A5 Conditions
 
 # k3s logs (on the node itself; use -f on its own to follow, Ctrl-C to stop)
-sudo journalctl -u k3s-agent -n 100 --no-pager
-sudo journalctl -u k3s -n 100 --no-pager
+sudo journalctl -u k3s-agent -n 100 --no-pager   # agent nodes
+sudo journalctl -u k3s -n 100 --no-pager         # server nodes
 
 # Node disk usage
 df -h
 sudo du -sh /var/lib/rancher/k3s/
 
 # Check kubelet status on node
-systemctl status k3s
-systemctl status k3s-agent
+systemctl status k3s --no-pager         # server nodes
+systemctl status k3s-agent --no-pager   # agent nodes
 
 # Check system resources on node
 free -h
@@ -331,10 +331,14 @@ done'
 # Rotate k3s certificates (k3s must be stopped while rotating). Full path: sudo's
 # secure_path on RHEL leaves out /usr/local/bin. The admin client cert changes too,
 # so re-copy the kubeconfig afterwards or kubectl gets x509 errors.
+# It stops k3s, so it does nothing until you set ROTATE_CERTS=yes.
+( ROTATE_CERTS=REPLACE_ME   # set to yes to stop k3s and rotate the leaf certs
+[ "$ROTATE_CERTS" = yes ] || { echo "Skipped: set ROTATE_CERTS=yes"; exit 0; }
 sudo systemctl stop k3s && \
-sudo /usr/local/bin/k3s certificate rotate && \
+sudo /usr/local/bin/k3s certificate rotate
 sudo systemctl start k3s && \
-sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config && sudo chown "$USER" ~/.kube/config
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
 
 # Check cert-manager certificates
 kubectl get certificates -A
