@@ -120,8 +120,8 @@ kubectl top pods -A --containers
 # Filter to a specific namespace
 kubectl top pods -n my-app
 
-# Watch mode (re-run every 3 seconds)
-watch -n3 kubectl top pods -A --sort-by=cpu
+# Watch mode (re-run every 3 seconds; Ctrl+C to stop). Run it on its own:
+# watch -n3 kubectl top pods -A --sort-by=cpu
 ```
 
 ### Metrics Server Troubleshooting
@@ -269,6 +269,8 @@ For HA clusters with embedded etcd:
 # k3s does not ship etcdctl and has no `k3s etcdctl` subcommand.
 # Install etcdctl yourself (from the etcd release tarball), then point it
 # at the k3s etcd client certs:
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
+command -v etcdctl >/dev/null || { echo "etcdctl not installed: skipped"; exit 0; }
 export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
 export ETCDCTL_CACERT=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt
 export ETCDCTL_CERT=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt
@@ -279,6 +281,7 @@ sudo -E etcdctl endpoint status --write-out=table
 
 # Check etcd I/O latency
 sudo -E etcdctl check perf
+)
 
 # etcd tuning via a k3s config drop-in:
 # /etc/rancher/k3s/config.yaml.d/50-etcd.yaml
@@ -454,15 +457,17 @@ CPU throttling occurs when a container's CPU usage exceeds its `limits.cpu`. Thr
 counted in the `cpu.throttled_time` cgroup metric.
 
 ```bash
-# Set these to your own values first (or export them once in your shell):
-POD="${POD:-REPLACE_ME}"
-[ "$POD" != REPLACE_ME ] || echo "set POD first"
+# Set these to your own values first:
+( POD="REPLACE_ME"; NAMESPACE="default"
+[ "$POD" != REPLACE_ME ] || { echo "set POD first"; exit 0; }
 
 # Check CPU throttling stats for a pod's containers (run on the node)
 # The systemd cgroup driver writes the pod UID with "_" instead of "-"
 # (e.g. kubepods-burstable-pod1234_abcd.slice), so convert it first
-POD_UID=$(kubectl get pod "${POD}" -o jsonpath='{.metadata.uid}' | tr - _)
+POD_UID=$(kubectl get pod "${POD}" -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}' | tr - _)
+[ -n "$POD_UID" ] || { echo "pod $POD not found in $NAMESPACE"; exit 0; }
 sudo find /sys/fs/cgroup -name "cpu.stat" -path "*${POD_UID}*" -exec grep -H throttled {} \;
+)
 
 # A simpler approach: check with cAdvisor metrics (if Prometheus installed)
 # container_cpu_cfs_throttled_seconds_total{namespace="my-app"}
@@ -554,8 +559,8 @@ spec:
 kubectl describe hpa my-api-hpa -n my-app
 kubectl get events -n my-app | grep HorizontalPodAutoscaler
 
-# Watch HPA status
-watch kubectl get hpa -n my-app
+# Watch HPA status (Ctrl+C to stop). Run it on its own:
+# watch kubectl get hpa -n my-app
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -648,19 +653,24 @@ go tool pprof http://localhost:6060/debug/pprof/heap
 ### Benchmarking Commands
 
 ```bash
-# Set these to your own values first (or export them once in your shell):
-TARGET_NODE_IP="${TARGET_NODE_IP:-REPLACE_ME}"
-[ "$TARGET_NODE_IP" != REPLACE_ME ] || echo "set TARGET_NODE_IP first"
-
 # API Server latency benchmark
 time kubectl get pods -A --request-timeout=60s
 
-# etcd performance check (etcdctl installed separately, ETCDCTL_* set as above)
-sudo -E etcdctl check perf --load=l   # l = large dataset
+# etcd performance check (embedded etcd and etcdctl only; same ETCDCTL_* as above)
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "etcd datastore only: skipped"; exit 0; }
+  command -v etcdctl >/dev/null || { echo "etcdctl not installed: skipped"; exit 0; }
+  export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+  export ETCDCTL_CACERT=/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt
+  export ETCDCTL_CERT=/var/lib/rancher/k3s/server/tls/etcd/server-client.crt
+  export ETCDCTL_KEY=/var/lib/rancher/k3s/server/tls/etcd/server-client.key
+  sudo -E etcdctl check perf --load=l )   # l = large dataset
 
-# Network bandwidth between nodes (requires iperf3)
-# On target node, run: iperf3 -s
-iperf3 -c "${TARGET_NODE_IP}" -t 30 -P 4
+# Network bandwidth between nodes (multi-node only; needs iperf3 on both nodes:
+# sudo dnf install -y iperf3, then run "iperf3 -s" on the target node)
+( TARGET_NODE_IP="REPLACE_ME"
+  [ "$TARGET_NODE_IP" != REPLACE_ME ] || { echo "Skipped: set TARGET_NODE_IP (multi-node only)"; exit 0; }
+  command -v iperf3 >/dev/null || sudo dnf install -y iperf3
+  iperf3 -c "${TARGET_NODE_IP}" -t 30 -P 4 )
 
 # Disk I/O benchmark (using fio). Writes a 1 GiB test file; check free space
 # first (df -h /var/lib/rancher) — the course node has a 20 GB disk.
@@ -673,7 +683,7 @@ sudo fio --name=seqwrite --rw=write --bs=1M --size=1G \
 sudo rm -f /var/lib/rancher/k3s/bench-test
 
 # DNS query benchmark
-kubectl run dns-bench --rm -it --restart=Never \
+kubectl run dns-bench --rm --attach --restart=Never \
   --image=nicolaka/netshoot:v0.17 \
   -- bash -c 'for i in $(seq 1 100); do
     dig +short kubernetes.default.svc.cluster.local @10.43.0.10 > /dev/null
