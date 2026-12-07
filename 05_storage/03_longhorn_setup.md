@@ -725,6 +725,7 @@ Finally, check that nothing is left. Longhorn's data stays on disk in `/var/lib/
 kubectl get ns longhorn-system 2>&1 | grep -q NotFound && echo "namespace gone"
 kubectl get crd | grep longhorn.io || echo "no Longhorn CRDs left"
 sudo du -sh /var/lib/longhorn 2>/dev/null   # leftover replica data, if any
+rm -f ~/longhornctl ~/longhornctl.sha256    # the preflight CLI from the Prerequisites
 # Only after the checks above, to free the disk space:
 # sudo rm -rf /var/lib/longhorn
 ```
