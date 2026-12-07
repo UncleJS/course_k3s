@@ -136,7 +136,8 @@ Each Kubernetes object (Pod, Service, Deployment, Secret, etc.) becomes one or m
 ```sql
 -- Run on your MySQL/MariaDB server as root
 CREATE DATABASE k3s CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'k3s'@'%' IDENTIFIED BY 'StrongPassword123!';
+-- Use a generated password (e.g. from: openssl rand -hex 16), never an example one
+CREATE USER 'k3s'@'%' IDENTIFIED BY 'REPLACE_ME';
 GRANT ALL PRIVILEGES ON k3s.* TO 'k3s'@'%';
 FLUSH PRIVILEGES;
 
@@ -156,10 +157,12 @@ DB_HOST="REPLACE_ME"   # the database server's IP or DNS name
 if [ "$DB_HOST" = REPLACE_ME ]; then
   echo "Set DB_HOST first"
 else
+  # Asks for the k3s user's password once (not stored, not in shell history)
+  read -rsp "k3s database password: " DB_PASS; echo
   # Test connection (expected: 1)
-  mysql -h "$DB_HOST" -u k3s -p'StrongPassword123!' k3s -e "SELECT 1"
+  mysql -h "$DB_HOST" -u k3s -p"$DB_PASS" k3s -e "SELECT 1"
   # Test that k3s user can create tables
-  mysql -h "$DB_HOST" -u k3s -p'StrongPassword123!' k3s \
+  mysql -h "$DB_HOST" -u k3s -p"$DB_PASS" k3s \
     -e "CREATE TABLE test (id INT); DROP TABLE test;"
 fi
 ```
@@ -172,7 +175,8 @@ fi
 
 ```sql
 -- Run as PostgreSQL superuser (postgres user)
-CREATE USER k3s WITH PASSWORD 'StrongPassword123!';
+-- Use a generated password (e.g. from: openssl rand -hex 16), never an example one
+CREATE USER k3s WITH PASSWORD 'REPLACE_ME';
 CREATE DATABASE k3s OWNER k3s;
 GRANT ALL PRIVILEGES ON DATABASE k3s TO k3s;
 
@@ -190,10 +194,12 @@ DB_HOST="REPLACE_ME"   # the database server's IP or DNS name
 if [ "$DB_HOST" = REPLACE_ME ]; then
   echo "Set DB_HOST first"
 else
+  # Asks for the k3s user's password once (not stored, not in shell history)
+  read -rsp "k3s database password: " PGPASSWORD; echo; export PGPASSWORD
   # Test connection (expected: 1)
-  psql 'postgres://k3s:StrongPassword123!@'"${DB_HOST}"':5432/k3s' -c "SELECT 1"
+  psql -h "$DB_HOST" -U k3s -d k3s -c "SELECT 1"
   # Test that k3s user can create tables
-  psql 'postgres://k3s:StrongPassword123!@'"${DB_HOST}"':5432/k3s' \
+  psql -h "$DB_HOST" -U k3s -d k3s \
     -c "CREATE TABLE test (id INT); DROP TABLE test;"
 fi
 ```
@@ -209,9 +215,11 @@ fi
 ```yaml
 # /etc/rancher/k3s/config.yaml (create before installing)
 # (mode 600 — contains database password)
+# Replace PASSWORD with the k3s user's password. A hex password (openssl rand
+# -hex 16) needs no escaping; other special characters must be URL-encoded.
 
 # MySQL / MariaDB
-datastore-endpoint: "mysql://k3s:StrongPassword123!@tcp(192.168.1.50:3306)/k3s"
+datastore-endpoint: "mysql://k3s:PASSWORD@tcp(192.168.1.50:3306)/k3s"
 tls-san:
   - "192.168.1.100"           # load balancer VIP
   - "k3s-api.example.com"     # DNS name for the API
@@ -233,7 +241,7 @@ curl -sfL https://get.k3s.io | sh -
 )
 
 # Verify the kine table was created
-mysql -h 192.168.1.50 -u k3s -p'StrongPassword123!' k3s -e "SHOW TABLES;"
+mysql -h 192.168.1.50 -u k3s -p k3s -e "SHOW TABLES;"   # asks for the password
 # +-------------------+
 # | Tables_in_k3s     |
 # +-------------------+
@@ -247,10 +255,10 @@ For PostgreSQL, the connection string format is:
 
 ```yaml
 # TLS disabled (dev/internal)
-datastore-endpoint: "postgres://k3s:StrongPassword123!@192.168.1.50:5432/k3s?sslmode=disable"
+datastore-endpoint: "postgres://k3s:PASSWORD@192.168.1.50:5432/k3s?sslmode=disable"
 
 # TLS enabled (verify CA)
-datastore-endpoint: "postgres://k3s:StrongPassword123!@192.168.1.50:5432/k3s?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca.crt"
+datastore-endpoint: "postgres://k3s:PASSWORD@192.168.1.50:5432/k3s?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca.crt"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -275,7 +283,7 @@ graph LR
 
 ```yaml
 # /etc/rancher/k3s/config.yaml on server-02 and server-03
-datastore-endpoint: "mysql://k3s:StrongPassword123!@tcp(192.168.1.50:3306)/k3s"
+datastore-endpoint: "mysql://k3s:PASSWORD@tcp(192.168.1.50:3306)/k3s"
 token: "K10abc123::server:def456..."     # must match server-01
 tls-san:
   - "192.168.1.100"
