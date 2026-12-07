@@ -520,7 +520,7 @@ allowVolumeExpansion: true       # ← Longhorn supports volume expansion!
 # Via UI: Volume → Create Snapshot
 # Via kubectl, for the longhorn-data PVC above. The Longhorn volume is named
 # after the PV, and Longhorn only snapshots an attached volume, so a small pod
-# mounts it first (deleted in Lab Cleanup).
+# mounts it first (deleted in Step 1 of "Uninstalling Longhorn").
 (
 VOL="$(kubectl get pvc longhorn-data -o jsonpath='{.spec.volumeName}')"
 [ -n "$VOL" ] || { echo "PVC longhorn-data not found or not bound: create it first"; exit 1; }
@@ -661,12 +661,21 @@ kubectl get pvc -A -o json \
   | jq -r '.items[] | select((.spec.storageClassName // "") | startswith("longhorn")) | "\(.metadata.namespace) \(.metadata.name)"'
 ```
 
-Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pod longhorn-data-user --ignore-not-found` and `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
+Delete the pods/Deployments that mount those PVCs, then the PVCs themselves. The block below does this for the objects of this lesson (delete your own first if the list showed more), waits until no Longhorn volumes are left, and only then sets the flag:
 
 ```bash
-kubectl get volumes.longhorn.io -n longhorn-system   # expect: No resources found
+(
+kubectl delete snapshots.longhorn.io my-snapshot -n longhorn-system --ignore-not-found
+kubectl delete pod longhorn-data-user --ignore-not-found
+kubectl delete pvc longhorn-data --ignore-not-found
+rm -f pvc-longhorn.yaml
+# Longhorn detaches and deletes the volumes in the background
+timeout 300 sh -c 'while kubectl get volumes.longhorn.io -n longhorn-system --no-headers 2>/dev/null | grep -q .; do sleep 5; done' \
+  || { echo "Longhorn volumes are left: delete what still uses them, then run this block again"; kubectl get volumes.longhorn.io -n longhorn-system; exit 1; }
+echo "No Longhorn volumes left"
 kubectl -n longhorn-system patch settings.longhorn.io deleting-confirmation-flag \
   --type merge -p '{"value":"true"}'
+)
 ```
 
 Step 2: remove Longhorn. **Choose ONE**, matching how you installed it.
