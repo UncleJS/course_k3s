@@ -300,9 +300,9 @@ persistence:
   defaultClass: false            # keep local-path as the only default StorageClass
   defaultClassReplicaCount: 1    # replicas for the 'longhorn' StorageClass
 defaultSettings:
-  defaultReplicaCount:           # replicas for volumes created in the Longhorn UI
-    v1: "1"
-    v2: "1"
+  # Replicas for volumes created in the Longhorn UI. Since Longhorn 1.10 this is
+  # a JSON string with one value per data engine (chart default: v1 and v2 = 3).
+  defaultReplicaCount: '{"v1":"1","v2":"1"}'
 EOF
 
 helm repo add longhorn https://charts.longhorn.io
@@ -362,9 +362,7 @@ spec:
       defaultClass: false          # keep local-path as the only default StorageClass
       defaultClassReplicaCount: 1  # single node; use 3 on a 3+ node cluster
     defaultSettings:
-      defaultReplicaCount:
-        v1: "1"
-        v2: "1"
+      defaultReplicaCount: '{"v1":"1","v2":"1"}'   # JSON string, one value per data engine
 EOF
 
 # The helm-install job runs first, then the Longhorn pods start
