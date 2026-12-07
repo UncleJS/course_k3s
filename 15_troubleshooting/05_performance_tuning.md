@@ -197,67 +197,133 @@ Traefik processes all ingress traffic and can become a bottleneck under high req
 kubectl top pods -n kube-system -l app.kubernetes.io/name=traefik
 ```
 
-To scale Traefik, set the replica count in its `HelmChartConfig`. A plain `kubectl scale deployment traefik` does not last: the k3s Helm controller resets it on the next chart run. There is only one `HelmChartConfig` named `traefik`, and applying a new one replaces its `valuesContent`, so the block below keeps the values you already have (Module 07's access logs, dashboard and resource limits, or Module 08's metrics) and only adds `deployment.replicas`. It saves the old values to `~/traefik-values-before-15-05.yaml` for the revert block. It does nothing until you set `SCALE_TRAEFIK=yes` in its first line.
+To scale Traefik, set the replica count in its `HelmChartConfig`. A plain `kubectl scale deployment traefik` does not last: the k3s Helm controller resets it on the next chart run. Module 07 (and Module 08) keep the one `traefik` HelmChartConfig in `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`, and k3s re-applies that file whenever it starts, so the change goes into that file too. The block below keeps every setting already in the file (Module 07's access logs, dashboard and resource limits, or Module 08's metrics) and only adds `deployment.replicas`. If the file does not exist yet, it starts from Module 07's settings. It saves the file as it was to `~/traefik-config-before-15-05.yaml` for the undo block, and does nothing until you set `SCALE_TRAEFIK=yes` in its first line.
 
 ```bash
-( SCALE_TRAEFIK=REPLACE_ME   # set to yes to run 3 Traefik replicas (undo with the next block)
+( SCALE_TRAEFIK=REPLACE_ME   # set to yes to run 3 Traefik replicas (undo with the block below)
 [ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
-# Save the current values once (empty file = no HelmChartConfig yet)
-[ -f ~/traefik-values-before-15-05.yaml ] || \
-  kubectl -n kube-system get helmchartconfig traefik -o jsonpath='{.spec.valuesContent}' \
-    > ~/traefik-values-before-15-05.yaml 2>/dev/null || true
-if grep -q '^deployment:' ~/traefik-values-before-15-05.yaml; then
-  echo "your HelmChartConfig already has a deployment: key: add replicas: 3 under it by hand"; exit 0
+TCFG=/var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+# Save the file as it is now, once (an empty copy means there was no file)
+[ -f ~/traefik-config-before-15-05.yaml ] || \
+  { sudo cat "$TCFG" 2>/dev/null || true; } > ~/traefik-config-before-15-05.yaml
+if sudo grep -q '^    deployment:' "$TCFG" 2>/dev/null; then
+  echo "$TCFG already has a deployment: key: add replicas: 3 under it by hand"; exit 0
 fi
-if [ -s ~/traefik-values-before-15-05.yaml ]; then
-  { cat ~/traefik-values-before-15-05.yaml; echo; } > traefik-values-scaled.txt   # echo: saved values lack a final newline
+if [ -s ~/traefik-config-before-15-05.yaml ]; then
+  # valuesContent is the last key in the file, so new values go at the end.
+  # sed adds a final newline if the file lacks one.
+  sed -e '$a\' ~/traefik-config-before-15-05.yaml > traefik-scaled.yaml
 else
-  # No HelmChartConfig yet: start from the Module 07 settings
-  cat > traefik-values-scaled.txt <<'EOF'
-logs:
-  access:
-    enabled: true
-ingressRoute:
-  dashboard:
-    enabled: true
-resources:
-  requests:
-    cpu: 100m
-    memory: 50Mi
-  limits:
-    cpu: 300m
-    memory: 150Mi
+  # No file yet: start from the Module 07 settings
+  cat > traefik-scaled.yaml <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    # Enable access logs
+    logs:
+      access:
+        enabled: true
+
+    # Create the dashboard IngressRoute (on the internal "traefik" entrypoint)
+    ingressRoute:
+      dashboard:
+        enabled: true
+
+    # Optional: force an HTTP→HTTPS redirect on the web entrypoint.
+    # Left commented out: with it on, every plain-HTTP test in the labs
+    # (and in later modules) gets a 301 with an empty body instead of the app.
+    # Turn it on only after you have working certificates.
+    # ports:
+    #   web:
+    #     http:
+    #       redirections:
+    #         entryPoint:
+    #           to: websecure
+    #           scheme: https
+    #           permanent: true
+
+    # Set resource limits
+    resources:
+      requests:
+        cpu: 100m
+        memory: 50Mi
+      limits:
+        cpu: 300m
+        memory: 150Mi
 EOF
 fi
 # The one new setting (each replica keeps the small Module 07 requests,
 # which matters on the 4 GB course node)
-printf 'deployment:\n  replicas: 3\n' >> traefik-values-scaled.txt
-{ printf 'apiVersion: helm.cattle.io/v1\nkind: HelmChartConfig\nmetadata:\n  name: traefik\n  namespace: kube-system\nspec:\n  valuesContent: |-\n'
-  sed 's/^/    /' traefik-values-scaled.txt; } > traefik-scaled.yaml
-kubectl apply -f traefik-scaled.yaml
+printf '\n    # Added in Module 15, Lesson 05\n    deployment:\n      replicas: 3\n' >> traefik-scaled.yaml
+sudo tee "$TCFG" < traefik-scaled.yaml >/dev/null
+rm -f traefik-scaled.yaml
 )
 ```
 
-Check that three replicas come up (the Helm controller needs a minute to run):
+Check that three replicas come up (k3s applies the file within seconds, then the Helm controller needs a minute to run):
 
 ```bash
 sleep 60
 kubectl -n kube-system get deploy traefik
 ```
 
-Undo: put back the values you had before (or remove the `HelmChartConfig` if there was none):
+Undo: write the file back as it was before the block above. If there was no saved copy, the block writes Module 07's original settings.
 
 ```bash
 ( SCALE_TRAEFIK=REPLACE_ME   # set to yes to undo the scaling above
 [ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
-[ -f ~/traefik-values-before-15-05.yaml ] || { echo "nothing to undo"; exit 0; }
-if [ -s ~/traefik-values-before-15-05.yaml ]; then
-  { printf 'apiVersion: helm.cattle.io/v1\nkind: HelmChartConfig\nmetadata:\n  name: traefik\n  namespace: kube-system\nspec:\n  valuesContent: |-\n'
-    sed 's/^/    /' ~/traefik-values-before-15-05.yaml; } | kubectl apply -f -
+TCFG=/var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+if [ -s ~/traefik-config-before-15-05.yaml ]; then
+  sudo tee "$TCFG" < ~/traefik-config-before-15-05.yaml >/dev/null
 else
-  kubectl -n kube-system delete helmchartconfig traefik --ignore-not-found
+  sudo tee "$TCFG" >/dev/null <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    # Enable access logs
+    logs:
+      access:
+        enabled: true
+
+    # Create the dashboard IngressRoute (on the internal "traefik" entrypoint)
+    ingressRoute:
+      dashboard:
+        enabled: true
+
+    # Optional: force an HTTP→HTTPS redirect on the web entrypoint.
+    # Left commented out: with it on, every plain-HTTP test in the labs
+    # (and in later modules) gets a 301 with an empty body instead of the app.
+    # Turn it on only after you have working certificates.
+    # ports:
+    #   web:
+    #     http:
+    #       redirections:
+    #         entryPoint:
+    #           to: websecure
+    #           scheme: https
+    #           permanent: true
+
+    # Set resource limits
+    resources:
+      requests:
+        cpu: 100m
+        memory: 50Mi
+      limits:
+        cpu: 300m
+        memory: 150Mi
+EOF
 fi
-rm -f ~/traefik-values-before-15-05.yaml traefik-values-scaled.txt traefik-scaled.yaml
+rm -f ~/traefik-config-before-15-05.yaml
+sleep 15
+kubectl rollout status deploy/traefik -n kube-system --timeout=180s
 )
 ```
 
