@@ -655,9 +655,9 @@ fi
 
 Remove unneeded services: **choose ONE** block for your distribution.
 
-Ubuntu/Debian (choose ONE):
+Ubuntu/Debian (choose ONE). **Explanation only** on the course VM, which is Rocky/RHEL:
 
-```bash
+```text
 sudo systemctl disable --now avahi-daemon 2>/dev/null || true
 sudo systemctl disable --now cups 2>/dev/null || true
 sudo systemctl disable --now bluetooth 2>/dev/null || true
