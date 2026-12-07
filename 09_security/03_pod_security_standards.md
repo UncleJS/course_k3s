@@ -377,7 +377,11 @@ kubectl label namespace my-app \
   pod-security.kubernetes.io/enforce=restricted --overwrite
 ```
 
-> **Before later modules:** `enforce=restricted` rejects most ordinary pods in `my-app`. Set it back when you are done: `kubectl label namespace my-app pod-security.kubernetes.io/enforce=baseline --overwrite`.
+> **Before later modules:** `enforce=restricted` rejects most ordinary pods in `my-app` (Module 14 reuses it). Set it back when you are done:
+
+```bash
+kubectl label namespace my-app pod-security.kubernetes.io/enforce=baseline --overwrite
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
