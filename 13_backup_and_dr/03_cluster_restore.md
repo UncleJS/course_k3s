@@ -1097,10 +1097,10 @@ kubectl get pods -A | grep -v Running
 
 ### Freeing the Node After Module 13
 
-Velero, its node-agent and SeaweedFS keep using memory and the 5Gi SeaweedFS volume after this module, and no later module needs them. When you have finished Module 13, remove them together with the `my-app` demo namespace. This also deletes every Velero backup stored in SeaweedFS, so the block does nothing until you set `REMOVE_VELERO=yes` in its first line. The k3s SQLite backups from Lesson 01 are not touched.
+Velero, its node-agent and SeaweedFS keep using memory and the 5Gi SeaweedFS volume after this module, and no later module needs them. When you have finished Module 13, remove them. Keep the small `my-app` demo namespace: the examples in Modules 14 and 15 use `my-app` and `my-api`. This also deletes every Velero backup stored in SeaweedFS, so the block does nothing until you set `REMOVE_VELERO=yes` in its first line. The k3s SQLite backups from Lesson 01 are not touched.
 
 ```bash
-( REMOVE_VELERO=REPLACE_ME   # set to yes to remove Velero, SeaweedFS and the my-app demo
+( REMOVE_VELERO=REPLACE_ME   # set to yes to remove Velero and SeaweedFS
 [ "$REMOVE_VELERO" = yes ] || { echo "Skipped: set REMOVE_VELERO=yes"; exit 0; }
 if helm status velero -n velero >/dev/null 2>&1; then
   helm uninstall velero -n velero --wait
@@ -1110,7 +1110,7 @@ if command -v velero >/dev/null; then
 else
   kubectl delete namespace velero --ignore-not-found
 fi
-kubectl delete namespace seaweedfs my-app my-app-restored --ignore-not-found
+kubectl delete namespace seaweedfs my-app-restored --ignore-not-found
 rm -f /tmp/velero-credentials
 free -m
 )
