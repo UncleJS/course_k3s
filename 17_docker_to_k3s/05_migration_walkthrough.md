@@ -51,6 +51,8 @@
 
 ## Overview
 
+> **Where Docker runs:** never install Docker CE on the course node. Run `docker buildx` and other Docker-host commands on a separate Docker host; on the course node use `podman-docker` (`sudo dnf install -y podman-docker`). See [Lesson 01](01_mental_model_shift.md#overview).
+
 This lesson walks through a complete, realistic migration from a Docker-based workload to k3s. We follow a structured seven-phase process that minimises downtime and allows rollback at every step. The Docker-specific sections cover: Docker volume path migration, the `docker buildx push` workflow, Kompose conversion of Docker Compose files, and a bonus section on migrating from Docker Swarm.
 
 ```mermaid
