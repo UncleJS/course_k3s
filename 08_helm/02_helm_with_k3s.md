@@ -179,9 +179,11 @@ spec:
 
 ### Watching the Installation
 
-```bash
+**Explanation only:** these commands follow a `HelmChart` named `my-podinfo` like the one above, which this lesson does not apply. The [Lab](#lab) runs the same steps for its own `HelmChart`.
+
+```text
 # Wait for the Job created by the controller to finish
-sleep 10
+kubectl wait --for=create job/helm-install-my-podinfo -n kube-system --timeout=60s
 kubectl wait --for=condition=complete job/helm-install-my-podinfo -n kube-system --timeout=300s
 
 # Show the Job's log (use -f instead of --tail on its own to follow it live)
@@ -193,9 +195,9 @@ kubectl get all -n web
 
 ### Updating a HelmChart
 
-Just edit the `HelmChart` resource and apply. The controller detects the diff and runs `helm upgrade`:
+Just edit the `HelmChart` resource and apply. The controller detects the diff and runs `helm upgrade`. **Explanation only:** `kubectl edit` opens an interactive editor; in a script, change the file and `kubectl apply` it again instead.
 
-```bash
+```text
 kubectl edit helmchart my-podinfo -n kube-system
 # Change version or valuesContent — controller upgrades automatically
 ```
