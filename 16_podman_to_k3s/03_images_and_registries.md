@@ -1128,7 +1128,11 @@ if sudo grep -q '^# module16-lab:' "$REG" 2>/dev/null; then
 else
   echo "registries.yaml was not written by this lab: left as it is"
 fi
-# The lab's scratch files (/tmp/hello-k3s holds the cosign key pair)
+# The lab's images in Podman, then its scratch files (/tmp/hello-k3s holds the
+# cosign key pair). Leave /tmp/hello-k3s first: Part 3 cd'd into it.
+buildah manifest rm localhost:${REGISTRY_PORT}/hello-k3s:multiarch 2>/dev/null || true
+podman rmi -f localhost:${REGISTRY_PORT}/hello-k3s:1.0.0 2>/dev/null || true
+cd ~
 rm -rf /tmp/hello-k3s /tmp/hello-k3s.tar /tmp/local-registry.yaml
 ```
 
