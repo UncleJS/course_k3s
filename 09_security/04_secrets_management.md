@@ -354,9 +354,9 @@ On a multi-server (HA) cluster, rotation must be coordinated across all servers;
 
 The raw Kubernetes flag still exists, and is useful if you need a provider k3s does not manage (for example `kms`). For `aescbc` or `secretbox`, prefer the built-in option above: k3s supports both through `secrets-encryption-provider`. Do not combine the two.
 
-> **Explanation only: don't run this block if you used the built-in option above.** It writes a second, separate encryption config with a new key. Adding it on top of `secrets-encryption: true` gives the API server two competing encryption setups, and Secrets that were encrypted with one key may become unreadable. Try it only on a throwaway cluster that never had `secrets-encryption` turned on.
+> **Explanation only: don't run this block if you used the built-in option above.** It writes a second, separate encryption config with a new key. Adding it on top of `secrets-encryption: true` gives the API server two competing encryption setups, and Secrets that were encrypted with one key may become unreadable. Try it only on a throwaway cluster that never had `secrets-encryption` turned on. The block is shown as text so that pasting the lesson in order can't run it.
 
-```bash
+```text
 # Create the encryption configuration file
 sudo mkdir -p /etc/k3s
 sudo tee /etc/k3s/encryption-config.yaml <<EOF
