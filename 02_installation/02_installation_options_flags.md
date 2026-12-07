@@ -513,12 +513,15 @@ tls-san:
 If you forget to add a SAN and need to add it later:
 
 ```bash
+(
+NEW_SAN=REPLACE_ME   # the IP or DNS name to add, e.g. k3s.example.com
+[ "$NEW_SAN" != REPLACE_ME ] || { echo "Skipped: set NEW_SAN first"; exit 0; }
 # 1. Add the new SAN in a drop-in file (tls-san+ appends to the SANs in config.yaml;
 #    appending a second tls-san: key to config.yaml would be a duplicate YAML key)
 sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-sudo tee /etc/rancher/k3s/config.yaml.d/50-extra-tls-san.yaml <<'EOF'
+sudo tee /etc/rancher/k3s/config.yaml.d/50-extra-tls-san.yaml <<EOF
 tls-san+:
-  - "new-ip-or-hostname.example.com"
+  - "${NEW_SAN}"
 EOF
 
 # 2. Stop k3s, then rotate (rotation requires the service stopped)
@@ -530,6 +533,7 @@ sudo systemctl start k3s
 
 # 4. Copy the new kubeconfig
 sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+)
 ```
 
 ### cluster-domain
