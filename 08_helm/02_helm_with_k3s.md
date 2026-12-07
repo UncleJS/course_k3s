@@ -800,8 +800,8 @@ This lab deploys an application using all three methods (Helm CLI, HelmChart CRD
 helm repo add podinfo https://stefanprodan.github.io/podinfo
 helm repo update
 
-# Install podinfo with custom values
-helm install helm-demo podinfo/podinfo \
+# Install podinfo with custom values (upgrade --install: safe to run again)
+helm upgrade --install helm-demo podinfo/podinfo \
   --namespace helm-demo \
   --create-namespace \
   --set replicaCount=1 \
@@ -843,7 +843,7 @@ EOF
 
 # Wait for the install Job to finish (no -w watch, so the rest of the paste still runs).
 # The controller needs a few seconds to create the Job first.
-sleep 10
+kubectl wait --for=create job/helm-install-crd-demo-podinfo -n kube-system --timeout=60s
 kubectl wait --for=condition=complete job/helm-install-crd-demo-podinfo \
   -n kube-system --timeout=180s
 kubectl get all -n crd-demo
@@ -869,8 +869,10 @@ spec:
       type: NodePort
 EOF
 
-# k3s picks this up automatically — no kubectl needed
-sleep 10
+# k3s picks this up automatically — no kubectl apply needed; just wait for its Job
+kubectl wait --for=create job/helm-install-manifest-demo-podinfo -n kube-system --timeout=60s
+kubectl wait --for=condition=complete job/helm-install-manifest-demo-podinfo \
+  -n kube-system --timeout=180s
 kubectl get all -n manifest-demo
 
 # ── Modify via server/manifests ─────────────────────────────────────
@@ -879,12 +881,14 @@ sudo sed -i 's/replicaCount: 1/replicaCount: 2/' \
 # Controller detects the file change and runs helm upgrade
 
 # ── Cleanup ─────────────────────────────────────────────────────────
-helm uninstall helm-demo -n helm-demo
-kubectl delete helmchart crd-demo-podinfo -n kube-system
+helm uninstall helm-demo -n helm-demo --ignore-not-found
+kubectl delete helmchart crd-demo-podinfo -n kube-system --ignore-not-found
 # Deleting the file does not remove anything, so also delete the HelmChart.
 # The controller then uninstalls the release (helm uninstall would be undone).
-sudo rm /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml
-kubectl delete helmchart manifest-demo-podinfo -n kube-system
+sudo rm -f /var/lib/rancher/k3s/server/manifests/manifest-demo.yaml
+kubectl delete helmchart manifest-demo-podinfo -n kube-system --ignore-not-found
+# Then remove the namespaces the lesson and the lab created
+kubectl delete namespace helm-demo crd-demo manifest-demo bootstrap-demo --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
