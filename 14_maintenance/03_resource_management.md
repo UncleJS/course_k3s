@@ -559,20 +559,24 @@ If you hit SQLite performance limits, migrate to embedded etcd. k3s converts an 
 
 > **Warning — one-way change.** After the migration the server runs embedded etcd and cannot go back to SQLite without restoring a backup. On a 4 GB course node etcd also uses more RAM and disk I/O. The block backs up the SQLite datastore first.
 
+**Own VM only, not the course node.** The rest of the course (the Lesson 01 rollback, the Module 13 SQLite backups) expects SQLite. The block runs only if you set `MIGRATE=yes`.
+
 ```bash
-# 1. Back up the SQLite datastore (Module 13, Lesson 01)
-sudo systemctl stop k3s
-if sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-etcd-$(date +%Y%m%d-%H%M)" &&
-   sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-etcd; then
-  # 2. Turn on embedded etcd (only once the backup succeeded)
-  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-  echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
-else
-  echo "BACKUP FAILED: not migrating, starting k3s unchanged"
-fi
-sudo systemctl start k3s
-# k3s migrates the SQLite data into embedded etcd on startup
-kubectl wait --for=condition=Ready nodes --all --timeout=300s
+( MIGRATE=REPLACE_ME   # set to yes only on a node you can rebuild
+  [ "$MIGRATE" = yes ] || { echo "Skipped: the course node stays on SQLite"; exit 0; }
+  # 1. Back up the SQLite datastore (Module 13, Lesson 01)
+  sudo systemctl stop k3s
+  if sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-etcd-$(date +%Y%m%d-%H%M%S)" &&
+     sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-etcd; then
+    # 2. Turn on embedded etcd (only once the backup succeeded)
+    sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+    echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
+  else
+    echo "BACKUP FAILED: not migrating, starting k3s unchanged"
+  fi
+  sudo systemctl start k3s
+  # k3s migrates the SQLite data into embedded etcd on startup
+  kubectl wait --for=condition=Ready nodes --all --timeout=300s )
 ```
 
 ### k3s Memory Optimisation Flags
