@@ -211,7 +211,7 @@ sequenceDiagram
 The install steps (Steps 3 to 6) need a host **where k3s is not installed**. Your course VM already runs k3s from Lessons 01 and 02, so pick one:
 
 1. **A second, fresh VM** (recommended): Rocky/RHEL 10, 2 vCPU, 2 GB RAM or more. Run Step 1 on the course VM (or any online machine) and copy the bundle over.
-2. **The course VM, after [Lesson 04](04_uninstall_and_cleanup.md)** has uninstalled k3s. Then this VM plays both roles: it is the "online machine" in Step 1, and from Step 3 on it installs only from the bundle. Skip Step 2.
+2. **The course VM, with k3s uninstalled**: run the uninstall in [Lesson 04](04_uninstall_and_cleanup.md), but **not** the reinstall at the end of that lesson (or run `sudo /usr/local/bin/k3s-uninstall.sh` now if you already reinstalled). Then this VM plays both roles: it is the "online machine" in Step 1, and from Step 3 on it installs only from the bundle. Skip Step 2.
 3. **Read only**: Step 1 is safe to run anywhere (it only downloads files into your home directory), but stop before Step 3.
 
 The install block in Step 5 refuses to run where k3s is already installed, so a whole-block paste cannot replace your working cluster.
