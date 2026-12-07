@@ -757,7 +757,9 @@ An install upgraded from an old Velero that still has `--uploader-type=restic` m
 because Velero 1.17+ rejects that value. Edit the argument on the Deployment:
 
 ```bash
-kubectl edit deploy velero -n velero
+# Only on an install that shows --uploader-type=restic. kubectl edit opens an
+# editor, so run it on its own:
+#   kubectl edit deploy velero -n velero
 # change  - --uploader-type=restic  to  - --uploader-type=kopia
 ```
 
@@ -1131,9 +1133,9 @@ kubectl get backup my-app-backup -n velero -w
 ```bash
 # List what Velero wrote to the bucket (using the AWS CLI against SeaweedFS)
 # (uses the s3-client Secret created in the SeaweedFS section)
-kubectl run s3-ls --rm -it --restart=Never -n seaweedfs \
+kubectl run s3-ls --rm --attach --restart=Never -n seaweedfs \
   --image=amazon/aws-cli:2.43.3 \
-  --overrides='{"spec":{"containers":[{"name":"s3-ls","image":"amazon/aws-cli:2.43.3","stdin":true,"tty":true,"envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
+  --overrides='{"spec":{"containers":[{"name":"s3-ls","image":"amazon/aws-cli:2.43.3","envFrom":[{"secretRef":{"name":"s3-client"}}]}]}}' \
   --command -- aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 \
     s3 ls s3://velero-backups/prod-cluster/backups/my-app-backup/
 
@@ -1248,7 +1250,8 @@ deletion without overwriting a running namespace.
 
 ```bash
 # Restore my-app into my-app-restored (new namespace, must not exist yet)
-velero restore create ns-migration \
+kubectl delete namespace my-app-restored --ignore-not-found --wait=true
+velero restore create "ns-migration-$(date +%Y%m%d-%H%M%S)" \
   --from-backup my-app-backup \
   --namespace-mappings my-app:my-app-restored --wait
 
@@ -1423,7 +1426,7 @@ elif [ ! -s /tmp/velero-credentials ]; then
   echo "/tmp/velero-credentials is missing: copy it from your main cluster first"
 else
 mkdir -p ~/.kube
-sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/drill.yaml
+(umask 077; sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/drill.yaml)
 chmod 600 ~/.kube/drill.yaml
 export KUBECONFIG=~/.kube/drill.yaml
 kubectl config current-context   # must be the drill cluster
