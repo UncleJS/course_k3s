@@ -602,8 +602,9 @@ If you are managing an older k3s cluster that was using PSP (k3s < 1.25) and you
 ### Step 1 — Audit your existing PSPs
 
 ```bash
-# List all PSPs and their usage
-kubectl get psp
+# List all PSPs and their usage. Only on an old (< 1.25) cluster: on the course
+# cluster (v1.37) the API is gone and this fails with "doesn't have a resource type"
+# kubectl get psp
 
 # Find which service accounts use each PSP via RBAC
 kubectl get clusterrolebindings,rolebindings -A \
