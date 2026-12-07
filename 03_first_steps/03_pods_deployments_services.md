@@ -624,8 +624,8 @@ kubectl apply -f service.yaml
 kubectl get endpointslices -l kubernetes.io/service-name=my-app
 
 # Test from within the cluster
-kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
-  wget -qO- http://my-app
+kubectl run --rm --attach test --image=busybox:1.38 --restart=Never -- \
+  wget -qO- -T 5 http://my-app
 
 # Test NodePort from outside (run on the node; from another machine use the node's IP)
 NODE_IP=$(hostname -I | awk '{print $1}')
