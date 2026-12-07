@@ -225,7 +225,8 @@ If you installed k3s with `--disable-network-policy` and want policy back, reins
 **Canal (choose ONE CNI).** The sections [Switching to Canal](#switching-to-canal-for-calicos-richer-policy-model) and [Switching to Calico](#switching-to-calico-for-advanced-policy-or-ebpf) below show the same choice in more detail.
 
 ```bash
-# Refuses to run where k3s is already installed (your course node): fresh VM only
+# Refuses to run where k3s is already installed (your course node): fresh VM only.
+# If a step after the installer failed on the fresh VM, re-run only the steps after it.
 ( if command -v k3s >/dev/null 2>&1; then echo "STOP: k3s is installed here. Use a fresh VM."; exit 1; fi
 # Install k3s WITHOUT the default Flannel CNI and its policy controller
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -s - \
@@ -695,7 +696,8 @@ Canal combines Flannel's networking with Calico's policy engine. Note this is **
 **Canal (choose ONE CNI: Canal or Calico, not both).**
 
 ```bash
-# Refuses to run where k3s is already installed (your course node): fresh VM only
+# Refuses to run where k3s is already installed (your course node): fresh VM only.
+# If a step after the installer failed on the fresh VM, re-run only the steps after it.
 ( if command -v k3s >/dev/null 2>&1; then echo "STOP: k3s is installed here. Use a fresh VM."; exit 1; fi
 # Install k3s WITHOUT the default Flannel CNI
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -s - \
@@ -719,7 +721,8 @@ kubectl get pods -n kube-system -l k8s-app=canal )
 **Calico (choose ONE CNI: Canal or Calico, not both).**
 
 ```bash
-# Refuses to run where k3s is already installed (your course node): fresh VM only
+# Refuses to run where k3s is already installed (your course node): fresh VM only.
+# If a step after the installer failed on the fresh VM, re-run only the steps after it.
 ( if command -v k3s >/dev/null 2>&1; then echo "STOP: k3s is installed here. Use a fresh VM."; exit 1; fi
 # Install k3s without Flannel
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -s - \
