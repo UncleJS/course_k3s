@@ -710,11 +710,15 @@ Removes Rancher and all cluster resources created during the install. Every step
 
 ```bash
 cd ~/course_k3s/18_rancher/labs   # see "Usage Examples" above for the clone
-# Standard interactive removal (keeps cert-manager)
-sudo ./uninstall-rancher.sh
-
-# Dry-run — inspect everything that would be removed
+# Dry-run first: inspect everything that would be removed
 sudo ./uninstall-rancher.sh --dry-run
+```
+
+Then the real removal. It asks for confirmation, so run it on its own:
+
+```bash
+# Standard interactive removal (keeps cert-manager)
+cd ~/course_k3s/18_rancher/labs && sudo ./uninstall-rancher.sh
 ```
 
 > **Never run the next block on the course VM.** `--remove-cert-manager` deletes cert-manager and
