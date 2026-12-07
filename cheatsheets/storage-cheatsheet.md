@@ -289,7 +289,9 @@ helm repo update
 helm install longhorn longhorn/longhorn --version 1.13.0 \
   --namespace longhorn-system \
   --create-namespace \
-  --set defaultSettings.defaultReplicaCount=2
+  --set-json 'defaultSettings.defaultReplicaCount="{\"v1\":\"2\",\"v2\":\"2\"}"'
+# defaultReplicaCount is a JSON string, one value per data engine (v1, v2);
+# --set-json passes it as one string (plain --set would split it at the comma)
 ```
 
 ```bash
