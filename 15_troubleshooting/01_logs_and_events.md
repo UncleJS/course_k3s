@@ -924,8 +924,15 @@ controller:
 alloy:
   configMap:
     content: |
+      // Only pods on this node: the chart sets HOSTNAME to the node name.
+      // Without this, on several nodes every collector reads every pod's
+      // logs and Loki stores each line once per node.
       discovery.kubernetes "pods" {
         role = "pod"
+        selectors {
+          role  = "pod"
+          field = "spec.nodeName=" + coalesce(sys.env("HOSTNAME"), constants.hostname)
+        }
       }
 
       discovery.relabel "pods" {
