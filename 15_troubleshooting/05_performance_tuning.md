@@ -166,13 +166,23 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "SELECT page_count * page_size / 1024 / 1024 AS size_mb FROM pragma_page_count(), pragma_page_size();"
 ```
 
-Vacuuming reclaims space and defragments the database. It is only safe with k3s stopped, so the API is down while it runs. Back up first:
+Vacuuming reclaims space and defragments the database. It is only safe with k3s stopped, so the API is down while it runs. The block backs up the database first, and does nothing until you set `VACUUM_DB=yes` in its first line:
 
 ```bash
+( VACUUM_DB=REPLACE_ME   # set to yes to stop k3s and vacuum state.db
+[ "$VACUUM_DB" = yes ] || { echo "Skipped: set VACUUM_DB=yes"; exit 0; }
+sudo test -f /var/lib/rancher/k3s/server/db/state.db || { echo "SQLite datastore only: skipped"; exit 0; }
 sudo systemctl stop k3s
-sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-vacuum-$(date +%Y%m%d-%H%M)"
-sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "VACUUM;"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-vacuum-$(date +%Y%m%d-%H%M%S)" \
+  && sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db "VACUUM;"
 sudo systemctl start k3s
+)
+```
+
+Once the cluster works normally again, remove the backup copy (it is as large as the database):
+
+```bash
+sudo sh -c 'rm -rf /root/k3s-db-pre-vacuum-*'
 ```
 
 **Long-term fix:** Migrate to embedded etcd (`--cluster-init`) for clusters with > 100 nodes or
@@ -302,10 +312,11 @@ ps -o rss,args -C k3s-server
 
 ### Kernel Parameters (sysctl)
 
-```bash
-# Apply the following for production Kubernetes nodes
-# /etc/sysctl.d/99-k3s.conf
+These settings are for production nodes under heavy load; the course node does not need them. The block does nothing until you set `APPLY_SYSCTL=yes` in its first line, and the block after it removes them again.
 
+```bash
+( APPLY_SYSCTL=REPLACE_ME   # set to yes to write /etc/sysctl.d/99-k3s.conf
+[ "$APPLY_SYSCTL" = yes ] || { echo "Skipped: set APPLY_SYSCTL=yes"; exit 0; }
 cat <<'EOF' | sudo tee /etc/sysctl.d/99-k3s.conf
 # Network performance
 net.core.somaxconn = 32768
@@ -334,6 +345,17 @@ vm.dirty_background_ratio = 5
 EOF
 
 sudo sysctl --system
+)
+```
+
+Undo: remove the file and reload. Values that no other file sets keep their current value until the next reboot.
+
+```bash
+( APPLY_SYSCTL=REPLACE_ME   # set to yes to remove /etc/sysctl.d/99-k3s.conf
+[ "$APPLY_SYSCTL" = yes ] || { echo "Skipped: set APPLY_SYSCTL=yes"; exit 0; }
+sudo rm -f /etc/sysctl.d/99-k3s.conf
+sudo sysctl --system >/dev/null
+)
 ```
 
 ### CPU Governor
