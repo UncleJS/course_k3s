@@ -419,7 +419,11 @@ Key validation commands after setup:
 kubectl get nodes -l node-role.kubernetes.io/control-plane
 
 # etcd cluster healthy (etcdctl_k3s from "Cluster State and etcd Health")
-etcdctl_k3s endpoint health --cluster
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then
+  etcdctl_k3s endpoint health --cluster
+else
+  echo "etcd datastore only: skipped"
+fi
 ```
 
 **Test failover.** Only on the three-server HA cluster: on a single server, stopping k3s takes the whole cluster down. Run the stop on server-01, the check from your workstation (via the LB), then start server-01 again so the cluster is back to three members:
