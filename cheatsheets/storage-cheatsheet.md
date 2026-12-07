@@ -311,9 +311,12 @@ kubectl get storageclass
 # Port-forward to Longhorn UI
 kubectl port-forward svc/longhorn-frontend 8000:80 -n longhorn-system
 
-# Basic-auth secret for Traefik (htpasswd-format "users" key)
+# Basic-auth secret for Traefik (htpasswd-format "users" key), with a generated password
+LONGHORN_UI_PASS="$(openssl rand -hex 12)"
+echo "Longhorn UI login: admin / $LONGHORN_UI_PASS"
 kubectl -n longhorn-system create secret generic longhorn-basic-auth \
-  --from-literal=users="admin:$(openssl passwd -apr1 'change-me')"
+  --from-literal=users="admin:$(openssl passwd -apr1 "$LONGHORN_UI_PASS")" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 # Ingress for Longhorn UI, protected by a Traefik basicAuth Middleware
 kubectl apply -f - <<'EOF'
