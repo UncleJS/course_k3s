@@ -680,12 +680,18 @@ Then, on any distribution:
 sudo ss -tlnp
 sudo ss -ulnp
 
-# Disable IPv6 if not needed (reduces attack surface)
-sudo tee /etc/sysctl.d/99-disable-ipv6.conf <<'EOF'
+# Disable IPv6 if not needed (reduces attack surface). This is permanent and
+# breaks anything that uses IPv6 (a dual-stack cluster, IPv6-only SSH), so it is opt-in.
+( DISABLE_IPV6=REPLACE_ME   # set to yes to disable IPv6 on this node
+[ "$DISABLE_IPV6" = yes ] || { echo "Skipped: set DISABLE_IPV6=yes"; exit 0; }
+sudo tee /etc/sysctl.d/99-disable-ipv6.conf >/dev/null <<'EOF'
 net.ipv6.conf.all.disable_ipv6 = 1
 net.ipv6.conf.default.disable_ipv6 = 1
 EOF
-sudo sysctl --system
+sudo sysctl --system )
+
+# Undo: sudo rm /etc/sysctl.d/99-disable-ipv6.conf, then reboot
+# (sysctl --system does not turn IPv6 back on by itself)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
