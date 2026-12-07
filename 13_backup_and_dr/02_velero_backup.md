@@ -1202,9 +1202,14 @@ echo "OK: Latest backup $BACKUP completed successfully"
 Velero never overwrites objects that still exist: by default it **skips** them and reports a warning. Restoring `my-app-backup` while `my-app` is intact therefore changes nothing. To see a real restore, first simulate the disaster by deleting the demo namespace (it holds only the demo app from [Create a Demo Workload](#create-a-demo-workload)):
 
 ```bash
-# Simulate the disaster: delete the demo namespace and wait until it is gone
+# Simulate the disaster: delete the demo namespace and wait until it is gone,
+# but only when there is a completed backup to restore it from
+(
+[ "$(kubectl get backups.velero.io my-app-backup -n velero -o jsonpath='{.status.phase}' 2>/dev/null)" = Completed ] \
+  || { echo "No completed my-app-backup: my-app not deleted"; exit 0; }
 kubectl delete namespace my-app --wait=true
 kubectl get namespace my-app    # Error from server (NotFound)
+)
 ```
 
 ```bash
@@ -1240,6 +1245,10 @@ velero restore create "partial-restore-$(date +%Y%m%d-%H%M)" \
   --include-namespaces my-app --wait
 
 # Restore a single ConfigMap by label: delete it, then restore just that type
+# (only when the full-cluster backup completed, so there is something to restore)
+(
+[ "$(kubectl get backups.velero.io full-cluster -n velero -o jsonpath='{.status.phase}' 2>/dev/null)" = Completed ] \
+  || { echo "No completed full-cluster backup: my-config not deleted"; exit 0; }
 kubectl delete configmap my-config -n my-app
 velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --from-backup full-cluster \
@@ -1247,6 +1256,7 @@ velero restore create "single-cm-$(date +%Y%m%d-%H%M)" \
   --include-namespaces my-app \
   --selector "app=my-api" --wait
 kubectl get configmap my-config -n my-app
+)
 
 # Restore a single resource type across all namespaces in a backup
 velero restore create "secrets-only-$(date +%Y%m%d-%H%M)" \
