@@ -415,7 +415,10 @@ ingress:
 ```
 
 ### `--set` Syntax Quick Reference
-```bash
+
+**Explanation only:** `chart/name` is a placeholder for a real chart.
+
+```text
 # --set key=value                  simple value
 # --set 'a.b.c=value'              nested: a.b.c
 # --set 'list[0]=a'                list index (quoted so the shell does not glob it)
@@ -448,8 +451,8 @@ EOF
 # Inspect the podinfo chart
 helm show values podinfo/podinfo | head -50
 
-# Install with override values
-helm install podinfo-demo podinfo/podinfo \
+# Install with override values (upgrade --install: safe to run again)
+helm upgrade --install podinfo-demo podinfo/podinfo \
   --namespace helm-demo \
   --create-namespace \
   --values my-values.yaml
@@ -468,8 +471,10 @@ helm upgrade podinfo-demo podinfo/podinfo \
 helm history podinfo-demo -n helm-demo
 helm rollback podinfo-demo 1 -n helm-demo
 
-# Clean up
+# Clean up, including the files and the web namespace from the lesson
 helm uninstall podinfo-demo -n helm-demo
+kubectl delete namespace helm-demo web --ignore-not-found
+rm -f my-values.yaml podinfo-defaults.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
