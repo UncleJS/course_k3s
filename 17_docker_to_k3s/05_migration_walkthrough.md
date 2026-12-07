@@ -235,36 +235,36 @@ flowchart TD
 
 Docker Compose files often use `build:` to build images locally. For k3s, all images must come from a registry.
 
-This is how you ship **your own** image. The lab uses the public podinfo image, so you can skip this block unless you have an app with a Dockerfile and a registry account. Set the three values first; the block stops if any is still `REPLACE_ME`.
+This is how you ship **your own** image. The lab uses the public podinfo image, so you can skip this block unless you have an app with a Dockerfile and a registry account. Run it on the Docker host. Set the three values first; the block skips everything if any is still `REPLACE_ME`.
 
 ```bash
-GHCR_ORG="REPLACE_ME"     # your GitHub user or org
-GITHUB_USER="REPLACE_ME"  # your GitHub login
-APP_DIR="REPLACE_ME"      # folder that holds your Dockerfile, e.g. ./web
-for v in GHCR_ORG GITHUB_USER APP_DIR; do
-  [ "${!v}" = "REPLACE_ME" ] && { echo "Set $v first"; return 1 2>/dev/null || exit 1; }
-done
-# token with write:packages scope; read without echoing it
-read -rsp "GHCR token: " GHCR_TOKEN; echo
+( GHCR_ORG="REPLACE_ME"     # your GitHub user or org
+  GITHUB_USER="REPLACE_ME"  # your GitHub login
+  APP_DIR="REPLACE_ME"      # folder that holds your Dockerfile, e.g. ./web
+  for v in GHCR_ORG GITHUB_USER APP_DIR; do
+    [ "${!v}" = "REPLACE_ME" ] && { echo "Skipped: set $v first"; exit 0; }
+  done
+  # token with write:packages scope; read without echoing it
+  read -rsp "GHCR token: " GHCR_TOKEN; echo
 
-# Step 1: Create a multi-arch builder (once per machine)
-docker buildx inspect taskr-builder >/dev/null 2>&1 || \
-  docker buildx create --name taskr-builder --driver docker-container --bootstrap
-docker buildx use taskr-builder
+  # Step 1: Create a multi-arch builder (once per machine)
+  docker buildx inspect taskr-builder >/dev/null 2>&1 || \
+    docker buildx create --name taskr-builder --driver docker-container --bootstrap
+  docker buildx use taskr-builder
 
-# Step 2: Login to registry
-echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
-unset GHCR_TOKEN
+  # Step 2: Login to registry
+  echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
+  unset GHCR_TOKEN
 
-# Step 3: Build and push the web image
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --tag "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" \
-  --push \
-  "$APP_DIR"
+  # Step 3: Build and push the web image
+  docker buildx build \
+    --platform linux/amd64,linux/arm64 \
+    --tag "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" \
+    --push \
+    "$APP_DIR"
 
-# Step 4: Verify the push
-docker buildx imagetools inspect "ghcr.io/$GHCR_ORG/taskr-web:1.0.0"
+  # Step 4: Verify the push
+  docker buildx imagetools inspect "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" )
 ```
 
 The same steps as a reusable script for several services. It also runs on the Docker host, from the folder that holds one sub-folder per service (`./web/`, `./worker/`). Write it to a file, then run it with your registry set:
