@@ -683,29 +683,40 @@ Step 2: remove Longhorn. **Choose ONE**, matching how you installed it.
 If you used **Method 1 (Helm)**:
 
 ```bash
+(
+! kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 || { echo "Installed with Method 3: use the HelmChart block below"; exit 0; }
+kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . || { echo "No Helm release 'longhorn': skipped"; exit 0; }
 # runs Longhorn's uninstall job as a hook, then removes the release
 helm uninstall longhorn -n longhorn-system
-kubectl delete namespace longhorn-system
+kubectl delete namespace longhorn-system --ignore-not-found
 kubectl delete storageclass longhorn-3-replicas --ignore-not-found
 rm -f ~/longhorn-values.yaml
+)
 ```
 
 If you used **Method 3 (HelmChart CRD)**: deleting the HelmChart makes k3s run `helm uninstall` for you.
 
 ```bash
+(
+kubectl get helmchart longhorn -n kube-system >/dev/null 2>&1 || { echo "No HelmChart 'longhorn' (not Method 3): skipped"; exit 0; }
 # kubectl waits until k3s's helm-delete job has finished
 kubectl delete helmchart longhorn -n kube-system --timeout=10m
-kubectl delete namespace longhorn-system
+kubectl delete namespace longhorn-system --ignore-not-found
 kubectl delete storageclass longhorn-3-replicas --ignore-not-found
+)
 ```
 
 If you used **Method 2 (kubectl apply)**: run the uninstall job, wait for it, then delete the manifests.
 
 ```bash
+(
+kubectl get ns longhorn-system >/dev/null 2>&1 || { echo "Namespace longhorn-system is gone: skipped"; exit 0; }
+! kubectl get secret -n longhorn-system -l owner=helm,name=longhorn -o name 2>/dev/null | grep -q . || { echo "Installed with Helm (Method 1 or 3): use that block instead"; exit 0; }
 kubectl create -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
 kubectl wait --for=condition=complete job/longhorn-uninstall -n longhorn-system --timeout=600s
 kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/deploy/longhorn.yaml
 kubectl delete -f https://raw.githubusercontent.com/longhorn/longhorn/v1.13.0/uninstall/uninstall.yaml
+)
 ```
 
 Finally, check that nothing is left. Longhorn's data stays on disk in `/var/lib/longhorn/` until you delete it:
