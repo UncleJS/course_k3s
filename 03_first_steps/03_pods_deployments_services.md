@@ -738,8 +738,9 @@ flowchart TD
 
 ```bash
 # Deploy everything from the labs/ directory
-# (run from the course repo clone, see Module 02.4: cd ~/course_k3s/03_first_steps)
-kubectl create namespace demo
+# (run from the course repo clone, see Module 02.4)
+cd ~/course_k3s/03_first_steps
+kubectl create namespace demo --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f labs/ -n demo
 
 # Watch it come up
