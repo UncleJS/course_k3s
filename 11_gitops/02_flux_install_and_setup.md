@@ -699,8 +699,9 @@ flux --version
 flux check --pre
 
 # 3. Set your GitHub credentials
-export GITHUB_TOKEN="REPLACE_ME"
-export GITHUB_USER="REPLACE_ME"
+# (keeps values you already exported in the Bootstrap section)
+export GITHUB_TOKEN="${GITHUB_TOKEN:-REPLACE_ME}"
+export GITHUB_USER="${GITHUB_USER:-REPLACE_ME}"
 
 # 4. Bootstrap Flux into your k3s cluster. Same repo and path as the lesson
 #    above, so if you already bootstrapped, this is a safe no-op.
