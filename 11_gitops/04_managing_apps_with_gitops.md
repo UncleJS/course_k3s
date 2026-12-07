@@ -339,7 +339,9 @@ spec:
 
 ### Checking HelmRelease status
 
-```bash
+> **Explanation only: don't run this block.** It checks the example HelmRelease above, which this lesson doesn't apply (Module 10 installed kube-prometheus-stack with plain Helm).
+
+```text
 flux get helmreleases --all-namespaces
 kubectl describe helmrelease kube-prometheus-stack -n monitoring   # `flux describe` does not exist
 ```
@@ -752,7 +754,9 @@ For k3s clusters with small teams just starting GitOps, **Sealed Secrets** is th
 
 Flux detects drift automatically on every reconciliation (every `interval` seconds). Drift correction (recreating deleted resources and reverting modified ones to match Git) is part of every reconciliation. `prune: true` adds one thing: it also deletes objects that were removed from Git.
 
-```bash
+> **Explanation only: don't run this block.** `apps` is the Kustomization from the monorepo layout above, which the course doesn't create.
+
+```text
 # Check if any Kustomization is drifted
 flux get kustomizations --all-namespaces
 
@@ -764,7 +768,9 @@ flux reconcile kustomization apps --with-source
 
 ArgoCD shows `OutOfSync` status when drift is detected. With `selfHeal: true` it automatically re-syncs.
 
-```bash
+> **Explanation only: don't run this block.** `my-app` is a placeholder, and Argo CD was removed at the end of Lesson 03.
+
+```text
 # Check for OutOfSync apps
 argocd app list | grep OutOfSync
 
