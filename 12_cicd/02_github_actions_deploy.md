@@ -270,30 +270,37 @@ On a larger cluster, GitHub's official **Actions Runner Controller** runs runner
 
 > **Which ARC?** GitHub's official Actions Runner Controller (ARC) is `gha-runner-scale-set` (chart version 0.15.1), installed from OCI charts and configured with a runner scale set. The older community ARC (`actions.summerwind.dev`, `RunnerDeployment`) is legacy; do not use it for new setups.
 
+Both blocks do nothing until you set `INSTALL_ARC=yes` in their first line. On the 4 GB course node, leave it unset.
+
 ```bash
+( INSTALL_ARC=REPLACE_ME   # set to yes to install ARC (not on the 4 GB course node)
+[ "$INSTALL_ARC" = yes ] || { echo "Skipped: set INSTALL_ARC=yes"; exit 0; }
 # 1. Install the ARC controller (OCI chart, pinned)
-helm install arc \
+helm upgrade --install arc \
   --namespace arc-systems \
   --create-namespace \
   --version 0.15.1 \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
+)
 ```
 
 ```bash
+( INSTALL_ARC=REPLACE_ME   # set to yes to install the runner scale set
+[ "$INSTALL_ARC" = yes ] || { echo "Skipped: set INSTALL_ARC=yes"; exit 0; }
 # 2. Create a Secret with a GitHub PAT (or use a GitHub App; see the ARC docs)
 GITHUB_PAT="REPLACE_ME"                                  # PAT with access to the repository
 GITHUB_REPO_URL="REPLACE_ME"                             # e.g. https://github.com/my-org/my-repo
 if [ "$GITHUB_PAT" = REPLACE_ME ] || [ "$GITHUB_REPO_URL" = REPLACE_ME ]; then
   echo "set GITHUB_PAT and GITHUB_REPO_URL first"
 else
-  kubectl create namespace arc-runners
+  kubectl create namespace arc-runners --dry-run=client -o yaml | kubectl apply -f -
   kubectl create secret generic arc-github-pat \
     --namespace arc-runners \
-    --from-literal=github_token="$GITHUB_PAT"
-  unset GITHUB_PAT
+    --from-literal=github_token="$GITHUB_PAT" \
+    --dry-run=client -o yaml | kubectl apply -f -
 
   # 3. Install a runner scale set; the release name becomes the runner label
-  helm install k3s-runner \
+  helm upgrade --install k3s-runner \
     --namespace arc-runners \
     --version 0.15.1 \
     --set githubConfigUrl="$GITHUB_REPO_URL" \
@@ -302,6 +309,15 @@ else
     --set maxRunners=2 \
     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
 fi
+)
+```
+
+To remove ARC again (the scale set first, then the controller):
+
+```bash
+helm uninstall k3s-runner -n arc-runners --ignore-not-found --wait
+helm uninstall arc -n arc-systems --ignore-not-found --wait
+kubectl delete namespace arc-runners arc-systems --ignore-not-found
 ```
 
 Find newer chart versions on the [ARC releases page](https://github.com/actions/actions-runner-controller/releases).
