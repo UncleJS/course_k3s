@@ -647,6 +647,8 @@ Managing multiple clusters and namespaces is a daily reality. Here are the essen
 
 # Set default namespace for current context (persists in kubeconfig)
 kubectl config set-context --current --namespace=my-namespace
+# Switch back: my-namespace was deleted earlier in this lesson
+kubectl config set-context --current --namespace=default
 
 # Run single command in different namespace (doesn't change default)
 kubectl get pods -n kube-system
@@ -850,7 +852,13 @@ kubectl get pods -n lab-01 --sort-by=.metadata.creationTimestamp
 ### Clean up
 
 ```bash
-kubectl delete namespace lab-01
+kubectl delete namespace lab-01 --ignore-not-found
+# Leftovers from the "create" examples earlier (my-svc is already deleted above)
+kubectl delete svc my-svc --ignore-not-found
+kubectl delete configmap my-config --ignore-not-found
+kubectl delete secret my-secret --ignore-not-found
+kubectl delete namespace my-namespace --ignore-not-found
+rm -f nginx-deploy.yaml svc.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
