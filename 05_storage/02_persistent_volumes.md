@@ -166,9 +166,9 @@ kubectl get sc   # shorthand
 kubectl patch storageclass local-path \
   -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
 
-# Remove default from a StorageClass
-kubectl patch storageclass old-default \
-  -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+# Remove default from a StorageClass (old-default is a placeholder name)
+# kubectl patch storageclass old-default \
+#   -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -249,10 +249,15 @@ What happens to a PV when its PVC is deleted:
 ```bash
 # Check PV's reclaim policy
 PV_NAME=$(kubectl get pv -o jsonpath='{.items[0].metadata.name}')   # or pick one from: kubectl get pv
-kubectl get pv "$PV_NAME" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'; echo
+if [ -n "$PV_NAME" ]; then
+  kubectl get pv "$PV_NAME" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'; echo
+else
+  echo "No PVs in the cluster yet"
+fi
 
-# Change reclaim policy (e.g., protect critical data)
-kubectl patch pv my-pv -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+# Change reclaim policy (e.g., protect critical data). Not run here: a Retain PV
+# stays behind after its PVC is deleted, and you must delete it by hand.
+# kubectl patch pv "$PV_NAME" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
