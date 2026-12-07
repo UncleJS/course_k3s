@@ -60,11 +60,16 @@ Labels are arbitrary key-value pairs attached to nodes. k3s applies a standard s
 ### Viewing Labels
 ```bash
 kubectl get nodes --show-labels
+(
+for n in worker-01; do kubectl get node "$n" >/dev/null 2>&1 || { echo "No node $n: needs a multi-node cluster with these node names (06/01)"; exit 0; }; done
 kubectl describe node worker-01
+)
 ```
 
 ### Adding Labels
 ```bash
+(
+for n in worker-01 worker-02; do kubectl get node "$n" >/dev/null 2>&1 || { echo "No node $n: needs a multi-node cluster with these node names (06/01)"; exit 0; }; done
 # Add a label
 kubectl label node worker-01 role=gpu
 
@@ -76,6 +81,7 @@ kubectl label node worker-01 role=storage --overwrite
 
 # Remove a label
 kubectl label node worker-01 role-
+)
 ```
 
 ### Common Label Conventions
@@ -133,14 +139,18 @@ spec:
 ### Applying Taints
 
 ```bash
+(
+for n in worker-gpu worker-01; do kubectl get node "$n" >/dev/null 2>&1 || { echo "No node $n: needs a multi-node cluster with these node names (06/01)"; exit 0; }; done
 # Taint a node for GPU workloads only
 kubectl taint node worker-gpu dedicated=gpu:NoSchedule
 
 # Taint a node as not ready for new workloads
 kubectl taint node worker-01 maintenance=true:NoExecute
 
-# Remove a taint
+# Remove the taints
 kubectl taint node worker-gpu dedicated=gpu:NoSchedule-
+kubectl taint node worker-01 maintenance=true:NoExecute-
+)
 ```
 
 ### Adding Tolerations to Pods
