@@ -620,27 +620,31 @@ k3s does not support automatic rollback. If an upgrade causes problems, you have
 
 ### Option A — Reinstall Previous Binary
 
+> **Only after a failed upgrade.** This downgrades k3s, and downgrades are unsupported (see [Downgrade considerations](#downgrade-considerations)). On a healthy course node, read it and don't run it: the block runs only if you set `ROLLBACK=yes`.
+
 ```bash
-# The node to roll back (default: the first node, i.e. the course's single node)
-NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}
-# 1. Drain the affected node (if the API server is still responsive).
-#    Multi-node only: on a single node there is nowhere to move the pods, so skip it.
-if [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ]; then
-  kubectl drain "$NODE" --ignore-daemonsets --delete-emptydir-data --timeout=180s
-fi
+( ROLLBACK=REPLACE_ME   # set to yes only after an upgrade failed
+  [ "$ROLLBACK" = yes ] || { echo "Skipped: no rollback"; exit 0; }
+  # The node to roll back (default: the first node, i.e. the course's single node)
+  NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}
+  # 1. Drain the affected node (if the API server is still responsive).
+  #    Multi-node only: on a single node there is nowhere to move the pods, so skip it.
+  if [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ]; then
+    kubectl drain "$NODE" --ignore-daemonsets --delete-emptydir-data --timeout=180s
+  fi
 
-# 2. On the node, reinstall the old version
-# Same rule as for upgrades: repeat the install-time env vars and flags
-# (on agents: K3S_URL and K3S_TOKEN, and `sh -s - agent`)
-PREVIOUS_VERSION="v1.36.7+k3s1"
-curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" sh -s - server
+  # 2. On the node, reinstall the old version
+  # Same rule as for upgrades: repeat the install-time env vars and flags
+  # (on agents: K3S_URL and K3S_TOKEN, and `sh -s - agent`)
+  PREVIOUS_VERSION="v1.36.7+k3s1"
+  curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" sh -s - server
 
-# 3. Verify the node came back at the old version
-k3s --version
-kubectl get node "$NODE"
+  # 3. Verify the node came back at the old version
+  k3s --version
+  kubectl get node "$NODE"
 
-# 4. Uncordon
-kubectl uncordon "$NODE"
+  # 4. Uncordon
+  kubectl uncordon "$NODE" )
 ```
 
 ### Option B — Restore the Datastore Backup
@@ -653,10 +657,12 @@ How you restore depends on the datastore. The course cluster is a single server 
 
 This puts back the `db` directory you copied in [Step 2 of the single-node procedure](#procedure) (or in the [Pre-Upgrade Checklist](#pre-upgrade-checklist)). It replaces the live datastore with that copy, so every change made since the backup is lost. The live directory is moved aside, not deleted.
 
-> **Warning — replaces the live datastore.** Run this on the server itself. The block stops if it finds no backup.
+> **Warning — replaces the live datastore.** Only after a failed upgrade: it downgrades k3s and throws away every change made since the backup. Run this on the server itself. The block runs only if you set `ROLLBACK=yes`, and stops if it finds no backup.
 
 ```bash
-( PREVIOUS_VERSION="v1.36.7+k3s1"
+( ROLLBACK=REPLACE_ME   # set to yes only after an upgrade failed
+  [ "$ROLLBACK" = yes ] || { echo "Skipped: no rollback"; exit 0; }
+  PREVIOUS_VERSION="v1.36.7+k3s1"
   # Pick the newest pre-upgrade copy and check that it holds a database
   # (sorted by name: it holds the timestamp; cp -a keeps the old mtime, so ls -t can mislead)
   BACKUP=$(sudo sh -c 'ls -d /root/k3s-db-pre-upgrade-* 2>/dev/null | sort | tail -1')
@@ -682,10 +688,12 @@ k3s --version
 Run on **every** node: stop k3s and reinstall the previous version without starting it.
 
 ```bash
-# Servers
-sudo systemctl stop k3s
-curl -sfL https://get.k3s.io | \
-  sudo INSTALL_K3S_VERSION="v1.36.7+k3s1" INSTALL_K3S_SKIP_START=true sh -s - server
+( ROLLBACK=REPLACE_ME   # set to yes only after an upgrade failed
+  [ "$ROLLBACK" = yes ] || { echo "Skipped: no rollback"; exit 0; }
+  # Servers
+  sudo systemctl stop k3s
+  curl -sfL https://get.k3s.io | \
+    sudo INSTALL_K3S_VERSION="v1.36.7+k3s1" INSTALL_K3S_SKIP_START=true sh -s - server )
 # Agents instead: sudo systemctl stop k3s-agent, then the same installer with
 #   K3S_URL=... K3S_TOKEN=... sh -s - agent (repeat the install-time env vars and flags)
 ```
