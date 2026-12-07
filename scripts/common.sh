@@ -140,7 +140,14 @@ run_child() {
 # can always stop a running lint or smoke run.
 LOCK_FILE="${XDG_RUNTIME_DIR:-}/${PREFIX}.lock"
 take_lock() {
-  [[ "${COURSE_K3S_LOCKED:-}" == "$PREFIX" ]] && return 0
+  # A child script keeps the parent's lock only if it really inherited it: fd 9
+  # is open on the current lock file and the lock is held through it. The
+  # variable alone (e.g. exported into a shell) does not skip the lock.
+  if [[ "${COURSE_K3S_LOCKED:-}" == "$PREFIX" && -e "/proc/$$/fd/9" ]] \
+     && [[ "$(stat -L -c %d:%i "/proc/$$/fd/9" 2>/dev/null)" == "$(stat -c %d:%i "$LOCK_FILE" 2>/dev/null)" ]] \
+     && flock -n 9; then
+    return 0
+  fi
   [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" ]] \
     || die "XDG_RUNTIME_DIR is not set or not writable (needs a systemd user session)"
   command -v flock >/dev/null || die "flock not found (util-linux)"
