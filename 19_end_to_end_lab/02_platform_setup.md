@@ -26,7 +26,7 @@ Before any app can use HTTPS, metrics or GitOps, the cluster needs the shared se
 | Traefik | bundled with k3s | `kube-system` | already there |
 | cert-manager | v1.21.3 | `cert-manager` | `kubectl apply` |
 | Lab CA issuers | — | cluster-wide + `cert-manager` | `kubectl apply -f 19_end_to_end_lab/labs/platform-issuers.yaml` |
-| kube-prometheus-stack | chart 94.5.0 | `monitoring` | `helm install` |
+| kube-prometheus-stack | chart 94.5.0 | `monitoring` | `helm upgrade --install` |
 | Flux | v2.10.1 | `flux-system` | `kubectl apply` |
 
 Install them in this order: the app's `Certificate` needs cert-manager's CRDs, its `ServiceMonitor` needs the Prometheus Operator CRDs, and Flux applies all of it.
@@ -148,11 +148,13 @@ helm repo add prometheus-community https://prometheus-community.github.io/helm-c
 helm repo update
 
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+# Both are safe if Module 10's install is still there: the Secret is kept, the release upgraded
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 
-helm install kube-prometheus-stack \
+helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --version 94.5.0 \
