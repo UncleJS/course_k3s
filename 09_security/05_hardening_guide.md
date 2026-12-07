@@ -1065,14 +1065,18 @@ Use this checklist as a baseline before promoting a cluster to production:
 ## Lab
 
 ```bash
-# Install kube-bench and run a scan
-curl -Lo kube-bench.tar.gz \
-  https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
-tar xzf kube-bench.tar.gz
+# Install kube-bench into ~/kube-bench, checked against the release checksums
+mkdir -p ~/kube-bench
+( cd ~/kube-bench &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_checksums.txt &&
+  grep ' kube-bench_0.17.0_linux_amd64.tar.gz$' kube-bench_0.17.0_checksums.txt | sha256sum -c - &&
+  tar xzf kube-bench_0.17.0_linux_amd64.tar.gz )
 
 # Run against k3s using the native k3s benchmark (kube-bench v0.17.0).
-# The tarball holds the binary and its cfg/ directory; run it from here.
-sudo ./kube-bench --config-dir cfg --config cfg/config.yaml --benchmark k3s-cis-1.11
+# The tarball holds the binary and its cfg/ directory.
+sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml \
+  --benchmark k3s-cis-1.11
 
 # Persist the kernel parameters that protect-kernel-defaults checks.
 # Without them the kubelet refuses to start after the restart below.
@@ -1127,10 +1131,10 @@ sudo systemctl restart k3s
   sudo install -m 755 trivy /usr/local/bin/trivy )
 trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 
-# Install Falco (requires Helm)
-helm repo add falcosecurity https://falcosecurity.github.io/charts
-helm repo update
-helm install falco falcosecurity/falco \
+# Install Falco (requires Helm; upgrade --install is safe to run again)
+helm repo add falcosecurity https://falcosecurity.github.io/charts --force-update
+helm repo update falcosecurity
+helm upgrade --install falco falcosecurity/falco \
   --version 9.2.2 \
   --namespace falco \
   --create-namespace \
@@ -1141,7 +1145,8 @@ timeout 120 sh -c 'until kubectl get pod -n falco -l app.kubernetes.io/name=falc
 kubectl wait --for=condition=Ready pod -l app.kubernetes.io/name=falco -n falco --timeout=300s
 
 # Trigger a Falco alert (terminal shell in container)
-kubectl run test-shell --image=alpine:3.25 --restart=Never -- sleep 3600
+kubectl run test-shell --image=alpine:3.25 --restart=Never \
+  --dry-run=client -o yaml -- sleep 3600 | kubectl apply -f -
 kubectl wait --for=condition=Ready pod/test-shell --timeout=120s
 # -t gives the shell a terminal, which the "Terminal shell in container" rule looks for
 kubectl exec -t test-shell -- sh -c 'id'
@@ -1149,14 +1154,22 @@ kubectl exec -t test-shell -- sh -c 'id'
 # Check the Falco logs for the alert
 kubectl logs -n falco daemonset/falco --tail=50 | grep -i shell
 
-# Clean up
-kubectl delete pod test-shell
+# Clean up the test pod
+kubectl delete pod test-shell --ignore-not-found
 ```
 
 To watch Falco detections live, run this in its own terminal (Ctrl-C to stop):
 
 ```bash
 kubectl logs -n falco daemonset/falco -f
+```
+
+When you are done, remove Falco (it uses a few hundred MB of RAM) and the kube-bench download:
+
+```bash
+helm uninstall falco -n falco --ignore-not-found
+kubectl delete namespace falco --ignore-not-found
+rm -rf ~/kube-bench
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
