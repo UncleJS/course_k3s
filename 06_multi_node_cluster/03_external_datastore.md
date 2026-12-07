@@ -667,7 +667,13 @@ mysql -h 127.0.0.1 -u k3s -p"$(cat ~/.mariadb-k3s.pass)" k3s -e "SELECT COUNT(*)
 **Remove the lab.** Warning: the first block **uninstalls k3s and deletes the cluster** on this VM; run it only on the lab VM, when you are done.
 
 ```bash
+(
+# Proceed only on the lab VM: k3s points at the local MariaDB from Step A3
+sudo grep -qF '@tcp(127.0.0.1:3306)/k3s"' /etc/rancher/k3s/config.yaml 2>/dev/null \
+  && [ -e ~/.config/containers/systemd/mariadb-k3s.container ] \
+  || { echo "Not the external-datastore lab VM: nothing removed"; exit 0; }
 sudo /usr/local/bin/k3s-uninstall.sh
+)
 ```
 
 Then remove MariaDB, its data and its secrets (this deletes the lab database for good):
