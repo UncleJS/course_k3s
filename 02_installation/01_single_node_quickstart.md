@@ -436,9 +436,9 @@ fi
 
 ### Using Multiple Kubeconfigs
 
-If you manage multiple clusters, use `KUBECONFIG` with multiple files or merge them:
+If you manage multiple clusters, use `KUBECONFIG` with multiple files or merge them. **Explanation only:** the context names below are examples, so type the commands with your own names:
 
-```bash
+```text
 # Point to multiple kubeconfigs
 export KUBECONFIG=~/.kube/config:~/.kube/k3s-config
 
