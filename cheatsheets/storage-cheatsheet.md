@@ -262,11 +262,11 @@ kubectl get pod NAME -o jsonpath='{range .spec.containers[*]}{.name}{"\n"}{range
 kubectl exec -it POD -- df -h
 kubectl exec -it POD -- ls -la /data
 
-# Check node disk usage (SSH to node)
-df -h /var/lib/rancher/k3s/storage/
+# Check node disk usage (SSH to node; the folder is root-only)
+sudo df -h /var/lib/rancher/k3s/storage/
 
 # Find all local-path volumes
-ls /var/lib/rancher/k3s/storage/
+sudo ls /var/lib/rancher/k3s/storage/
 
 # Check if PV directory exists on node
 sudo ls -la /var/lib/rancher/k3s/storage/pvc-UUID
