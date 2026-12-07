@@ -61,13 +61,14 @@ command -v gh >/dev/null || { echo "install gh and run: gh auth login"; false; }
 echo "REPO_URL=${REPO_URL:-NOT SET}"
 ```
 
-**Choose ONE — B: any Git host, without `gh`.** Create an empty public repository named `k3s-e2e-lab` in the web UI, then set its HTTPS URL here:
+**Choose ONE — B: any Git host, without `gh`.** Create an empty public repository named `k3s-e2e-lab` in the web UI, then set its HTTPS URL on the first line. If you used block A, leave it as it is: the block then changes nothing.
 
 ```bash
-REPO_URL="REPLACE_ME"     # e.g. https://github.com/you/k3s-e2e-lab
-if [ "$REPO_URL" = REPLACE_ME ]; then
-  echo "set REPO_URL first"
+NEW_REPO_URL="REPLACE_ME"     # e.g. https://github.com/you/k3s-e2e-lab
+if [ "$NEW_REPO_URL" = REPLACE_ME ]; then
+  echo "Skipped: set NEW_REPO_URL first (not needed if you used block A)"
 else
+  REPO_URL="$NEW_REPO_URL"
   git remote add origin "$REPO_URL" 2>/dev/null || git remote set-url origin "$REPO_URL"
   git push -u origin main
 fi
@@ -97,14 +98,17 @@ Copy the sync file and set your repository URL. It stays outside `app/`: it tell
 
 ```bash
 cd ~/k3s-e2e-lab
-REPO_URL=${REPO_URL:-$(git remote get-url origin 2>/dev/null)}   # e.g. https://github.com/you/k3s-e2e-lab
-if [ -f "$COURSE/19_end_to_end_lab/labs/flux-sync.yaml" ] && [ -n "$REPO_URL" ]; then
+# Not set (new terminal) or still the placeholder? Fall back to the pushed remote.
+[ "${REPO_URL:-REPLACE_ME}" = REPLACE_ME ] && REPO_URL=$(git remote get-url origin 2>/dev/null)
+if [ ! -f "$COURSE/19_end_to_end_lab/labs/flux-sync.yaml" ]; then
+  echo "STOP: set COURSE first (Lesson 03)"
+elif [ -z "$REPO_URL" ] || [ "$REPO_URL" = REPLACE_ME ]; then
+  echo "STOP: REPO_URL is not set and the repo has no origin remote: push it first (Step 1)"
+else
   cp "$COURSE"/19_end_to_end_lab/labs/flux-sync.yaml ~/k3s-e2e-lab/
   sed -i "s|https://github.com/PLACEHOLDER_ORG/k3s-e2e-lab|${REPO_URL}|" flux-sync.yaml
   grep -n 'url:' flux-sync.yaml
   kubectl apply -f flux-sync.yaml
-else
-  echo "STOP: set COURSE (Lesson 03) and REPO_URL (Step 1) first"
 fi
 ```
 
