@@ -267,8 +267,8 @@ graph TD
 ```bash
 # Create a namespace with quota and limits in one go
 NS=team-a
-kubectl create namespace "${NS}"
-kubectl label namespace "${NS}" team="${NS}" environment=production
+kubectl create namespace "${NS}" --dry-run=client -o yaml | kubectl apply -f -
+kubectl label namespace "${NS}" team="${NS}" environment=production --overwrite
 kubectl apply -f - <<EOF
 apiVersion: v1
 kind: ResourceQuota
@@ -296,6 +296,13 @@ spec:
       max: { cpu: "2", memory: 2Gi }
       min: { cpu: 10m, memory: 16Mi }
 EOF
+kubectl describe resourcequota team-quota -n "${NS}"
+```
+
+When you are done, remove the example namespace with its quota and limits:
+
+```bash
+kubectl delete namespace team-a --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -304,9 +311,10 @@ EOF
 
 ## Horizontal Pod Autoscaler (HPA)
 
-HPA automatically adjusts the number of pod replicas based on observed metrics.
+HPA automatically adjusts the number of pod replicas based on observed metrics. The example targets the `my-api` demo Deployment from [Module 13](../13_backup_and_dr/02_velero_backup.md#create-a-demo-workload).
 
-```yaml
+```bash
+cat > my-api-hpa.yaml <<'EOF'
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -343,15 +351,29 @@ spec:
           periodSeconds: 60
     scaleDown:
       stabilizationWindowSeconds: 300  # Wait 5 min before scaling down
+EOF
 ```
 
 ```bash
 # HPA requires the Metrics Server (included in k3s)
-kubectl top pods -n my-app
+if kubectl get deploy my-api -n my-app >/dev/null 2>&1; then
+  kubectl apply -f my-api-hpa.yaml
+  kubectl top pods -n my-app
 
-# Check HPA status
-kubectl get hpa -n my-app
-kubectl describe hpa my-api-hpa -n my-app
+  # Check HPA status (the targets show <unknown> for the first minute)
+  kubectl get hpa -n my-app
+  kubectl describe hpa my-api-hpa -n my-app
+else
+  echo "deployment my-api not found in my-app: create the Module 13 demo workload first"
+fi
+```
+
+The HPA keeps at least two `my-api` replicas. Remove it when you are done, and scale the demo back to one replica:
+
+```bash
+kubectl delete hpa my-api-hpa -n my-app --ignore-not-found
+kubectl scale deploy my-api -n my-app --replicas=1 2>/dev/null || true
+rm -f my-api-hpa.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -374,13 +396,10 @@ VPA_TAG=vertical-pod-autoscaler-1.8.1
 kubectl get pods -n kube-system | grep vpa
 ```
 
-When you are done, remove VPA (it runs three pods, which a 4 GB node notices):
+Then write and apply a VPA object for the `my-api` demo Deployment:
 
 ```bash
-( cd ~/autoscaler/vertical-pod-autoscaler && ./hack/vpa-down.sh ) && rm -rf ~/autoscaler
-```
-
-```yaml
+cat > my-api-vpa.yaml <<'EOF'
 apiVersion: autoscaling.k8s.io/v1
 kind: VerticalPodAutoscaler
 metadata:
@@ -396,12 +415,26 @@ spec:
     # "Recreate" = apply recommendations by evicting pods
     # ("Auto" is deprecated; newer VPA also has "InPlaceOrRecreate")
     # "Initial" = apply at pod creation only
+EOF
 ```
 
 ```bash
-# View VPA recommendations
-kubectl describe vpa my-api-vpa -n my-app
-# Look for the "Recommendation" section
+if kubectl get crd verticalpodautoscalers.autoscaling.k8s.io >/dev/null 2>&1 \
+   && kubectl get deploy my-api -n my-app >/dev/null 2>&1; then
+  kubectl apply -f my-api-vpa.yaml
+  # View VPA recommendations (they appear after a few minutes of usage data)
+  kubectl describe vpa my-api-vpa -n my-app
+  # Look for the "Recommendation" section
+else
+  echo "needs VPA installed (block above) and the my-api demo Deployment"
+fi
+```
+
+When you are done, remove the VPA object and VPA itself (it runs three pods, which a 4 GB node notices):
+
+```bash
+kubectl delete -f my-api-vpa.yaml --ignore-not-found 2>/dev/null; rm -f my-api-vpa.yaml
+[ -d ~/autoscaler ] && ( cd ~/autoscaler/vertical-pod-autoscaler && ./hack/vpa-down.sh ) && rm -rf ~/autoscaler
 ```
 
 > **HPA + VPA conflict:** Do not use both HPA (CPU-based) and VPA (Auto) on the same deployment.
