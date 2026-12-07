@@ -384,22 +384,40 @@ sudo systemctl daemon-reload
 
 ### Disk Scheduler
 
-For NVMe SSDs, use the `none` scheduler (no scheduling overhead):
+For NVMe SSDs, use the `none` scheduler (no scheduling overhead); for SATA SSDs, `mq-deadline`. Disk names differ per machine (`nvme0n1`, `sda`, and `vda` on a KVM VM such as the course node), so check yours first:
 
 ```bash
-# Check current scheduler
-cat /sys/block/nvme0n1/queue/scheduler
+# Current scheduler of every disk (the active one is in [brackets])
+for d in $(lsblk -dno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+  printf '%-10s %s\n' "$d" "$(cat /sys/block/$d/queue/scheduler)"
+done
+```
 
-# Set to none (NVMe) or mq-deadline (SATA SSD)
-echo none | sudo tee /sys/block/nvme0n1/queue/scheduler
-echo mq-deadline | sudo tee /sys/block/sda/queue/scheduler
+The next block applies that policy now and keeps it with a udev rule. It only touches `nvme*` disks and non-rotational `sd*` disks, so a VM's `vda` keeps its setting (the hypervisor schedules the real I/O). It does nothing until you set `SET_SCHEDULER=yes` in its first line.
 
-# Persist via udev rule
-cat <<'EOF' | sudo tee /etc/udev/rules.d/60-io-scheduler.rules
-ACTION=="add|change", KERNEL=="nvme[0-9]*", ATTR{queue/scheduler}="none"
+```bash
+( SET_SCHEDULER=REPLACE_ME   # set to yes to install the udev rule (undo with the next block)
+[ "$SET_SCHEDULER" = yes ] || { echo "Skipped: set SET_SCHEDULER=yes"; exit 0; }
+cat <<'EOF' | sudo tee /etc/udev/rules.d/60-io-scheduler.rules >/dev/null
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ENV{DEVTYPE}=="disk", ATTR{queue/scheduler}="none"
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
 EOF
-sudo udevadm trigger
+sudo udevadm control --reload
+sudo udevadm trigger --subsystem-match=block --action=change
+for d in $(lsblk -dno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+  printf '%-10s %s\n' "$d" "$(cat /sys/block/$d/queue/scheduler)"
+done
+)
+```
+
+Undo: remove the rule. The kernel default comes back at the next reboot.
+
+```bash
+( SET_SCHEDULER=REPLACE_ME   # set to yes to remove the udev rule
+[ "$SET_SCHEDULER" = yes ] || { echo "Skipped: set SET_SCHEDULER=yes"; exit 0; }
+sudo rm -f /etc/udev/rules.d/60-io-scheduler.rules
+sudo udevadm control --reload
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
