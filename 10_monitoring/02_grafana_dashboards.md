@@ -341,7 +341,9 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # The issuer you created in Module 07, Lesson 03: lab-ca (Path A, private CA)
+    # or letsencrypt-prod (Path B, real domain only)
+    cert-manager.io/cluster-issuer: lab-ca
 spec:
   ingressClassName: traefik
   tls:
@@ -361,7 +363,7 @@ spec:
                   number: 80
 ```
 
-> See Module 07 for cert-manager and TLS certificate setup.
+> See [Module 07, Lesson 03](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md) for cert-manager and the two issuers. Check which one you have with `kubectl get clusterissuer`. With `lab-ca`, `grafana.example.com` is not in DNS: test with `curl --resolve grafana.example.com:443:<node-ip> --cacert lab-ca.crt https://grafana.example.com/`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
