@@ -635,9 +635,12 @@ done
 ### Step 4 — Review audit logs for violations
 
 ```bash
-# Grep audit log for PSA-generated annotations (if audit logging is enabled)
-sudo dnf install -y jq
-sudo grep 'pod-security' /var/lib/rancher/k3s/server/logs/audit.log | jq .
+# Grep audit log for PSA-generated annotations (only if audit logging is enabled;
+# the course cluster does not enable it by default)
+( LOG=/var/lib/rancher/k3s/server/logs/audit.log
+  sudo test -f "$LOG" || { echo "No $LOG: audit logging is not enabled, nothing to check"; exit 0; }
+  command -v jq >/dev/null || sudo dnf install -y jq
+  sudo grep 'pod-security' "$LOG" | jq . )
 ```
 
 ### Step 5 — Fix violations and promote to enforce
