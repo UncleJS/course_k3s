@@ -391,10 +391,15 @@ kubectl rollout status daemonset/longhorn-manager -n longhorn-system --timeout=6
 ## Accessing the Longhorn UI
 
 ```bash
-# Port-forward the Longhorn UI
-kubectl port-forward svc/longhorn-frontend -n longhorn-system 8080:80
+# Port-forward the Longhorn UI in the background, check it answers, then stop it
+kubectl port-forward svc/longhorn-frontend -n longhorn-system 8080:80 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 3
+curl -s -o /dev/null -w 'Longhorn UI: HTTP %{http_code}\n' http://localhost:8080/
+kill "$PF_PID"
 
-# Open in browser: http://localhost:8080
+# To use it in a browser, run the port-forward on its own (Ctrl-C to stop) and
+# open http://localhost:8080 (from your workstation: ssh -L 8080:localhost:8080 to the VM)
 ```
 
 For persistent access, create an Ingress:
