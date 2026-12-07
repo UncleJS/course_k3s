@@ -823,7 +823,9 @@ metadata:
 
 ### Checking compliance
 
-```bash
+**Explanation only:** `secure-webapp` is the example Deployment above, which uses the placeholder image `myapp:1.2.3`, and `kubescape` is not installed by the course.
+
+```text
 # Validate an existing deployment against restricted policy
 kubectl get deployment secure-webapp -n my-app -o yaml | \
   kubectl apply --dry-run=server -f -
