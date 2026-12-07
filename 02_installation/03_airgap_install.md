@@ -391,11 +391,11 @@ Use this instead of Option A when your air-gapped site already runs an OCI regis
 
 ```bash
 # Option B, step 1: on the ONLINE machine, push the k3s system images to your registry.
-sudo dnf install -y skopeo
 REGISTRY="REPLACE_ME"   # e.g. registry.corp.internal (your registry, without https://)
 if [ "$REGISTRY" = REPLACE_ME ]; then
   echo "Set REGISTRY first"
 else
+  sudo dnf install -y skopeo
   skopeo login "$REGISTRY"
   while read -r img; do
     [ -n "$img" ] || continue
