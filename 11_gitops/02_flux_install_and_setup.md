@@ -308,11 +308,13 @@ flux check --pre
 ```bash
 # GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)
 # Scopes required: repo (full control of private repositories)
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxx
-export GITHUB_USER=my-github-username
+export GITHUB_TOKEN="REPLACE_ME"     # your token, ghp_...
+export GITHUB_USER="REPLACE_ME"      # your GitHub username
 ```
 
 ### Bootstrap
+
+This needs the `flux` CLI from above. The block skips the bootstrap until both values above are set.
 
 ```bash
 # --repository : repo name (created if it doesn't exist)
@@ -321,14 +323,18 @@ export GITHUB_USER=my-github-username
 # --token-auth : use HTTPS with the token (vs an SSH deploy key)
 # --components-extra : also install the image automation controllers,
 #                      needed for image updates in Lesson 04
-flux bootstrap github \
-  --owner="${GITHUB_USER}" \
-  --repository=fleet-infra \
-  --branch=main \
-  --path=clusters/my-cluster \
-  --personal \
-  --token-auth \
-  --components-extra=image-reflector-controller,image-automation-controller
+if [ "${GITHUB_TOKEN:-REPLACE_ME}" = REPLACE_ME ] || [ "${GITHUB_USER:-REPLACE_ME}" = REPLACE_ME ]; then
+  echo "Skipped: set GITHUB_TOKEN and GITHUB_USER first"
+else
+  flux bootstrap github \
+    --owner="${GITHUB_USER}" \
+    --repository=fleet-infra \
+    --branch=main \
+    --path=clusters/my-cluster \
+    --personal \
+    --token-auth \
+    --components-extra=image-reflector-controller,image-automation-controller
+fi
 ```
 
 > **SSH alternative:** Omit `--token-auth` and Flux will generate an SSH deploy key and print the public key. Add it to the repository's deploy keys in GitHub settings.
@@ -362,7 +368,9 @@ flux get kustomizations
 
 ## Bootstrapping with GitLab
 
-```bash
+> **Explanation only: don't run the blocks in this section.** The course uses GitHub; these show the GitLab equivalent with placeholder group, host and token.
+
+```text
 export GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx
 
 flux bootstrap gitlab \
@@ -376,7 +384,7 @@ flux bootstrap gitlab \
 
 For self-hosted GitLab:
 
-```bash
+```text
 # --hostname : self-hosted GitLab URL
 # --ca-file  : path to a custom TLS CA (omit if GitLab uses a public CA)
 flux bootstrap gitlab \
