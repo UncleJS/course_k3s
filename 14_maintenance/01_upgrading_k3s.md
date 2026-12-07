@@ -152,13 +152,13 @@ kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 # db directory and the token, then start k3s again
 # (see Module 13, Lesson 01 "SQLite Backup for Single-Node Clusters")
 sudo systemctl stop k3s
-sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M)"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
 sudo systemctl start k3s
 sudo sh -c 'ls -ld /root/k3s-db-pre-upgrade-*'   # root expands the glob: /root is root-only
 # etcd (HA) only, or a server started with --cluster-init: take a snapshot instead
 # (sudo needs the full path: secure_path leaves out /usr/local/bin)
-#   sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M)"
+#   sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 #   sudo ls -lh /var/lib/rancher/k3s/server/db/snapshots/
 
 # 4. Check disk space — upgrades need room for new binaries + snapshot
@@ -250,11 +250,11 @@ k3s --version
 # A default single-node install uses SQLite: copy the db directory
 # (etcd-snapshot only works with embedded etcd)
 sudo systemctl stop k3s
-sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d)"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
 sudo systemctl start k3s
 # If this server runs embedded etcd (--cluster-init), use a snapshot instead:
-# sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d)"
+# sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 
 # Step 3: Run the k3s installer with the target version
 # The installer downloads the new binary and restarts the service.
@@ -670,7 +670,7 @@ This puts back the `db` directory you copied in [Step 2 of the single-node proce
   [ -n "$BACKUP" ] && sudo test -f "$BACKUP/state.db" || { echo "STOP: no SQLite backup found"; exit 1; }
   sudo systemctl stop k3s
   # Move the current datastore aside (keep it until the cluster works again)
-  sudo mv /var/lib/rancher/k3s/server/db "/var/lib/rancher/k3s/server/db.failed-$(date +%Y%m%d-%H%M)"
+  sudo mv /var/lib/rancher/k3s/server/db "/var/lib/rancher/k3s/server/db.failed-$(date +%Y%m%d-%H%M%S)"
   sudo cp -a "$BACKUP" /var/lib/rancher/k3s/server/db
   # Reinstall the previous version without starting it
   # (repeat the install-time env vars and flags, as in Option A)
