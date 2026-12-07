@@ -749,15 +749,17 @@ flowchart TD
 
 ### Common Issues
 
+**Explanation only** for the blocks below, except the HelmChartConfig check: `myapp`, `target-namespace` and `repo/chart` are placeholders for your own release.
+
 **Job stuck in Pending:**
-```bash
+```text
 # Check if klipper-helm image can be pulled
 kubectl describe job helm-install-myapp -n kube-system
 # Look for image pull errors
 ```
 
 **Helm release in failed state:**
-```bash
+```text
 helm history myapp -n target-namespace
 helm rollback myapp 1 -n target-namespace   # Roll back to last good revision
 
@@ -777,7 +779,7 @@ helm get values traefik -n kube-system
 ```
 
 **CRD conflicts after upgrade:**
-```bash
+```text
 # Helm doesn't update CRDs by default
 # Apply the chart's CRDs manually before upgrading:
 helm show crds repo/chart | kubectl apply -f -
