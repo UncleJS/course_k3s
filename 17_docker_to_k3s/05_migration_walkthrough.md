@@ -126,9 +126,10 @@ docker compose version   # Compose v2+ (current: v5); the old docker-compose v1 
 
 ### Inventory Script
 
-Run this script to capture a complete inventory of your running Docker workload before touching anything:
+Run this script **on the Docker host** (the machine that runs your Docker workload today, not the course node) to capture a complete inventory before touching anything. The block writes the script to a file, then runs it:
 
 ```bash
+cat > docker-inventory.sh <<'EOF'
 #!/usr/bin/env bash
 # docker-inventory.sh — capture everything about the running Docker setup
 set -euo pipefail
@@ -173,6 +174,8 @@ docker ps -q | while read cid; do
 done >> "$OUTDIR/info.txt"
 
 echo "Inventory written to $OUTDIR/info.txt"
+EOF
+bash docker-inventory.sh
 ```
 
 ### Docker Compose → Manifest Conversion with Kompose
