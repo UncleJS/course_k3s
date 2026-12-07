@@ -546,16 +546,21 @@ SeaweedFS provides an S3-compatible API (gateway port 8333) for on-premises depl
 deployment above is a single pod; for multi-node production clusters use the official chart, which
 runs master, volume, filer and S3 components separately and can replicate data across volume servers.
 
+The chart install below is for a production cluster **instead of** the lab deployment, not on top of it: both use the `seaweedfs` namespace and names. The block does nothing until you set `USE_SEAWEEDFS_CHART=yes` in its first line.
+
 ```bash
+( USE_SEAWEEDFS_CHART=REPLACE_ME   # set to yes on a cluster without the lab SeaweedFS
+[ "$USE_SEAWEEDFS_CHART" = yes ] || { echo "Skipped: set USE_SEAWEEDFS_CHART=yes"; exit 0; }
 helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm
 helm repo update
 
 # Review `helm show values seaweedfs/seaweedfs --version 4.56.0` for the S3
 # authentication and replication settings before production use.
-helm install seaweedfs seaweedfs/seaweedfs \
-  --namespace seaweedfs \
+helm upgrade --install seaweedfs seaweedfs/seaweedfs \
+  --namespace seaweedfs --create-namespace \
   --version 4.56.0 \
   --set s3.enabled=true
+)
 ```
 
 > MinIO's community repository is archived, so it is no longer a recommended choice for new clusters.
@@ -566,7 +571,11 @@ Needs the AWS CLI v2 and AWS credentials on the machine you run it from (see the
 
 ```bash
 # Create bucket (IAM permissions required separately)
-aws s3 mb s3://my-cluster-velero-backups --region us-east-1
+if command -v aws >/dev/null; then
+  aws s3 mb s3://my-cluster-velero-backups --region us-east-1
+else
+  echo "AWS CLI not installed: skipped the bucket"
+fi
 
 # Recommended IAM policy (attach to an IAM user or role):
 cat <<'EOF'
@@ -604,8 +613,8 @@ EOF
 A `BackupStorageLocation` (BSL) tells Velero where to store backup files — the serialised Kubernetes
 manifests and metadata. You can define multiple BSLs for redundancy (primary + offsite).
 
-```yaml
-# backupstoragelocation-seaweedfs.yaml
+```bash
+cat > backupstoragelocation-seaweedfs.yaml <<'EOF'
 apiVersion: velero.io/v1
 kind: BackupStorageLocation
 metadata:
@@ -624,6 +633,7 @@ spec:
   # credential:                 # Optional: reference a specific Secret for credentials
   #   name: my-backup-credentials
   #   key: cloud
+EOF
 ```
 
 ```bash
@@ -1025,8 +1035,8 @@ hooks:
 
 Use `Schedule` resources to run backups automatically on a cron schedule.
 
-```yaml
-# daily-full-backup.yaml
+```bash
+cat > daily-full-backup.yaml <<'EOF'
 apiVersion: velero.io/v1
 kind: Schedule
 metadata:
@@ -1051,6 +1061,7 @@ spec:
     defaultVolumesToFsBackup: true
     # Optional: also send to offsite
     # storageLocation: offsite
+EOF
 ```
 
 ```bash
@@ -1602,10 +1613,11 @@ Daily incremental: 5 GB / 3           = ~1.7 GB
 # schedule): it is a safety net, not a replacement for Velero's own garbage
 # collection. Needs an identity with Admin. Run it where the endpoint resolves
 # (the *.svc name works only inside the cluster; see the s3-ls pod above).
-# Needs the AWS CLI (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html).
-echo '{"Rules":[{"ID":"expire-backups-120d","Status":"Enabled","Filter":{"Prefix":"prod-cluster/backups/"},"Expiration":{"Days":120}}]}' > lifecycle.json
-aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
-  --bucket velero-backups --lifecycle-configuration file://lifecycle.json
+# Needs the AWS CLI (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+# which the course node does not have, so the commands are shown as comments:
+#   echo '{"Rules":[{"ID":"expire-backups-120d","Status":"Enabled","Filter":{"Prefix":"prod-cluster/backups/"},"Expiration":{"Days":120}}]}' > lifecycle.json
+#   aws --endpoint-url http://seaweedfs-s3.seaweedfs.svc:8333 s3api put-bucket-lifecycle-configuration \
+#     --bucket velero-backups --lifecycle-configuration file://lifecycle.json
 ```
 
 ### Best Practices Summary
