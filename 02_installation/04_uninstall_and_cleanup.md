@@ -68,7 +68,8 @@ Use this quick pre-flight checklist:
 #    full backup: it skips Secrets, ConfigMaps, PVCs, CRDs and more.
 
 # 2) Save kubeconfig for later access (outside ~/.kube, so cleanup won't touch it)
-mkdir -p ~/k3s-backup
+#    The backup holds the token, kubeconfig and data: keep the folder owner-only
+install -d -m 700 ~/k3s-backup
 cp ~/.kube/config ~/k3s-backup/kubeconfig-$(date +%F-%H%M%S)
 
 # 3) Back up the token (server nodes)
