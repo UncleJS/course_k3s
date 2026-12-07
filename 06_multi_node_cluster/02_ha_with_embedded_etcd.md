@@ -395,6 +395,7 @@ To **remove** a failed server node from the cluster:
 (
 [ "$(kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers | wc -l)" -ge 3 ] || { echo "Not an HA cluster with 3 servers: nothing deleted"; exit 0; }
 kubectl get node server-01 >/dev/null 2>&1 || { echo "No node server-01 (use the failed node's name)"; exit 0; }
+[ "$(kubectl get node server-01 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" != True ] || { echo "server-01 is Ready: not deleting a healthy server"; exit 0; }
 kubectl delete node server-01
 
 # k3s removes the etcd member of a deleted server node by itself.
