@@ -919,7 +919,10 @@ When you need to drain more than one node (e.g., cluster-wide OS patching), work
 
 ### Rolling Maintenance Script
 
+This block writes the script to `rolling-maintenance.sh`; it does not run it. The script waits for ENTER after each node, so run it on its own with `bash rolling-maintenance.sh`, not by pasting it into your shell. On the single-node course cluster it finds no worker nodes and does nothing.
+
 ```bash
+cat > rolling-maintenance.sh <<'EOF'
 #!/usr/bin/env bash
 # Drain and maintain all worker nodes one at a time
 set -euo pipefail   # stop at the first failed drain
@@ -946,6 +949,10 @@ for node in ${NODES}; do
 done
 
 echo "==> All worker nodes maintained."
+EOF
+chmod +x rolling-maintenance.sh
+# Run it on its own (it waits for ENTER after each node):
+#   bash rolling-maintenance.sh
 ```
 
 ### HA etcd Quorum Reference
