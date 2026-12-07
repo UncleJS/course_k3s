@@ -835,15 +835,19 @@ sudo /usr/local/bin/k3s ctr images ls | grep -E "taskr|postgres|redis"
 k3s itself supports a special pre-loaded images directory:
 
 ```bash
-# Place .tar files here; k3s imports them automatically on startup
-sudo mkdir -p /var/lib/rancher/k3s/agent/images/
-
-# The images directory is root-owned, so write through sudo tee
-podman save ghcr.io/myorg/taskr-web:2.1.0 \
-  | sudo tee /var/lib/rancher/k3s/agent/images/taskr-web.tar > /dev/null
-
-# Restart k3s and it will auto-import
-sudo systemctl restart k3s
+# Place .tar files here; k3s imports them automatically on startup.
+# Skipped unless the image exists locally (a failed save would leave an
+# empty .tar that k3s then fails to import).
+( set -o pipefail
+  IMG=ghcr.io/myorg/taskr-web:2.1.0   # your own image
+  podman image exists "$IMG" || { echo "Skipped: no local image $IMG"; exit 0; }
+  sudo mkdir -p /var/lib/rancher/k3s/agent/images/
+  # The images directory is root-owned, so write through sudo tee
+  podman save "$IMG" \
+    | sudo tee /var/lib/rancher/k3s/agent/images/taskr-web.tar > /dev/null \
+    || { echo "podman save failed: removing the partial tar"; sudo rm -f /var/lib/rancher/k3s/agent/images/taskr-web.tar; exit 0; }
+  # Restart k3s and it will auto-import
+  sudo systemctl restart k3s )
 ```
 
 > **Tip:** For large clusters, the official [k3s air-gap bundle](https://docs.k3s.io/installation/airgap) with a pre-populated `agent/images/` directory on each node scales better than per-node manual imports.
