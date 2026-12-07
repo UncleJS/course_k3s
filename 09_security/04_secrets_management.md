@@ -410,7 +410,7 @@ providers:
 
 ## Sealed Secrets — Bitnami
 
-> **Bitnami note:** Sealed Secrets lives in the `bitnami-labs` GitHub organisation (VMware/Broadcom) and is still maintained and published from `bitnami-labs.github.io/sealed-secrets`. This is separate from the Bitnami application catalog, which moved its free versioned images to `docker.io/bitnamilegacy` (no updates) and its charts behind "Bitnami Secure Images" in 2025. Do not use `charts.bitnami.com` for new work.
+> **Bitnami note:** Sealed Secrets lives in the `bitnami-labs` GitHub organisation (VMware/Broadcom) and is still maintained; its Helm chart is now published as a GitHub release asset (the old `bitnami-labs.github.io/sealed-secrets` Helm repo is gone). This is separate from the Bitnami application catalog, which moved its free versioned images to `docker.io/bitnamilegacy` (no updates) and its charts behind "Bitnami Secure Images" in 2025. Do not use `charts.bitnami.com` for new work.
 
 Sealed Secrets solve the GitOps problem: how do you store Secret manifests in Git safely? A `SealedSecret` is encrypted with a cluster-public key and can only be decrypted by the Sealed Secrets controller running in your cluster.
 
@@ -438,13 +438,13 @@ flowchart LR
 
 ### Installing the controller
 
+The old Helm repo (`bitnami-labs.github.io/sealed-secrets`) is gone, so install the chart straight from its GitHub release; the URL pins chart 2.22.0 (controller v0.41.2):
+
 ```bash
-# Install via Helm
-helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
-helm repo update
-helm install sealed-secrets sealed-secrets/sealed-secrets \
+# Install via Helm (upgrade --install: safe to run again)
+helm upgrade --install sealed-secrets \
+  https://github.com/bitnami-labs/sealed-secrets/releases/download/helm-v2.22.0/sealed-secrets-2.22.0.tgz \
   --namespace kube-system \
-  --version 2.22.0 \
   --set fullnameOverride=sealed-secrets-controller
 
 # Verify
