@@ -551,7 +551,7 @@ Then **choose ONE** of the two paths.
 NODE_IP=$(hostname -I | awk '{print $1}')
 
 # Deploy the app; the Certificate is switched from Let's Encrypt to the lab CA
-sed 's/name: letsencrypt-staging/name: lab-ca/' labs/ingressroute-tls.yaml | kubectl apply -f -
+sed 's/name: letsencrypt-staging/name: lab-ca/' ~/course_k3s/07_ingress_and_tls/labs/ingressroute-tls.yaml | kubectl apply -f -
 
 # Wait for the certificate (no -w watch, so the rest of the paste still runs)
 kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=120s
@@ -565,14 +565,13 @@ curl -v --resolve myapp.example.com:443:"$NODE_IP" --cacert lab-ca.crt \
 **Path B (choose ONE): Let's Encrypt.** Only if you own a real domain whose DNS points at a public IP of this node, with port 80 reachable from the internet. Replace `myapp.example.com` in `labs/ingressroute-tls.yaml` with that domain first.
 
 ```bash
-# Create the issuers with your real email address
-LE_EMAIL="REPLACE_ME"
-if [ "$LE_EMAIL" = REPLACE_ME ]; then
-  echo "set LE_EMAIL first"
-else
-  # The address goes into the applied copy only; the lab file stays unchanged
-  sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
-fi
+( LE_EMAIL="REPLACE_ME"   # set to your real email address to run Path B
+[ "$LE_EMAIL" != REPLACE_ME ] || { echo "Skipped Path B: set LE_EMAIL first"; exit 0; }
+cd ~/course_k3s/07_ingress_and_tls || exit 0
+
+# Create the issuers with your real email address.
+# The address goes into the applied copy only; the lab file stays unchanged
+sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
 
 # Deploy app with TLS IngressRoute
 kubectl apply -f labs/ingressroute-tls.yaml
@@ -584,6 +583,7 @@ kubectl wait --for=condition=Ready certificate/myapp-cert -n tls-demo --timeout=
 # here; check that the issuer line names "(STAGING)", not "TRAEFIK DEFAULT CERT".
 # With letsencrypt-prod, drop -k.
 curl -kv https://myapp.example.com/ 2>&1 | grep -E "SSL|subject|issuer"
+)
 ```
 
 Cleanup (both paths):
