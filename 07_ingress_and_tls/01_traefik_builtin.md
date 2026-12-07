@@ -378,6 +378,8 @@ curl -H "Host: demo.example.com" "http://${NODE_IP}/"          # Ingress
 curl -H "Host: route.example.com" "http://${NODE_IP}/"         # IngressRoute
 ```
 
+> **From another machine:** Traefik's ports 80 and 443 are DNAT'd by k3s's ServiceLB, which firewalld usually lets through without a rule (see [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If `curl` from your workstation times out while it works on the node, open them: `sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`.
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
