@@ -300,9 +300,9 @@ persistence:
   defaultClass: false            # keep local-path as the only default StorageClass
   defaultClassReplicaCount: 1    # replicas for the 'longhorn' StorageClass
 defaultSettings:
-  defaultReplicaCount:           # replicas for volumes created in the Longhorn UI
-    v1: "1"
-    v2: "1"
+  # Replicas for volumes created in the Longhorn UI. Since Longhorn 1.10 this is
+  # a JSON string with one value per data engine (chart default: v1 and v2 = 3).
+  defaultReplicaCount: '{"v1":"1","v2":"1"}'
 EOF
 
 helm repo add longhorn https://charts.longhorn.io
@@ -362,9 +362,7 @@ spec:
       defaultClass: false          # keep local-path as the only default StorageClass
       defaultClassReplicaCount: 1  # single node; use 3 on a 3+ node cluster
     defaultSettings:
-      defaultReplicaCount:
-        v1: "1"
-        v2: "1"
+      defaultReplicaCount: '{"v1":"1","v2":"1"}'   # JSON string, one value per data engine
 EOF
 
 # The helm-install job runs first, then the Longhorn pods start
@@ -505,17 +503,43 @@ allowVolumeExpansion: true       # ← Longhorn supports volume expansion!
 
 ```bash
 # Via UI: Volume → Create Snapshot
-# Via kubectl:
+# Via kubectl, for the longhorn-data PVC above. The Longhorn volume is named
+# after the PV, and Longhorn only snapshots an attached volume, so a small pod
+# mounts it first (deleted in Lab Cleanup).
+(
+VOL="$(kubectl get pvc longhorn-data -o jsonpath='{.spec.volumeName}')"
+[ -n "$VOL" ] || { echo "PVC longhorn-data not found or not bound: create it first"; exit 1; }
 kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: longhorn-data-user
+spec:
+  containers:
+  - name: sh
+    image: docker.io/library/busybox:1.38
+    command: ["sh", "-c", "date -u > /data/hello.txt && sleep 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: /data
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: longhorn-data
+EOF
+kubectl wait --for=condition=Ready pod/longhorn-data-user --timeout=180s || exit 1
+kubectl apply -f - <<EOF
 apiVersion: longhorn.io/v1beta2
 kind: Snapshot
 metadata:
   name: my-snapshot
   namespace: longhorn-system
 spec:
-  volume: pvc-abc123      # Longhorn volume name
+  volume: ${VOL}          # Longhorn volume name (= PV name)
   createSnapshot: true    # without this, Longhorn does not take the snapshot
 EOF
+kubectl get snapshots.longhorn.io -n longhorn-system my-snapshot
+)
 ```
 
 ### Backups to S3
@@ -619,7 +643,7 @@ kubectl get pvc -A -o json \
   | jq -r '.items[] | select((.spec.storageClassName // "") | startswith("longhorn")) | "\(.metadata.namespace) \(.metadata.name)"'
 ```
 
-Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
+Delete the pods/Deployments that mount those PVCs, then the PVCs themselves (for this lesson: `kubectl delete pod longhorn-data-user --ignore-not-found` and `kubectl delete pvc longhorn-data`), and check that no Longhorn volumes are left:
 
 ```bash
 kubectl get volumes.longhorn.io -n longhorn-system   # expect: No resources found

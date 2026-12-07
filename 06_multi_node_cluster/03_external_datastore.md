@@ -560,15 +560,19 @@ loginctl show-user "$USER" --property=Linger   # expect: Linger=yes
 
 **Step A2: create the secrets and the Quadlet units, then start MariaDB.** The k3s user's password is saved to `~/.mariadb-k3s.pass` (mode 600), because k3s needs it in its config file; the root password goes only into a Podman secret. A re-run reuses both, so they keep matching the data in the volume.
 
+> **Ran this step before 2026-12-07 and get `Access denied`?** An older version of this block saved the password with a trailing newline, and a re-run reuses that file, secret and volume. Run the MariaDB part of [Remove the lab](#option-a-quick-lab-with-local-mariadb-container) (the second block: it removes the units, volume, secrets and password file, but not k3s), then run this step again.
+
 ```bash
 (
 [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
 set -euo pipefail
 
 # 1. Passwords as Podman secrets (not in the unit files, not on the command line)
-[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 > ~/.mariadb-k3s.pass )
+# tr -d '\n': a secret keeps a trailing newline, but $(cat ...) below strips it,
+# so the password would not match
+[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 | tr -d '\n' > ~/.mariadb-k3s.pass )
 podman secret exists mariadb-k3s-pass || podman secret create mariadb-k3s-pass ~/.mariadb-k3s.pass
-podman secret exists mariadb-k3s-root || openssl rand -hex 16 | podman secret create mariadb-k3s-root -
+podman secret exists mariadb-k3s-root || openssl rand -hex 16 | tr -d '\n' | podman secret create mariadb-k3s-root -
 
 # 2. Quadlet units (rootless, under your home directory)
 mkdir -p ~/.config/containers/systemd
@@ -661,13 +665,13 @@ sudo /usr/local/bin/k3s-uninstall.sh
 Then remove MariaDB, its data and its secrets (this deletes the lab database for good):
 
 ```bash
-systemctl --user stop mariadb-k3s.service
+systemctl --user stop mariadb-k3s.service 2>/dev/null || true
 rm -f ~/.config/containers/systemd/mariadb-k3s.container ~/.config/containers/systemd/mariadb-k3s.volume
 systemctl --user daemon-reload
 systemctl --user reset-failed 2>/dev/null || true
 podman volume rm -f mariadb-k3s-data
-podman secret rm mariadb-k3s-pass mariadb-k3s-root
-podman image rm docker.io/library/mariadb:12.3
+podman secret rm --ignore mariadb-k3s-pass mariadb-k3s-root
+podman image rm --ignore docker.io/library/mariadb:12.3
 rm -f ~/.mariadb-k3s.pass
 # Optional, if no other user service needs to run at boot:
 # sudo loginctl disable-linger "$USER"

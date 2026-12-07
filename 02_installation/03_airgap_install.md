@@ -211,7 +211,7 @@ sequenceDiagram
 The install steps (Steps 3 to 6) need a host **where k3s is not installed**. Your course VM already runs k3s from Lessons 01 and 02, so pick one:
 
 1. **A second, fresh VM** (recommended): Rocky/RHEL 10, 2 vCPU, 2 GB RAM or more. Run Step 1 on the course VM (or any online machine) and copy the bundle over.
-2. **The course VM, after [Lesson 04](04_uninstall_and_cleanup.md)** has uninstalled k3s. Then this VM plays both roles: it is the "online machine" in Step 1, and from Step 3 on it installs only from the bundle. Skip Step 2.
+2. **The course VM, with k3s uninstalled**: run the uninstall in [Lesson 04](04_uninstall_and_cleanup.md), but **not** the reinstall at the end of that lesson (or run `sudo /usr/local/bin/k3s-uninstall.sh` now if you already reinstalled). Then this VM plays both roles: it is the "online machine" in Step 1, and from Step 3 on it installs only from the bundle. Skip Step 2.
 3. **Read only**: Step 1 is safe to run anywhere (it only downloads files into your home directory), but stop before Step 3.
 
 The install block in Step 5 refuses to run where k3s is already installed, so a whole-block paste cannot replace your working cluster.
@@ -286,6 +286,10 @@ echo "Bundle ready: $OUT"
 )
 ```
 
+> **If Step 1 stops at a checksum or a 404.** The values at the top of the block are pinned to this course's versions. To use another k3s release, or if `k3s-selinux` has a newer release, refresh them:
+> - `INSTALL_SH_SHA256`: download `https://raw.githubusercontent.com/k3s-io/k3s/<K3S_VERSION>/install.sh`, read it, then take `sha256sum install.sh`. There is no official checksum file for it, so reading it yourself is the check.
+> - `SELINUX_TAG` and `SELINUX_RPM`: take the newest `vX.Y.stable.N` tag and its `el9` RPM name from the [k3s-selinux releases](https://github.com/k3s-io/k3s-selinux/releases). The checksum file name (`sha256sum-centos9-noarch.txt`) is listed with the same release; if it differs there, change it in the block too.
+
 ### What you're downloading
 
 | File | Size (~) | Purpose |
@@ -347,6 +351,18 @@ rpm -q container-selinux k3s-selinux
 getenforce   # Enforcing is fine: the policy now covers k3s
 ```
 
+**Firewall and kernel modules (firewalld hosts).** A fresh VM (option 1 in [Lab Setup](#lab-setup-on-one-vm)) does not have the rules from [Lesson 01](01_single_node_quickstart.md#firewall-and-kernel-modules-before-the-first-install) yet. Without them CoreDNS stays at `0/1` and the Step 6 wait times out. Re-running these on the course VM is harmless:
+
+```bash
+# On the AIR-GAPPED host, before Step 5 (kernel-modules-extra comes from your mirror)
+sudo dnf install -y kernel-modules-extra
+sudo firewall-cmd --permanent --add-port=6443/tcp
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+sudo firewall-cmd --reload
+sudo firewall-cmd --zone=trusted --list-sources   # expect: 10.42.0.0/16 10.43.0.0/16
+```
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
@@ -379,11 +395,11 @@ Use this instead of Option A when your air-gapped site already runs an OCI regis
 
 ```bash
 # Option B, step 1: on the ONLINE machine, push the k3s system images to your registry.
-sudo dnf install -y skopeo
 REGISTRY="REPLACE_ME"   # e.g. registry.corp.internal (your registry, without https://)
 if [ "$REGISTRY" = REPLACE_ME ]; then
   echo "Set REGISTRY first"
 else
+  sudo dnf install -y skopeo
   skopeo login "$REGISTRY"
   while read -r img; do
     [ -n "$img" ] || continue

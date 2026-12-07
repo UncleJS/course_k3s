@@ -120,10 +120,13 @@ jobs:
       - name: Smoke test
         run: |
           IMAGE="${{ steps.names.outputs.repo }}:${{ steps.names.outputs.tag }}"
-          docker run -d --name smoke-${{ gitea.run_id }} "$IMAGE"
+          NAME="smoke-${{ gitea.run_id }}"
+          # Remove the container even when the check fails, so failed runs do
+          # not pile up containers in the DinD daemon
+          trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$NAME" "$IMAGE"
           sleep 3
-          docker exec smoke-${{ gitea.run_id }} wget -qO- http://127.0.0.1/ | grep -q "<h1>"
-          docker rm -f smoke-${{ gitea.run_id }}
+          docker exec "$NAME" wget -qO- http://127.0.0.1/ | grep -q "<h1>"
 
       - name: Push image
         run: docker push "${{ steps.names.outputs.repo }}:${{ steps.names.outputs.tag }}"

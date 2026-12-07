@@ -665,6 +665,8 @@ spec:
     secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
 
+> The lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) also attaches a `security-headers` Middleware (HSTS, frame and content-type headers) to this route and defines it in the same file. Add the `middlewares:` entry only together with that Middleware: a route that names a missing Middleware is not served.
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
