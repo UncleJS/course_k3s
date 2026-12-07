@@ -63,7 +63,9 @@ stat -fc %T /sys/fs/cgroup/   # must print "cgroup2fs": k3s v1.35+ needs cgroup 
 # Older k3s/kubelet versions require swap off.
 sudo swapoff -a
 # Optional: make it permanent if this host is dedicated to k3s.
-sudo sed -i '/ swap / s/^\(.*\)$/#\1/' /etc/fstab
+( SWAP_OFF_PERMANENT=REPLACE_ME   # set to yes to comment out swap in /etc/fstab
+  [ "$SWAP_OFF_PERMANENT" = yes ] || { echo "Skipped: set SWAP_OFF_PERMANENT=yes"; exit 0; }
+  sudo sed -i '/^[^#].* swap / s/^\(.*\)$/#\1/' /etc/fstab )
 ```
 
 ### Firewall and kernel modules (before the first install)
