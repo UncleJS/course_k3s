@@ -451,6 +451,15 @@ kubectl apply -k 'https://github.com/kubernetes-csi/external-snapshotter/deploy/
 kubectl -n kube-system rollout status deployment/snapshot-controller
 ```
 
+Nothing else in this course needs them. To remove the controller and the CRDs again (this also deletes any VolumeSnapshots):
+
+```bash
+kubectl delete -k 'https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=v8.7.1' --ignore-not-found
+kubectl delete crd volumesnapshotclasses.snapshot.storage.k8s.io \
+  volumesnapshotcontents.snapshot.storage.k8s.io \
+  volumesnapshots.snapshot.storage.k8s.io --ignore-not-found
+```
+
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
 ---
