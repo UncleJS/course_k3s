@@ -579,9 +579,9 @@ spec:
         - /spec/replicas   # ignore manual replica scaling
 ```
 
-Apply:
+Apply (**explanation only:** the example points at a placeholder repo and is not saved as a file; the [Lab](#lab) applies a real Application from `labs/argocd-application.yaml`):
 
-```bash
+```text
 kubectl apply -f my-application.yaml
 ```
 
@@ -678,7 +678,9 @@ argocd version --client
 
 ### Authentication
 
-```bash
+> **Explanation only: don't run this block.** `argocd.example.com` is a placeholder Ingress host. The [Lab](#lab) logs in through the port-forward.
+
+```text
 # The password: the initial one (if not changed yet) or the one you set
 ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
   -o jsonpath="{.data.password}" | base64 -d)
@@ -695,7 +697,9 @@ argocd logout argocd.example.com
 
 ### Managing applications
 
-```bash
+> **Explanation only: don't run this block.** `nginx-demo` is the example app from the UI section, which the course doesn't create; `argocd app delete` also asks for confirmation. Try the same commands on the Lab's `podinfo-helm-demo` app instead.
+
+```text
 # List all applications
 argocd app list
 kubectl get pods -n podinfo   # podinfo listens on 9898
@@ -721,7 +725,9 @@ argocd app delete nginx-demo
 
 ### Managing repositories
 
-```bash
+> **Explanation only: don't run this block.** The repo URL and token are placeholders.
+
+```text
 # Add a private repo
 argocd repo add https://github.com/my-org/my-private-repo \
   --username git \
@@ -744,7 +750,9 @@ if [ "$CONTEXT" = REPLACE_ME ]; then echo "set CONTEXT first"; else argocd clust
 
 ### Viewing logs and events
 
-```bash
+> **Explanation only: don't run this block.** It uses the example `nginx-demo` app, which the course doesn't create.
+
+```text
 # View application events
 argocd app get nginx-demo --show-operation
 
