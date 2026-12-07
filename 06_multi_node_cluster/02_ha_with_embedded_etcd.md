@@ -391,12 +391,16 @@ timeline
 
 To **remove** a failed server node from the cluster:
 ```bash
-# From a healthy server node
+# From a healthy server node of the HA cluster
+(
+[ "$(kubectl get nodes -l node-role.kubernetes.io/control-plane --no-headers | wc -l)" -ge 3 ] || { echo "Not an HA cluster with 3 servers: nothing deleted"; exit 0; }
+kubectl get node server-01 >/dev/null 2>&1 || { echo "No node server-01 (use the failed node's name)"; exit 0; }
 kubectl delete node server-01
 
 # k3s removes the etcd member of a deleted server node by itself.
 # Verify that it is gone (etcdctl_k3s from the section above)
 etcdctl_k3s member list --write-out=table
+)
 ```
 
 To **replace** it, provision a new VM with the same hostname and re-join using the same token.
@@ -421,7 +425,9 @@ etcdctl_k3s endpoint health --cluster
 **Test failover.** Only on the three-server HA cluster: on a single server, stopping k3s takes the whole cluster down. Run the stop on server-01, the check from your workstation (via the LB), then start server-01 again so the cluster is back to three members:
 
 ```bash
-sudo systemctl stop k3s    # on server-01
+# on server-01 (refuses on a host without embedded etcd, such as the single course node)
+( sudo test -d /var/lib/rancher/k3s/server/db/etcd || { echo "No embedded etcd here: not stopping k3s"; exit 0; }
+  sudo systemctl stop k3s )
 ```
 
 ```bash
