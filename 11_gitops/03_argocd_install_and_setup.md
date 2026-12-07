@@ -783,6 +783,8 @@ argocd app logs nginx-demo --kind Pod --name nginx-xxxx
 ## Lab
 
 ```bash
+cd ~/course_k3s/11_gitops   # the lab files are in labs/
+
 # 1. Install ArgoCD (skipped if you already installed it above)
 helm repo add argo https://argoproj.github.io/argo-helm
 helm repo update
@@ -835,6 +837,7 @@ kubectl get pods -n podinfo   # podinfo listens on 9898
 **Tear down when you finish the lab.** Run this before you move on: Argo CD takes 0.6-1.0 GB, and [Module 19](../19_end_to_end_lab/02_platform_setup.md) deploys its own podinfo into the same `podinfo` namespace with Flux, so a leftover Argo CD Application (with `selfHeal`) would fight it. Delete the Application first, while the Argo CD controller still runs, so its finalizer removes podinfo too:
 
 ```bash
+cd ~/course_k3s/11_gitops
 # Application and AppProject first: the controller cascades the delete to the
 # podinfo resources. Argo CD leaves the namespace it created, so delete it too.
 kubectl delete -f labs/argocd-application.yaml --ignore-not-found --wait=true

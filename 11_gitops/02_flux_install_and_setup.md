@@ -691,6 +691,8 @@ flux uninstall --namespace=flux-system --silent
 ## Lab
 
 ```bash
+cd ~/course_k3s/11_gitops   # the lab files are in labs/
+
 # 1. Install the Flux CLI
 curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
 flux --version
@@ -739,6 +741,7 @@ fi
 **Tear down when you finish the lab.** Run Flux or Argo CD, not both: remove Flux before you start [Lesson 03](03_argocd_install_and_setup.md). Delete the lab objects first, while the controllers still run, so Flux prunes the podinfo Deployment and the helm-controller uninstalls the Helm release; then uninstall Flux. The files bootstrap committed to your `fleet-infra` repo stay there, and bootstrapping again later reuses them.
 
 ```bash
+cd ~/course_k3s/11_gitops
 kubectl delete -f labs/flux-kustomization.yaml --ignore-not-found
 kubectl wait --for=delete helmrelease/podinfo -n default --timeout=180s || true
 kubectl wait --for=delete ns/podinfo-kustomize --timeout=180s || true
