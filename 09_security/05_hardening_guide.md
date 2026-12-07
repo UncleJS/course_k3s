@@ -696,7 +696,11 @@ sudo ss -tlnp | grep 6443    # 0.0.0.0:6443 or *:6443 means every interface
 
 > **Before you change the bind address:** afterwards the API no longer answers on 127.0.0.1, so every kubeconfig that points at `https://127.0.0.1:6443` (for example a copy in `~/.kube/config` on the node, or an SSH tunnel) stops working until you change its `server:` to `https://NODE_IP:6443`. k3s rewrites `/etc/rancher/k3s/k3s.yaml` itself on restart. The address must be one that this host really has, or k3s fails to start; the block below checks that.
 
+This is optional: the rest of the course works either way. The block only runs if you set `BIND_API=yes` on its first line. It copies the rewritten `k3s.yaml` to `~/.kube/config` again, so `kubectl` on the node keeps working.
+
 ```bash
+( BIND_API=REPLACE_ME   # set to yes to bind the API server to one address (127.0.0.1:6443 stops working)
+[ "$BIND_API" = yes ] || { echo "Skipped: set BIND_API=yes"; exit 0; }
 # Listen on the internal interface only. Use the k3s flags, not
 # kube-apiserver-arg (see the note in the API server flags above).
 # NODE_IP defaults to this node's first address. If the node has several and
@@ -706,17 +710,25 @@ NODE_IP=${NODE_IP:-$(hostname -I | awk '{print $1}')}
 echo "Binding the API server to $NODE_IP"
 if [ -n "$NODE_IP" ] && ip -o addr show | grep -q "inet $NODE_IP/"; then
   sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-  sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml <<EOF
+  sudo tee /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml >/dev/null <<EOF
 bind-address: $NODE_IP
 advertise-address: $NODE_IP
 EOF
   sudo systemctl restart k3s
+  # k3s rewrote k3s.yaml with the new address: copy it to your kubeconfig again
+  sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+  for i in $(seq 1 60); do
+    kubectl get --raw /readyz >/dev/null 2>&1 && break
+    sleep 2
+  done
+  kubectl get nodes
 else
   echo "$NODE_IP is not an address of this host; nothing changed"
 fi
+)
 ```
 
-To undo: `sudo rm /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml && sudo systemctl restart k3s`.
+To undo: `sudo rm -f /etc/rancher/k3s/config.yaml.d/60-bind-address.yaml && sudo systemctl restart k3s && sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config`.
 
 ### Using a bastion / jump host
 
