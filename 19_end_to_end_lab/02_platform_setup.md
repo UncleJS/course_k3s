@@ -34,7 +34,7 @@ Install them in this order: the app's `Certificate` needs cert-manager's CRDs, i
 ```mermaid
 flowchart LR
     K["k3s + Traefik"] --> CM[cert-manager]
-    CM --> CA[lab-ca issuer]
+    CM --> CA[e2e-lab-ca issuer]
     K --> MON[kube-prometheus-stack]
     K --> FX[Flux]
     CA --> APP(["App, Lesson 03"])
@@ -96,15 +96,16 @@ kubectl -n cert-manager rollout status deploy/cert-manager-cainjector --timeout=
 
 ## Step 3 — Create the Lab CA
 
-[`labs/platform-issuers.yaml`](labs/platform-issuers.yaml) creates three objects: a self-signed bootstrap issuer, a root CA certificate signed by it, and the `lab-ca` ClusterIssuer that signs app certificates with that root.
+[`labs/platform-issuers.yaml`](labs/platform-issuers.yaml) creates three objects: a self-signed bootstrap issuer, a root CA certificate signed by it, and the `e2e-lab-ca` ClusterIssuer that signs app certificates with that root. The name differs from Module 07's `lab-ca` on purpose, so this lab neither changes nor deletes that issuer.
 
 ```bash
 kubectl apply -f 19_end_to_end_lab/labs/platform-issuers.yaml
 
 kubectl get clusterissuer
 # NAME                   READY   AGE
-# lab-ca                 True    10s
+# e2e-lab-ca             True    10s
 # selfsigned-bootstrap   True    10s
+# (plus Module 07's issuers, such as lab-ca, if you did Module 07)
 
 kubectl get certificate -n cert-manager
 # NAME          READY   SECRET        AGE
@@ -216,7 +217,7 @@ flux check
 Run this block. Every line must report what the comment says before you continue to [Lesson 03](03_app_ingress_and_tls.md).
 
 ```bash
-kubectl get clusterissuer lab-ca -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'; echo   # True
+kubectl get clusterissuer e2e-lab-ca -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'; echo   # True
 kubectl get crd servicemonitors.monitoring.coreos.com prometheusrules.monitoring.coreos.com -o name    # 2 lines
 kubectl get crd kustomizations.kustomize.toolkit.fluxcd.io gitrepositories.source.toolkit.fluxcd.io -o name  # 2 lines
 kubectl get crd middlewares.traefik.io -o name                                                         # 1 line

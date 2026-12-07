@@ -153,7 +153,7 @@ What to expect within about 30 seconds:
 | Ingress `podinfo` | `ADDRESS` shows your node IP |
 | PodDisruptionBudget | `ALLOWED DISRUPTIONS 1` |
 
-If the Certificate stays `False`, follow the chain from the top: `kubectl describe certificate podinfo -n podinfo`, then the `CertificateRequest` it names, then `kubectl describe clusterissuer lab-ca`.
+If the Certificate stays `False`, follow the chain from the top: `kubectl describe certificate podinfo -n podinfo`, then the `CertificateRequest` it names, then `kubectl describe clusterissuer e2e-lab-ca`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

@@ -43,7 +43,7 @@ bash "$COURSE"/19_end_to_end_lab/labs/verify.sh --host "$HOST" --ca "$CA"
 ```text
 == Platform ==
   PASS cert-manager is running
-  PASS ClusterIssuer lab-ca is Ready
+  PASS ClusterIssuer e2e-lab-ca is Ready
   PASS Prometheus Operator CRDs exist
   PASS Flux controllers are running
 
@@ -287,6 +287,7 @@ kubectl delete secret e2e-lab-git-auth -n flux-system --ignore-not-found
 [ -f "$COURSE/19_end_to_end_lab/labs/platform-issuers.yaml" ] \
   && kubectl delete -f "$COURSE"/19_end_to_end_lab/labs/platform-issuers.yaml --ignore-not-found \
   || echo "set COURSE first, then delete platform-issuers.yaml"
+kubectl delete secret lab-root-ca -n cert-manager --ignore-not-found   # cert-manager keeps a Certificate's Secret
 
 # Leftovers outside the cluster (~/lab-ca.crt exists if you re-exported the CA in Lesson 05)
 rm -f "$CA" ~/lab-ca.crt
