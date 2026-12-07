@@ -566,9 +566,11 @@ loginctl show-user "$USER" --property=Linger   # expect: Linger=yes
 set -euo pipefail
 
 # 1. Passwords as Podman secrets (not in the unit files, not on the command line)
-[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 > ~/.mariadb-k3s.pass )
+# tr -d '\n': a secret keeps a trailing newline, but $(cat ...) below strips it,
+# so the password would not match
+[ -s ~/.mariadb-k3s.pass ] || ( umask 077; openssl rand -hex 16 | tr -d '\n' > ~/.mariadb-k3s.pass )
 podman secret exists mariadb-k3s-pass || podman secret create mariadb-k3s-pass ~/.mariadb-k3s.pass
-podman secret exists mariadb-k3s-root || openssl rand -hex 16 | podman secret create mariadb-k3s-root -
+podman secret exists mariadb-k3s-root || openssl rand -hex 16 | tr -d '\n' | podman secret create mariadb-k3s-root -
 
 # 2. Quadlet units (rootless, under your home directory)
 mkdir -p ~/.config/containers/systemd
