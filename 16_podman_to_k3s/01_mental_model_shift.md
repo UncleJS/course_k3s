@@ -163,6 +163,8 @@ If a pod crashes at step 7, the ReplicaSet controller sees that `actualReplicas 
 
 ## How Podman Commands Map to kubectl
 
+> **Explanation only: don't paste this block.** It is a side-by-side cheat sheet: each `podman` line is followed by its `kubectl` equivalent, and both act on a container or Pod named `web` that the lab does not create. Pasted as a whole, it would start a Podman container on host port 8080, leave a `web` Pod and NodePort Service behind, and stop at the interactive `exec -it` shells.
+
 ```bash
 # ── Run a container ───────────────────────────────────────────────────────────
 # Podman
@@ -229,6 +231,9 @@ kubectl cp web:/etc/nginx/nginx.conf ./nginx.conf
 
 ### Podman Networking
 In Podman you explicitly map host ports:
+
+> **Explanation only: don't paste this block.** It starts long-running containers on the course node.
+
 ```bash
 podman run -p 8080:80 nginx         # host:8080 → container:80
 podman run --network=mynet nginx    # attach to named network
@@ -329,6 +334,8 @@ This is a massive improvement over Podman, where you have to manage `/etc/hosts`
 ## Volume and Storage Mental Model Shift
 
 ### Podman Volumes
+> **Explanation only: don't paste this block.** It starts containers and bind-mounts `/home/user/data`, which does not exist on the course node.
+
 ```bash
 podman volume create mydata
 podman run -v mydata:/data nginx
