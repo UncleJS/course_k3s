@@ -166,7 +166,7 @@ if [ "$LE_EMAIL" = REPLACE_ME ]; then
   echo "set LE_EMAIL first"
 else
   # The address goes into the applied copy only; the lab file stays unchanged
-  sed "s|you@example\.com|$LE_EMAIL|g" labs/cert-manager-issuer.yaml | kubectl apply -f -
+  sed "s|you@example\.com|$LE_EMAIL|g" ~/course_k3s/07_ingress_and_tls/labs/cert-manager-issuer.yaml | kubectl apply -f -
 fi
 
 # Verify
