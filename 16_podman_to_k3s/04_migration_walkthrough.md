@@ -1963,7 +1963,7 @@ curl http://localhost:${K3S_PORT}/
 kubectl delete namespace lab-migration --ignore-not-found
 ```
 
-**Clean up the whole lesson** when you are done with Module 16. This removes the Podman `taskr` stack **with its volumes** (`down -v` deletes the PostgreSQL and Redis data) and the `taskr`, `taskr-staging` and `lab-migration` namespaces. It is guarded: set `CLEAN_UP=yes` to run it.
+**Clean up the whole lesson** when you are done with Module 16. This removes the Podman `taskr` stack **with its volumes** (`down -v` deletes the PostgreSQL and Redis data) the `taskr`, `taskr-staging` and `lab-migration` namespaces, and the `~/taskr-app` folder with its sealed secret. It is guarded: set `CLEAN_UP=yes` to run it.
 
 ```bash
 ( CLEAN_UP=REPLACE_ME   # set to yes to remove the lesson's Podman stack and namespaces
@@ -1973,7 +1973,8 @@ kubectl delete namespace lab-migration --ignore-not-found
   podman rm -f legacy-web 2>/dev/null || true
   for ns in taskr taskr-staging lab-migration; do
     kubectl delete namespace "$ns" --ignore-not-found
-  done )
+  done
+  rm -rf ~/taskr-app )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
