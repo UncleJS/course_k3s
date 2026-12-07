@@ -662,7 +662,9 @@ When you have finished this lesson, turn audit logging off again: the log grows 
 sudo rm -f /etc/rancher/k3s/config.yaml.d/50-audit.yaml
 sudo systemctl restart k3s
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
-sudo rm -f /etc/k3s/audit-policy.yaml
+# keep the policy if Module 09's API-server flags still point at it
+sudo grep -rqs 'audit-policy-file' /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/ \
+  || sudo rm -f /etc/k3s/audit-policy.yaml
 sudo sh -c 'rm -f /var/lib/rancher/k3s/server/logs/audit*.log'
 )
 ```
