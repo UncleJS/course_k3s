@@ -267,9 +267,12 @@ docker buildx build \
 docker buildx imagetools inspect "ghcr.io/$GHCR_ORG/taskr-web:1.0.0"
 ```
 
+The same steps as a reusable script for several services. It also runs on the Docker host, from the folder that holds one sub-folder per service (`./web/`, `./worker/`). Write it to a file, then run it with your registry set:
+
 ```bash
-# Helper script: build-and-push.sh
+cat > build-and-push.sh <<'EOF'
 #!/usr/bin/env bash
+# build-and-push.sh — build and push every service image
 set -euo pipefail
 
 REGISTRY=${REGISTRY:?set REGISTRY, e.g. ghcr.io/your-org}
@@ -287,6 +290,11 @@ for svc in "${services[@]}"; do
     "./$svc/"
   echo "✅ $svc pushed as $TAG"
 done
+EOF
+
+( REGISTRY="REPLACE_ME"   # e.g. ghcr.io/your-org
+  [ "$REGISTRY" != REPLACE_ME ] || { echo "Skipped: set REGISTRY first"; exit 0; }
+  REGISTRY="$REGISTRY" bash build-and-push.sh )
 ```
 
 ### CI/CD Pipeline Integration
