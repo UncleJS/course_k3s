@@ -636,13 +636,13 @@ flowchart TD
 
 ```bash
 # Create a test namespace
-kubectl create namespace secrets-demo
+kubectl create namespace secrets-demo --dry-run=client -o yaml | kubectl apply -f -
 
 # Create a secret
 kubectl create secret generic app-secret \
   --from-literal=api-key='abc123' \
   --from-literal=db-password='hunter2' \
-  -n secrets-demo
+  -n secrets-demo --dry-run=client -o yaml | kubectl apply -f -
 
 # Deploy a pod that consumes the secret via volume mount
 kubectl apply -n secrets-demo -f - <<EOF
@@ -689,22 +689,28 @@ echo
 # Check audit logs for secret access (if enabled)
 # sudo grep '"resource":"secrets"' /var/lib/rancher/k3s/server/logs/audit.log
 
-# Sealed Secrets lab: the encryptedData values in the file are placeholders.
-# First install the controller and kubeseal (see the file header), then seal
-# real values for YOUR cluster and paste them into the file:
+# Sealed Secrets lab: needs the controller and kubeseal from the sections above.
+# Seal real values for YOUR cluster into a file (the encryptedData values in
+# labs/sealed-secret-example.yaml are only placeholders), then apply it
+kubectl create namespace sealed-demo --dry-run=client -o yaml | kubectl apply -f -
 kubectl create secret generic app-credentials \
   --namespace sealed-demo \
   --from-literal=api-key='demo-api-key' \
   --from-literal=db-password='demo-password' \
   --dry-run=client -o yaml \
 | kubeseal --controller-namespace kube-system \
-    --controller-name sealed-secrets-controller --format yaml
-# Then apply the edited file
-kubectl apply -f labs/sealed-secret-example.yaml
+    --controller-name sealed-secrets-controller --format yaml > sealed-app-credentials.yaml
+kubectl apply -f sealed-app-credentials.yaml
 
-# Clean up
-kubectl delete namespace secrets-demo
-kubectl delete namespace sealed-demo
+# The controller decrypts it and creates the plain Secret
+kubectl wait --for=create secret/app-credentials -n sealed-demo --timeout=60s
+kubectl get secret app-credentials -n sealed-demo -o jsonpath='{.data.api-key}' | base64 -d
+echo
+
+# Clean up (the sealed-secrets controller stays installed: Module 16 uses it)
+kubectl delete namespace secrets-demo --ignore-not-found
+kubectl delete namespace sealed-demo --ignore-not-found
+rm -f sealed-app-credentials.yaml
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for the Sealed Secrets workflow.
