@@ -228,7 +228,10 @@ flowchart TD
 
 ### Customising Traefik (Real Example)
 
-```yaml
+There is only one `traefik` HelmChartConfig, and [Module 07](../07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) already wrote it to `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`. The block below rewrites that same file with Module 07's settings (including the dashboard) plus the new ones, so nothing from Module 07 is lost:
+
+```bash
+sudo tee /var/lib/rancher/k3s/server/manifests/traefik-config.yaml >/dev/null <<'EOF'
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -242,6 +245,11 @@ spec:
       access:
         enabled: true
         format: json
+
+    # From Module 07: create the dashboard IngressRoute
+    ingressRoute:
+      dashboard:
+        enabled: true
 
     # Optional: redirect HTTP to HTTPS globally. Left commented out on purpose:
     # with it on, every plain-HTTP test in later modules returns a 301.
@@ -267,17 +275,14 @@ spec:
     metrics:
       prometheus:
         entryPoint: traefik
+EOF
+
+# k3s applies the file within seconds; wait for Traefik to restart with the new config
+sleep 15
+kubectl rollout status deploy/traefik -n kube-system --timeout=180s
 ```
 
-Save the YAML above as `traefik-config.yaml`, then apply it. It replaces any Traefik `HelmChartConfig` you applied in Module 07, so merge in any settings from there that you want to keep (for example the dashboard).
-
-```bash
-# Apply the config
-kubectl apply -f traefik-config.yaml
-
-# Watch Traefik pod restart with new config
-kubectl rollout status deploy/traefik -n kube-system
-```
+Keep every Traefik setting in this one file. A `kubectl apply` of another `traefik` HelmChartConfig would replace these values, and k3s writes the file back over it at its next restart.
 
 > **One config per chart:** There can only be one `HelmChartConfig` per `HelmChart`. If you need to manage values from multiple sources, use Flux's `HelmRelease` instead (covered in Module 11).
 
