@@ -58,8 +58,9 @@ graph TD
     C1 --- NET
 ```
 
-```yaml
-# simple-pod.yaml
+```bash
+# Write simple-pod.yaml in the current directory, then apply it
+cat > simple-pod.yaml <<'EOF'
 apiVersion: v1
 kind: Pod
 metadata:
@@ -79,13 +80,12 @@ spec:
         limits:
           cpu: "200m"
           memory: "128Mi"
-```
-
-```bash
+EOF
 kubectl apply -f simple-pod.yaml
 kubectl get pods
 kubectl describe pod my-pod
 kubectl delete pod my-pod
+rm -f simple-pod.yaml
 ```
 
 > **Important:** Bare pods are not self-healing. If a bare pod dies, it stays dead. The scheduler will not restart it, the controller manager will not notice it is gone, and no new pod will be created. For any workload that must remain running, always use a **Deployment**.
@@ -324,8 +324,9 @@ The ReplicaSet controller runs a continuous reconciliation loop:
 
 A **Deployment** manages ReplicaSets and adds declarative updates, rollouts, and rollbacks. When you change a Deployment's pod template (e.g., update the image), the Deployment controller creates a *new* ReplicaSet for the new version and gradually scales it up while scaling down the old one.
 
-```yaml
-# deployment.yaml
+```bash
+# Write deployment.yaml in the current directory (removed in the cleanup further down)
+cat > deployment.yaml <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -370,9 +371,8 @@ spec:
               port: 80
             initialDelaySeconds: 15
             periodSeconds: 20
-```
+EOF
 
-```bash
 # Apply the deployment
 kubectl apply -f deployment.yaml
 
@@ -384,10 +384,13 @@ kubectl rollout status deployment/my-app
 kubectl scale deployment my-app --replicas=5
 
 # Update image (triggers rolling update)
-kubectl set image deployment/my-app app=nginx:1.30-alpine
+# (the container is named "app"; nginx:1.30 differs from the nginx:1.30-alpine it runs now)
+kubectl set image deployment/my-app app=nginx:1.30
+kubectl rollout status deployment/my-app
 
-# Rollback
+# Rollback to the nginx:1.30-alpine revision
 kubectl rollout undo deployment/my-app
+kubectl rollout status deployment/my-app
 
 # View rollout history
 kubectl rollout history deployment/my-app
@@ -583,7 +586,36 @@ flowchart LR
 ```
 
 ```bash
-# Apply deployment + service
+# Write service.yaml (ClusterIP + NodePort from above; the LoadBalancer is left out because
+# Traefik already holds ports 80 and 443), then apply deployment + service
+cat > service.yaml <<'EOF'
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-app
+spec:
+  selector:
+    app: my-app
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-app-nodeport
+spec:
+  selector:
+    app: my-app
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80
+      nodePort: 30080
+  type: NodePort
+EOF
 kubectl apply -f deployment.yaml
 kubectl apply -f service.yaml
 
@@ -598,6 +630,10 @@ kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
 # Test NodePort from outside (run on the node; from another machine use the node's IP)
 NODE_IP=$(hostname -I | awk '{print $1}')
 curl "http://${NODE_IP}:30080"
+
+# Clean up (frees NodePort 30080 for later lessons)
+kubectl delete -f service.yaml -f deployment.yaml --ignore-not-found
+rm -f deployment.yaml service.yaml
 ```
 
 > **Debugging endpoints:** If `kubectl get endpointslices` shows no addresses (`<unset>`), the selector isn't matching any pods. Compare `kubectl describe svc my-app` (shows the selector) against `kubectl get pods --show-labels` (shows the actual labels). One typo — `App: my-app` vs `app: my-app` — will break it.
