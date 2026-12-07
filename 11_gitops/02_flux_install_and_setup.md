@@ -746,7 +746,11 @@ kubectl delete -f labs/flux-kustomization.yaml --ignore-not-found
 kubectl wait --for=delete helmrelease/podinfo -n default --timeout=180s || true
 kubectl wait --for=delete ns/podinfo-kustomize --timeout=180s || true
 
-command -v flux >/dev/null && kubectl get ns flux-system >/dev/null 2>&1 && flux uninstall --silent || echo "Flux not installed"
+if command -v flux >/dev/null && kubectl get ns flux-system >/dev/null 2>&1; then
+  flux uninstall --silent
+else
+  echo "Flux not installed"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
