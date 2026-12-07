@@ -347,17 +347,14 @@ k3s follows the upstream Kubernetes support window: only the **most recent minor
 | `testing` | Pre-release/RC builds |
 | `v1.37` | Pin to a specific minor version's latest patch |
 
-> **Don't run this yet.** You install k3s in [Module 02](../02_installation/01_single_node_quickstart.md), after the firewall steps there, with an exact pinned version. This block only shows the syntax.
+> **Don't run this yet.** You install k3s in [Module 02](../02_installation/01_single_node_quickstart.md), after the firewall steps there. This block only shows the channel syntax.
 
-```bash
-(
-if command -v k3s >/dev/null 2>&1; then echo "k3s is already installed: nothing to do here"; exit 0; fi
-# Install from a specific channel (Module 02 pins an exact version instead)
+```text
+# Install from a specific channel (syntax only: Module 02 installs k3s)
 curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=v1.37 sh -
 
 # Check current k3s version
 k3s --version
-)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
