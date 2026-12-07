@@ -70,7 +70,7 @@ Throughout this lesson we migrate **"Taskr"** — a task-management web app with
 | Web app | podinfo 6.17.0 (stand-in for the Taskr app) | `web` service, port 9898 |
 | Database | PostgreSQL 18 | `db` service (`taskr-postgres`), internal only |
 | Cache | Redis 8 | `cache` service (`taskr-redis`), internal only |
-| Reverse proxy | Caddy 2 | `proxy` service, ports 8080/8443 |
+| Reverse proxy | Caddy 2 | `proxy` service, port 8080 (`caddy reverse-proxy` command, no Caddyfile) |
 | Data volume | `taskr_pgdata` / `taskr_redisdata` | Podman named volumes |
 
 The lab uses the stack from [Lesson 02](02_compose_to_k3s.md) (`labs/podman-compose-example.yml`, project name `taskr`). Run the commands from the `16_podman_to_k3s/` folder.
@@ -223,7 +223,7 @@ CONTAINERS:
 
   taskr-caddy
     image: docker.io/library/caddy:2-alpine  (PUBLIC — REPLACING with Traefik IngressRoute)
-    ports: 8080->80/tcp, 8443->443/tcp
+    ports: 8080->80/tcp
 
 VOLUMES:
   taskr_pgdata   → will become a PVC (10 Gi)

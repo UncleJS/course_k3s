@@ -1074,7 +1074,7 @@ sudo dnf install -y podman-compose
 
 # ── Part 1: Run the Compose app with podman-compose ────────────────────────
 # -p taskr pins the project name, so the volumes are taskr_pgdata / taskr_redisdata.
-# Caddy publishes 8080/8443: rootless Podman cannot bind 80/443, and Traefik holds them.
+# Caddy publishes 8080: rootless Podman cannot bind 80/443, and Traefik holds them.
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d
 podman-compose -p taskr -f labs/podman-compose-example.yml ps
 # Wait up to 120 s for Caddy -> podinfo to answer (images may still be pulling)
