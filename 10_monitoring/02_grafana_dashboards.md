@@ -59,7 +59,7 @@ Grafana is an open-source visualization platform that turns Prometheus time-seri
 kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
 ```
 
-Then open `http://localhost:3000` in your browser.
+Then open `http://localhost:3000` in your browser. On a headless node, forward the port over SSH from your workstation first: see [Lesson 01, Step 5](01_prometheus_stack.md#step-5--quick-access-port-forward).
 
 Default credentials set in the Helm values:
 - **Username:** `admin`
