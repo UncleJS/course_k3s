@@ -63,8 +63,9 @@ The separation of concerns:
 
 A PV is a piece of storage provisioned by an admin or dynamically by a StorageClass:
 
-```yaml
+```bash
 # manual-pv.yaml — manual (static) PV, hostPath example
+cat > manual-pv.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -81,9 +82,7 @@ spec:
   hostPath:
     path: /mnt/data/pv01
     type: DirectoryOrCreate
-```
-
-```bash
+EOF
 kubectl apply -f manual-pv.yaml
 kubectl get pv
 # NAME           CAPACITY   ACCESS MODES   RECLAIM POLICY   STATUS      STORAGECLASS   AGE
@@ -98,8 +97,8 @@ kubectl get pv
 
 A PVC requests storage from the cluster:
 
-```yaml
-# pvc.yaml
+```bash
+cat > pvc.yaml <<'EOF'
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -118,15 +117,21 @@ spec:
   # selector:
   #   matchLabels:
   #     type: local
-```
-
-```bash
+EOF
 kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f pvc.yaml
 kubectl get pvc -n production
 # NAME       STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   AGE
 # app-data   Pending                                      local-path     10s
 # local-path uses WaitForFirstConsumer: the PVC binds once a pod uses it
+```
+
+Clean up these two examples (the PV keeps its `Retain` policy, so delete it by hand):
+
+```bash
+kubectl delete namespace production --ignore-not-found
+kubectl delete pv manual-pv-01 --ignore-not-found
+rm -f manual-pv.yaml pvc.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
