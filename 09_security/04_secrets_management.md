@@ -447,7 +447,8 @@ The old Helm repo (`bitnami-labs.github.io/sealed-secrets`) is gone, so install 
 helm upgrade --install sealed-secrets \
   https://github.com/bitnami-labs/sealed-secrets/releases/download/helm-v2.22.0/sealed-secrets-2.22.0.tgz \
   --namespace kube-system \
-  --set fullnameOverride=sealed-secrets-controller
+  --set fullnameOverride=sealed-secrets-controller \
+  --wait --timeout 180s
 
 # Verify
 kubectl get pods -n kube-system -l app.kubernetes.io/name=sealed-secrets
@@ -483,6 +484,8 @@ kubectl create secret generic db-credentials \
 # plain-secret.yaml, which must never be committed)
 # kubeseal --format yaml < plain-secret.yaml > sealed-secret.yaml
 
+(
+[ -s sealed-db-credentials.yaml ] || { echo "kubeseal wrote nothing (is the controller running?): db-credentials kept"; exit 1; }
 # The plain db-credentials Secret from the start of this lesson is in the way:
 # the controller never overwrites a Secret it does not own, so delete it first
 kubectl delete secret db-credentials --ignore-not-found
@@ -493,6 +496,7 @@ kubectl apply -f sealed-db-credentials.yaml
 # The controller automatically creates the plain Secret
 kubectl wait --for=create secret/db-credentials --timeout=60s
 kubectl get secret db-credentials
+)
 ```
 
 See [`labs/sealed-secret-example.yaml`](labs/sealed-secret-example.yaml) for a complete annotated example.
