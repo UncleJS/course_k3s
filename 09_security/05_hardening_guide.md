@@ -806,9 +806,14 @@ sequenceDiagram
 ```
 
 ```bash
-# Install Trivy
-curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sudo sh -s -- -b /usr/local/bin v0.77.0
+# Install Trivy from the pinned release tarball, checked against the release checksums
+# (find newer releases at https://github.com/aquasecurity/trivy/releases)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt &&
+  grep ' trivy_0.77.0_Linux-64bit.tar.gz$' trivy_0.77.0_checksums.txt | sha256sum -c - &&
+  tar xzf trivy_0.77.0_Linux-64bit.tar.gz trivy &&
+  sudo install -m 755 trivy /usr/local/bin/trivy )
 
 # Scan a single image
 trivy image nginx:1.30-alpine
@@ -1100,9 +1105,14 @@ EOF
 # Restart k3s to apply
 sudo systemctl restart k3s
 
-# Install Trivy and scan a common image
-curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | \
-  sudo sh -s -- -b /usr/local/bin v0.77.0
+# Install Trivy (pinned release tarball, checked against the release checksums)
+# and scan a common image
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt &&
+  grep ' trivy_0.77.0_Linux-64bit.tar.gz$' trivy_0.77.0_checksums.txt | sha256sum -c - &&
+  tar xzf trivy_0.77.0_Linux-64bit.tar.gz trivy &&
+  sudo install -m 755 trivy /usr/local/bin/trivy )
 trivy image --severity HIGH,CRITICAL nginx:1.30-alpine
 
 # Install Falco (requires Helm)
