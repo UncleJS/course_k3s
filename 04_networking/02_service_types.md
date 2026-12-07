@@ -285,11 +285,17 @@ flowchart LR
 On a VM where k3s already runs, do not rerun the installer with only this flag (it drops the flags you installed with). Add `disable: servicelb` to `/etc/rancher/k3s/config.yaml` and run `sudo systemctl restart k3s`.
 
 ```bash
-# Step 2: Install MetalLB
+# Step 2: Install MetalLB (refuses while ServiceLB is active, as on the course node)
+(
+if kubectl get pods -n kube-system -o name | grep -q svclb-; then
+  echo "STOP: ServiceLB is active (the course node). Fresh VM or --disable=servicelb only."
+  exit 1
+fi
 kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
 
 # Wait for MetalLB to be ready (its webhook must be up before Step 3)
 kubectl wait -n metallb-system pod --all --for=condition=Ready --timeout=90s
+)
 ```
 
 **Step 3: configure an IP pool (L2 mode).** Fill in a free range first:
