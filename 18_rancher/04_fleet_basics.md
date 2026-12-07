@@ -763,13 +763,16 @@ Choose ONE. Both deploy the same `simple` guestbook manifests, so applying both 
 own the same objects and they fight. If you switch, delete the other one first
 (`kubectl delete gitrepo --all -n fleet-default` removes both).
 
-Option A: the comprehensive example in the labs directory (run from the course root; it also
+Option A: the comprehensive example in the labs directory (the block clones the course to
+`~/course_k3s` on the management VM if it is missing; it also
 creates `production-app` and `edge-app` GitRepos and a ClusterGroup, so Steps 3-7 below use
 `staging-app` instead of `guestbook-staging`; its GitRepos do not enable `correctDrift`, so in
 Step 5 Fleet only reports the drift and does not undo it):
 
 ```bash
-kubectl apply -f 18_rancher/labs/fleet-multi-cluster.yaml
+command -v git >/dev/null || sudo dnf install -y git   # Ubuntu/Debian: sudo apt-get install -y git
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+kubectl apply -f ~/course_k3s/18_rancher/labs/fleet-multi-cluster.yaml
 ```
 
 Option B: a minimal example applied directly (the steps below use this name):

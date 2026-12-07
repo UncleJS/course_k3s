@@ -33,6 +33,7 @@
   - [Exercise 1 — Explore DNS resolution](#exercise-1--explore-dns-resolution)
   - [Exercise 2 — Add a custom hosts entry](#exercise-2--add-a-custom-hosts-entry)
   - [Exercise 3 — Stub zone for on-prem](#exercise-3--stub-zone-for-on-prem)
+  - [Clean up](#clean-up)
 - [Further Reading](#further-reading)
 
 ---
@@ -292,9 +293,12 @@ kubectl rollout status deployment/coredns -n kube-system --timeout=120s
 **Undo** (back to the node's own resolvers):
 
 ```bash
+(
+[ -e /etc/rancher/k3s/config.yaml.d/60-resolv-conf.yaml ] || { echo "Nothing to undo"; exit 0; }
 sudo rm -f /etc/rancher/k3s/config.yaml.d/60-resolv-conf.yaml /etc/rancher/k3s/resolv.conf
 sudo systemctl restart k3s
 kubectl rollout restart deployment/coredns -n kube-system
+)
 ```
 
 The main block already has a `forward` plugin, so don't add a second one through a `.override` key (CoreDNS rejects the duplicate). Use a `.server` key with its own `forward` for specific zones; see [Stub Zones](#stub-zones-for-on-prem-environments).
@@ -720,6 +724,16 @@ kubectl rollout status deployment/coredns -n kube-system
 kubectl run -it --rm dns-stub --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- \
   nslookup anything.corp.internal
 # Should get NXDOMAIN or a result — but confirm it's hitting the stub zone
+```
+
+### Clean up
+
+Remove the custom CoreDNS configuration the lab created (this also drops any `coredns-custom` keys you added in the sections above):
+
+```bash
+kubectl delete configmap coredns-custom -n kube-system --ignore-not-found
+kubectl -n kube-system rollout restart deployment coredns
+kubectl -n kube-system rollout status deployment coredns --timeout=120s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

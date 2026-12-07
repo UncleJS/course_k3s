@@ -238,6 +238,9 @@ kubectl api-versions | grep apps
 
 kubectl api-resources | grep Deployment
 # deployments   deploy   apps/v1   true   Deployment
+
+# Clean up the demo Deployment
+kubectl delete -f https://k8s.io/examples/controllers/nginx-deployment.yaml --ignore-not-found
 ```
 
 k3s passes the [CNCF Kubernetes Conformance tests](https://www.cncf.io/certification/software-conformance/), meaning any workload certified for Kubernetes will run on k3s.
@@ -267,7 +270,9 @@ kubectl explain Deployment.spec.strategy
 
 ### Conformance Testing
 
-You can run the conformance suite against your k3s cluster with [Sonobuoy](https://sonobuoy.io):
+You can run the conformance suite against your k3s cluster with [Sonobuoy](https://sonobuoy.io).
+
+> **Explanation only: don't run this block.** Sonobuoy is not installed on the course node, and a certified-conformance run takes hours.
 
 ```bash
 sonobuoy run --mode=certified-conformance

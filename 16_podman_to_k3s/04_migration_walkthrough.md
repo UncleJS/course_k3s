@@ -70,25 +70,36 @@ Throughout this lesson we migrate **"Taskr"** — a task-management web app with
 | Web app | podinfo 6.17.0 (stand-in for the Taskr app) | `web` service, port 9898 |
 | Database | PostgreSQL 18 | `db` service (`taskr-postgres`), internal only |
 | Cache | Redis 8 | `cache` service (`taskr-redis`), internal only |
-| Reverse proxy | Caddy 2 | `proxy` service, ports 8080/8443 |
+| Reverse proxy | Caddy 2 | `proxy` service, port 8080 (`caddy reverse-proxy` command, no Caddyfile) |
 | Data volume | `taskr_pgdata` / `taskr_redisdata` | Podman named volumes |
 
-The lab uses the stack from [Lesson 02](02_compose_to_k3s.md) (`labs/podman-compose-example.yml`, project name `taskr`). Run the commands from the `16_podman_to_k3s/` folder.
+The lab uses the stack from [Lesson 02](02_compose_to_k3s.md) (`labs/podman-compose-example.yml`, project name `taskr`). Run the commands from the `16_podman_to_k3s/` folder of your course clone (`~/course_k3s`); the blocks that need it `cd` there first.
 
 **What moves, and why.** podinfo keeps its data in Redis: `POST /cache/KEY` stores a value and `GET /cache/KEY` reads it back. It does not use PostgreSQL. The database is still part of the migration, as a stand-alone data move: you create a `tasks` table now and check that its rows arrive on k3s. With your own app, both stores would hold its real data.
 
 Start the stack and add sample data, so you have something to verify after the move:
 
 ```bash
+cd ~/course_k3s/16_podman_to_k3s
 # Start the Lesson 02 stack (no-op if it is already running)
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d
+# Wait up to 120 s for PostgreSQL to accept connections
+pg_ok=no
+for i in $(seq 1 60); do
+  podman exec taskr-postgres pg_isready -U taskr -d taskr >/dev/null 2>&1 && { pg_ok=yes; break; }
+  sleep 2
+done
+[ "$pg_ok" = yes ] && echo "PostgreSQL is ready" \
+  || echo "PostgreSQL not ready after 120 s: check 'podman logs taskr-postgres'"
 # Wait up to 120 s for Caddy -> podinfo to answer
 for i in $(seq 1 60); do curl -fs http://localhost:8080/healthz >/dev/null && break; sleep 2; done
 
-# PostgreSQL: a tasks table with two rows
+# PostgreSQL: a tasks table with two rows (pasting again adds no duplicates)
 podman exec -i taskr-postgres psql -U taskr -d taskr -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TABLE IF NOT EXISTS tasks (id serial PRIMARY KEY, title text NOT NULL, done boolean NOT NULL DEFAULT false);
-INSERT INTO tasks (title) VALUES ('write manifests'), ('migrate data');
+INSERT INTO tasks (title)
+SELECT t FROM (VALUES ('write manifests'), ('migrate data')) AS v(t)
+WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE title = v.t);
 SELECT * FROM tasks;
 SQL
 
@@ -223,7 +234,7 @@ CONTAINERS:
 
   taskr-caddy
     image: docker.io/library/caddy:2-alpine  (PUBLIC — REPLACING with Traefik IngressRoute)
-    ports: 8080->80/tcp, 8443->443/tcp
+    ports: 8080->80/tcp
 
 VOLUMES:
   taskr_pgdata   → will become a PVC (10 Gi)
@@ -345,19 +356,23 @@ fi
 
 ## Phase 3: Write Kubernetes Manifests
 
-Based on the inventory from Phase 1, write the full set of manifests. See the `labs/` directory for the complete files. Here is the structure we create:
+Based on the inventory from Phase 1, write the full set of manifests. The complete files are in [`labs/taskr/`](labs/taskr/); Phases 4 and 5 apply them from there. Here is the structure:
 
-```
-taskr/
+```text
+labs/taskr/
 ├── namespace.yaml
-├── secrets.yaml
+├── secrets.yaml               # LAB ONLY placeholder values
 ├── postgres-pvc.yaml
 ├── redis-pvc.yaml
 ├── postgres-statefulset.yaml
 ├── redis-deployment.yaml
 ├── web-deployment.yaml
 ├── services.yaml
-└── ingressroute.yaml
+├── ingressroute.yaml          # IngressRoute + Certificate (lab-ca)
+├── kustomization.yaml         # Kustomize base (see Kustomize Promotion Flow)
+└── overlays/
+    ├── staging/kustomization.yaml
+    └── production/kustomization.yaml
 ```
 
 ### Namespace
@@ -665,6 +680,8 @@ spec:
     secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
 
+The lab file [`labs/taskr/ingressroute.yaml`](labs/taskr/ingressroute.yaml) also holds that `Certificate`, issued by the `lab-ca` ClusterIssuer from Module 07.
+
 > The lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) also attaches a `security-headers` Middleware (HSTS, frame and content-type headers) to this route and defines it in the same file. Add the `middlewares:` entry only together with that Middleware: a route that names a missing Middleware is not served.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -814,6 +831,8 @@ flowchart LR
     DONE -->|Yes| APP[Deploy web Deployment]
     DONE -->|No| FAIL[Pipeline fails rollback]
 ```
+
+> **Explanation only: don't paste this block.** It runs in your CI/CD pipeline, against the `k8s/` folder of your app's own repo; the lab has no `migration-job.yaml`.
 
 ```bash
 # In your CI/CD pipeline (Gitea Actions / GitHub Actions)
@@ -1046,7 +1065,8 @@ Plain Kubernetes `Secret` objects are base64-encoded, not encrypted — committi
 # Already installed with Helm in Module 09. Do NOT apply the upstream
 # controller.yaml on top: it clashes with the Helm release (immutable
 # Deployment selector, broken Helm ownership). Just verify it:
-kubectl -n kube-system get deploy sealed-secrets-controller
+( kubectl -n kube-system get deploy sealed-secrets-controller >/dev/null 2>&1 || {
+  echo "STOP: no sealed-secrets controller. Install it as in Module 09, then paste this block again"; exit 0; }
 kubectl rollout status deployment/sealed-secrets-controller -n kube-system --timeout=120s
 
 # ── Install kubeseal CLI ──────────────────────────────────────────────────
@@ -1055,6 +1075,15 @@ curl -fsSL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.4
 # Newer releases: https://github.com/bitnami-labs/sealed-secrets/releases
 
 # ── Seal a secret ─────────────────────────────────────────────────────────
+# Work in a separate folder for your app's manifests (~/taskr-app), not in
+# the course clone. k8s/ is the manifests folder of that app repo.
+mkdir -p ~/taskr-app/k8s
+cd ~/taskr-app
+git rev-parse --git-dir >/dev/null 2>&1 || git init -q
+
+# The SealedSecret lives in namespace taskr: create it first (no-op if it exists)
+kubectl apply -f ~/course_k3s/16_podman_to_k3s/labs/taskr/namespace.yaml
+
 # Start from a plain secret file (never committed)
 cat > /tmp/taskr-secrets-plain.yaml <<'EOF'
 apiVersion: v1
@@ -1064,28 +1093,43 @@ metadata:
   namespace: taskr
 type: Opaque
 stringData:
+  postgres-user: taskr
   postgres-password: "secretpassword"
+  postgres-db: taskr
   session-secret: "my-super-secret"
   database-url: "postgres://taskr:secretpassword@postgres:5432/taskr"
   redis-url: "redis://redis:6379"
 EOF
+# Same keys as labs/taskr/secrets.yaml: the controller owns this Secret and
+# resets it to the sealed keys, so none may be missing.
 
-# Seal it (uses the cluster's public key). k8s/ is your manifests folder
-# in the app's git repo; create both if you don't have them yet.
-mkdir -p k8s
-git rev-parse --git-dir >/dev/null 2>&1 || git init
-kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/taskr-secrets-sealed.yaml
+# Seal it (uses the cluster's public key). Seal to a temp file first, so a
+# failed kubeseal never leaves an empty sealed file behind.
+if kubeseal --format yaml < /tmp/taskr-secrets-plain.yaml > k8s/.sealed.tmp && [ -s k8s/.sealed.tmp ]; then
+  mv k8s/.sealed.tmp k8s/taskr-secrets-sealed.yaml
+else
+  rm -f k8s/.sealed.tmp /tmp/taskr-secrets-plain.yaml
+  echo "STOP: kubeseal failed (see above)"; exit 0
+fi
 rm -f /tmp/taskr-secrets-plain.yaml   # don't leave the plaintext behind
 
-# ✅ SAFE to commit to git
+# ✅ SAFE to commit to git. Commits only if git knows your name and email
+# and the file changed; otherwise it says so and goes on.
 git add k8s/taskr-secrets-sealed.yaml
-git commit -m "chore: add sealed secrets for taskr"
+if ! git config user.email >/dev/null; then
+  echo "Not committed: set git config user.name and user.email first"
+elif git diff --cached --quiet; then
+  echo "Nothing new to commit"
+else
+  git commit -q -m "chore: add sealed secrets for taskr"
+fi
 
 # ── Apply the sealed secret ────────────────────────────────────────────────
 kubectl apply -f k8s/taskr-secrets-sealed.yaml
 
 # The controller decrypts it and creates a plain Secret in the cluster
-kubectl get secret taskr-secrets -n taskr
+sleep 3
+kubectl get secret taskr-secrets -n taskr )
 ```
 
 ```yaml
@@ -1120,8 +1164,9 @@ spec:
 **Never migrate directly to production.** Test in a separate namespace first.
 
 ```bash
-# 1. Create the staging namespace
-kubectl create namespace taskr-staging
+cd ~/course_k3s/16_podman_to_k3s
+# 1. Create the staging namespace (no-op if it exists)
+kubectl create namespace taskr-staging --dry-run=client -o yaml | kubectl apply -f -
 
 # 2. Pull secret: not needed, podinfo is a public image. For a private
 #    image, create ghcr-creds here (see Lesson 03) and uncomment
@@ -1135,7 +1180,7 @@ kubectl create namespace taskr-staging
 for f in secrets.yaml postgres-pvc.yaml redis-pvc.yaml \
           postgres-statefulset.yaml redis-deployment.yaml \
           web-deployment.yaml services.yaml; do
-  sed 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' "$f" | kubectl apply -f -
+  sed 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' "labs/taskr/$f" | kubectl apply -f -
 done
 
 # 4. Wait for everything to come up
@@ -1162,7 +1207,7 @@ kubectl exec -n taskr-staging statefulset/postgres -- \
   psql -U taskr -d taskr -c "\dt"
 
 # 8. Tear down staging when satisfied
-kubectl delete namespace taskr-staging
+kubectl delete namespace taskr-staging --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1171,55 +1216,52 @@ kubectl delete namespace taskr-staging
 
 ## Kustomize Promotion Flow
 
-Once staging passes, promote to production using Kustomize overlays — the same manifests, different config.
+Once staging passes, promote to production using Kustomize overlays — the same manifests, different config. The lab ships a small base and two overlays in [`labs/taskr/`](labs/taskr/):
 
+```text
+labs/taskr/
+├── kustomization.yaml          # base: the app manifests, no namespace
+└── overlays/
+    ├── staging/
+    │   └── kustomization.yaml  # namespace: taskr-staging, web replicas: 1
+    └── production/
+        └── kustomization.yaml  # namespace: taskr, web replicas: 2, pinned image tag
 ```
-k8s/
-├── base/
-│   ├── kustomization.yaml
-│   ├── namespace.yaml
-│   ├── deployment.yaml
-│   ├── statefulset.yaml
-│   ├── services.yaml
-│   └── ingress.yaml
-├── overlays/
-│   ├── staging/
-│   │   ├── kustomization.yaml     # namespace: taskr-staging, replicas: 1
-│   │   ├── patch-replicas.yaml
-│   │   └── sealed-secret-staging.yaml
-│   └── production/
-│       ├── kustomization.yaml     # namespace: taskr, replicas: 2
-│       ├── patch-replicas.yaml
-│       ├── patch-resources.yaml   # higher CPU/memory limits
-│       ├── hpa.yaml
-│       └── sealed-secret-prod.yaml
-```
+
+In your own app repo the overlays usually also carry resource patches, an HPA and a SealedSecret per environment.
 
 ```bash
-# Deploy to staging
-kubectl apply -k k8s/overlays/staging
+cd ~/course_k3s/16_podman_to_k3s
+# Deploy to staging (the overlay sets the namespace; create it first)
+kubectl create namespace taskr-staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -k labs/taskr/overlays/staging
+kubectl rollout status statefulset/postgres -n taskr-staging --timeout=180s
 kubectl rollout status deployment/web -n taskr-staging --timeout=180s
 
 # Run smoke tests (background port-forward, stopped right after)
 kubectl port-forward svc/web 18080:80 -n taskr-staging >/dev/null &
 PF_PID=$!
 sleep 3
-curl -sf http://localhost:18080/healthz
+curl -sf http://localhost:18080/healthz; echo
 kill "$PF_PID"
 
-# Promote to production (same manifests, production overlay)
-kubectl diff -k k8s/overlays/production   # preview changes
-kubectl apply -k k8s/overlays/production
-kubectl rollout status deployment/web -n taskr --timeout=180s
+# Preview production: render the overlay without applying it.
+# Phase 5 deploys production step by step, because the data must move first.
+kubectl kustomize labs/taskr/overlays/production | grep -E '^kind:|^  name:|namespace:|replicas:|image:'
+
+# Remove staging again
+kubectl delete namespace taskr-staging --ignore-not-found
 ```
+
+On a live production namespace you would preview with `kubectl diff -k labs/taskr/overlays/production` and then promote with `kubectl apply -k labs/taskr/overlays/production`.
 
 **Image tag promotion:** Update the image tag in the base or overlay for each environment, then promote the same tested tag:
 
 ```yaml
 # overlays/production/kustomization.yaml
 images:
-- name: ghcr.io/stefanprodan/podinfo   # your own image name here
-  newTag: "6.17.0"   # pin to the same tag tested in staging
+  - name: ghcr.io/stefanprodan/podinfo   # your own image name here
+    newTag: "6.17.0"                     # pin to the same tag tested in staging
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -1233,6 +1275,7 @@ This is the most critical phase. We must move the live data from Podman volumes 
 ### Strategy A: Brief Maintenance Window (Simplest)
 
 ```bash
+cd ~/course_k3s/16_podman_to_k3s
 # --- Step 1: Stop the Podman app (maintenance window begins) ---
 # The lab stack runs under podman-compose (Lesson 02, project "taskr").
 # Stop every writer (web) and the proxy; keep db and cache running for the dump.
@@ -1260,13 +1303,13 @@ podman cp taskr-redis:/data/dump.rdb /tmp/taskr-redis.rdb
 # --- Step 4: Apply manifests to production namespace ---
 # (podinfo is public, so no pull secret. For a private image, create
 #  ghcr-creds in namespace taskr first, as in Lesson 03.)
-kubectl apply -f namespace.yaml
-kubectl apply -f secrets.yaml
-kubectl apply -f postgres-pvc.yaml
-kubectl apply -f redis-pvc.yaml
-kubectl apply -f postgres-statefulset.yaml
-kubectl apply -f redis-deployment.yaml
-kubectl apply -f services.yaml
+kubectl apply -f labs/taskr/namespace.yaml
+kubectl apply -f labs/taskr/secrets.yaml
+kubectl apply -f labs/taskr/postgres-pvc.yaml
+kubectl apply -f labs/taskr/redis-pvc.yaml
+kubectl apply -f labs/taskr/postgres-statefulset.yaml
+kubectl apply -f labs/taskr/redis-deployment.yaml
+kubectl apply -f labs/taskr/services.yaml
 
 # --- Step 5: Wait for postgres to be ready ---
 kubectl rollout status statefulset/postgres -n taskr --timeout=120s
@@ -1324,8 +1367,8 @@ kubectl rollout status deployment/redis -n taskr --timeout=120s
 kubectl exec -n taskr deployment/redis -- redis-cli DBSIZE
 
 # --- Step 8: Deploy the web app ---
-kubectl apply -f web-deployment.yaml
-kubectl apply -f ingressroute.yaml
+kubectl apply -f labs/taskr/web-deployment.yaml
+kubectl apply -f labs/taskr/ingressroute.yaml   # IngressRoute + lab-ca Certificate
 
 kubectl rollout status deployment/web -n taskr --timeout=120s
 
@@ -1925,7 +1968,21 @@ podman stop legacy-web && podman rm legacy-web
 curl http://localhost:${K3S_PORT}/
 
 # Clean up k3s resources
-kubectl delete namespace lab-migration
+kubectl delete namespace lab-migration --ignore-not-found
+```
+
+**Clean up the whole lesson** when you are done with Module 16. This removes the Podman `taskr` stack **with its volumes** (`down -v` deletes the PostgreSQL and Redis data) the `taskr`, `taskr-staging` and `lab-migration` namespaces, and the `~/taskr-app` folder with its sealed secret. It is guarded: set `CLEAN_UP=yes` to run it.
+
+```bash
+( CLEAN_UP=REPLACE_ME   # set to yes to remove the lesson's Podman stack and namespaces
+  [ "$CLEAN_UP" = yes ] || { echo "Skipped: set CLEAN_UP=yes"; exit 0; }
+  cd ~/course_k3s/16_podman_to_k3s || exit 0
+  podman-compose -p taskr -f labs/podman-compose-example.yml down -v
+  podman rm -f legacy-web 2>/dev/null || true
+  for ns in taskr taskr-staging lab-migration; do
+    kubectl delete namespace "$ns" --ignore-not-found
+  done
+  rm -rf ~/taskr-app )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

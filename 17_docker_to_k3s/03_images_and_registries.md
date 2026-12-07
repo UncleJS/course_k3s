@@ -40,6 +40,8 @@
 
 ## Overview
 
+> **Where Docker runs:** never install Docker CE on the course node. Run `docker buildx` and other Docker-host commands on a separate Docker host; on the course node use `podman-docker` (`sudo dnf install -y podman-docker`). See [Lesson 01](01_mental_model_shift.md#overview).
+
 When you run `docker run myimage`, Docker pulls and stores the image in its daemon-managed local store at `/var/lib/docker`. k3s works completely differently: it uses **containerd** as its container runtime, with its own separate image store at `/var/lib/rancher/k3s/agent/containerd`. Images in Docker's store are invisible to k3s and vice versa.
 
 This lesson covers the full image lifecycle from a Docker background: how BuildKit works under the hood, Docker Hub rate limits and alternatives, multi-arch builds with `docker buildx`, CI layer caching, and how to get your Docker-built images reliably into k3s — including signing, scanning, and credential rotation.
@@ -133,6 +135,8 @@ CMD ["node", "dist/index.js"]
 ### docker buildx: Multi-Arch Builds
 
 Docker Hub and other registries support **multi-architecture manifests**. When you push a multi-arch image, k3s automatically selects the correct variant for your node architecture (amd64, arm64, etc.).
+
+> **Docker host only:** `docker buildx` builders, multi-platform `--push` and `imagetools` do not work under `podman-docker`. On the course node, read this block; run it on a Docker host.
 
 ```bash
 # Create a builder that supports cross-compilation
@@ -380,6 +384,8 @@ flowchart TD
     F --> G
 ```
 
+> **Docker host only:** `docker buildx` builders, multi-platform `--push` and `imagetools` do not work under `podman-docker`. On the course node, read this block; run it on a Docker host.
+
 ```bash
 # GitHub Actions cache (most common for public repos)
 docker buildx build \
@@ -570,6 +576,8 @@ Docker "Official Images" (e.g., `nginx`, `postgres`, `node`) are maintained by D
 | `docker.io/myorg/myapp` | Your own | ✅ Use — you control it |
 | `docker.io/randomuser/tool` | Unknown | ⚠️ Audit before use — check stars, last push, Dockerfile |
 | `ghcr.io/org/tool` | GitHub org | ✅ Generally trustworthy if org is reputable |
+
+> **Docker host only:** `docker buildx` builders, multi-platform `--push` and `imagetools` do not work under `podman-docker`. On the course node, read this block; run it on a Docker host.
 
 ```bash
 # Docker Content Trust (`docker trust`) is deprecated; verify signatures with cosign instead
@@ -800,10 +808,13 @@ kubectl apply -f k3s/
 
 ### Prerequisites
 
+Exercises 1 and 3 run on the course node with `podman-docker` (never Docker CE there, see [Lesson 01](01_mental_model_shift.md#overview)). Exercise 2 needs a real Docker host with `buildx`.
+
 ```bash
 # Install tools
-# Docker with BuildKit (Docker 23.x+ has it by default)
-docker version   # verify BuildKit: BuildVersion in output
+# A "docker" command backed by Podman (on a Docker host, use its Docker instead)
+sudo dnf install -y podman-docker
+docker version
 
 # cosign (Linux amd64, pinned; newer: https://github.com/sigstore/cosign/releases)
 sudo curl -fL https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 \
@@ -833,13 +844,13 @@ EOF
 
 cat > Dockerfile <<'EOF'
 # syntax=docker/dockerfile:1
-FROM node:26-alpine AS deps
+FROM docker.io/library/node:26-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev
 
-FROM node:26-alpine AS builder
+FROM docker.io/library/node:26-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm \
@@ -847,7 +858,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 RUN npm run build 2>/dev/null || echo "No build step"
 
-FROM node:26-alpine AS runtime
+FROM docker.io/library/node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
@@ -857,17 +868,22 @@ USER node
 CMD ["node", "index.js"]
 EOF
 
-# Build with BuildKit
+# Build (BuildKit on Docker; Buildah under podman-docker, which also
+# supports the cache mounts). podman-docker names it localhost/taskr-web:lab.
 DOCKER_BUILDKIT=1 docker build -t taskr-web:lab .
 
 # Inspect image size
 docker images taskr-web:lab
 
-# Scan for vulnerabilities
-trivy image --severity HIGH,CRITICAL taskr-web:lab
+# Save it to a tar (Exercise 3 imports this file) and scan the tar:
+# Trivy cannot read Podman's image store without the Podman socket
+docker save taskr-web:lab -o /tmp/taskr-web-lab.tar
+trivy image --severity HIGH,CRITICAL --input /tmp/taskr-web-lab.tar
 ```
 
 ### Exercise 2: Multi-Arch Build and Push to GHCR
+
+> **Docker host only:** this exercise needs a real Docker with `buildx`. On the course node with `podman-docker`, read it; run it on a Docker host (copy `~/lab-taskr-web` there first).
 
 ```bash
 # Requires: GitHub account + PAT with write:packages scope.
@@ -905,7 +921,7 @@ fi
 ### Exercise 3: Import Image into k3s Without a Registry
 
 ```bash
-# Save from Docker
+# Save from Docker (podman-docker): the tar from Exercise 1, written again here
 docker save taskr-web:lab -o /tmp/taskr-web-lab.tar
 
 # Import into k3s containerd
@@ -917,8 +933,11 @@ sudo /usr/local/bin/k3s ctr -n k8s.io images list | grep taskr-web
 # Deploy using the local image
 kubectl create namespace taskr-lab --dry-run=client -o yaml | kubectl apply -f -
 
+# podman-docker saved the image as localhost/taskr-web:lab, and that is the
+# name containerd stores. (A tar from real Docker imports as
+# docker.io/library/taskr-web:lab instead: check the grep output above.)
 kubectl run taskr-web-test \
-  --image=docker.io/library/taskr-web:lab \
+  --image=localhost/taskr-web:lab \
   --image-pull-policy=Never \
   -n taskr-lab \
   --port=3000

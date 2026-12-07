@@ -100,17 +100,20 @@ spec:
 The lab file `labs/clusterip-service.yaml` contains this Service plus the `demo` Deployment it selects (nginx on port 80).
 
 ```bash
-# Run from the course repo clone (see Module 02.4): cd ~/course_k3s/04_networking
+# Run from the course repo clone (see Module 02.4)
+cd ~/course_k3s/04_networking
 kubectl apply -f labs/clusterip-service.yaml
 kubectl get svc demo-clusterip
 # NAME             TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
 # demo-clusterip   ClusterIP   10.43.0.55    <none>        80/TCP    5s
 
-# Access from another pod (three equivalent forms)
-kubectl exec -it some-pod -- curl http://demo-clusterip             # short DNS name (same namespace)
-kubectl exec -it some-pod -- curl http://demo-clusterip.default     # namespace-qualified
-kubectl exec -it some-pod -- curl http://demo-clusterip.default.svc.cluster.local  # FQDN
-kubectl exec -it some-pod -- curl http://10.43.0.55                 # direct ClusterIP
+# Access from another pod (four equivalent forms), in a throwaway curl pod
+CIP=$(kubectl get svc demo-clusterip -o jsonpath='{.spec.clusterIP}')
+kubectl run curl-test --rm --attach --restart=Never --image=curlimages/curl:8.23.0 --command -- sh -c "
+  curl -s -o /dev/null -w 'short name: %{http_code}\n' http://demo-clusterip
+  curl -s -o /dev/null -w 'namespace-qualified: %{http_code}\n' http://demo-clusterip.default
+  curl -s -o /dev/null -w 'FQDN: %{http_code}\n' http://demo-clusterip.default.svc.cluster.local
+  curl -s -o /dev/null -w 'ClusterIP: %{http_code}\n' http://$CIP"
 ```
 
 ### How iptables implements ClusterIP
@@ -205,7 +208,9 @@ spec:
 
 LoadBalancer is the standard Kubernetes mechanism for provisioning an external IP from the underlying infrastructure. In cloud environments (AWS, GCP, Azure), it provisions a cloud load balancer. On bare metal, k3s ships with **Klipper** to fill this role.
 
-```yaml
+```bash
+# Write the Service manifest, then apply it (cleaned up at the end of this lesson)
+cat > my-app-lb.yaml <<'EOF'
 apiVersion: v1
 kind: Service
 metadata:
@@ -217,10 +222,7 @@ spec:
     - port: 8080       # not 80: Traefik's LoadBalancer already holds 80 and 443
       targetPort: 80
   type: LoadBalancer
-```
-
-```bash
-# Save the YAML above as my-app-lb.yaml, then:
+EOF
 kubectl apply -f my-app-lb.yaml
 kubectl get svc my-app-lb
 # NAME        TYPE           CLUSTER-IP    EXTERNAL-IP     PORT(S)          AGE
@@ -228,8 +230,10 @@ kubectl get svc my-app-lb
 # EXTERNAL-IP lists the IP of every node that runs an svclb pod
 # (on a single node, that's the node's own IP)
 
-# Access directly on port 8080
-curl http://192.168.1.10:8080
+# Access directly on port 8080 (the first EXTERNAL-IP; wait a few seconds if it is still <pending>)
+kubectl wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/my-app-lb --timeout=60s
+EXT_IP=$(kubectl get svc my-app-lb -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+curl "http://$EXT_IP:8080"
 ```
 
 ### How Klipper works
@@ -285,11 +289,17 @@ flowchart LR
 On a VM where k3s already runs, do not rerun the installer with only this flag (it drops the flags you installed with). Add `disable: servicelb` to `/etc/rancher/k3s/config.yaml` and run `sudo systemctl restart k3s`.
 
 ```bash
-# Step 2: Install MetalLB
+# Step 2: Install MetalLB (refuses while ServiceLB is active, as on the course node)
+(
+if kubectl get pods -n kube-system -o name | grep -q svclb-; then
+  echo "STOP: ServiceLB is active (the course node). Fresh VM or --disable=servicelb only."
+  exit 1
+fi
 kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
 
 # Wait for MetalLB to be ready (its webhook must be up before Step 3)
 kubectl wait -n metallb-system pod --all --for=condition=Ready --timeout=90s
+)
 ```
 
 **Step 3: configure an IP pool (L2 mode).** Fill in a free range first:
@@ -365,7 +375,8 @@ spec:
 # resolves to CNAME: database.prod.example.com
 # which then resolves normally via upstream DNS
 
-kubectl exec -it some-pod -- nslookup external-db
+# From any pod (example form; the course doesn't create external-db):
+#   kubectl exec -it some-pod -- nslookup external-db
 # Server:    10.43.0.10
 # Name:      external-db.default.svc.cluster.local
 # Address 1: 203.0.113.5 database.prod.example.com
@@ -415,7 +426,8 @@ graph LR
 
 ```bash
 # DNS for headless service returns all pod IPs (multiple A records)
-kubectl exec -it some-pod -- nslookup my-headless
+# From any pod (example form; the course doesn't create my-headless):
+#   kubectl exec -it some-pod -- nslookup my-headless
 # Server:    10.43.0.10
 # Name:      my-headless.default.svc.cluster.local
 # Address 1: 10.42.0.5 10-42-0-5.my-headless.default.svc.cluster.local
@@ -451,7 +463,7 @@ sequenceDiagram
     SVC-->>POD: Response
 ```
 
-```bash
+```text
 # DNS name formats
 my-service                                    # same namespace (short)
 my-service.other-namespace                    # cross-namespace
@@ -459,7 +471,7 @@ my-service.other-namespace.svc                # explicit svc subdomain
 my-service.other-namespace.svc.cluster.local  # fully qualified (FQDN)
 
 # Test DNS from pod
-kubectl run -it --rm dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- nslookup kubernetes
+kubectl run --rm --attach dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- nslookup kubernetes
 # Server:		10.43.0.10
 # Address:	10.43.0.10#53
 #
@@ -606,7 +618,7 @@ kubectl rollout status deployment/echo
 kubectl expose deployment echo --port=5678 --name=echo-clusterip
 kubectl get svc echo-clusterip
 # Test from inside the cluster
-kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
+kubectl run --rm --attach test --image=busybox:1.38 --restart=Never -- \
   wget -qO- http://echo-clusterip:5678
 
 # 3. NodePort (external)
@@ -634,17 +646,24 @@ kubectl expose deployment echo --port=5678 --name=echo-headless \
   --cluster-ip=None
 
 # 2. Compare DNS resolution
-kubectl run -it --rm dnstest --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- sh
-# Inside the pod (agnhost has a full nslookup; busybox's can mislead):
-# nslookup echo-clusterip    → single A record (ClusterIP)
-# nslookup echo-headless     → multiple A records (one per pod)
+# agnhost has a full nslookup (busybox's can mislead):
+#   echo-clusterip → single A record (ClusterIP)
+#   echo-headless  → multiple A records (one per pod)
+kubectl run --rm --attach dnstest --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- \
+  sh -c 'nslookup echo-clusterip; nslookup echo-headless'
 ```
 
 ### Clean up
 
 ```bash
-kubectl delete deployment echo
-kubectl delete svc echo-clusterip echo-nodeport echo-lb echo-headless
+kubectl delete deployment echo --ignore-not-found
+kubectl delete svc echo-clusterip echo-nodeport echo-lb echo-headless --ignore-not-found
+
+# Also remove the services and the demo Deployment applied from labs/ earlier in this lesson.
+# This frees NodePort 30080, which the Argo CD install in Module 11 needs.
+kubectl delete svc demo-clusterip demo-nodeport my-app-lb --ignore-not-found
+kubectl delete deployment demo --ignore-not-found
+rm -f my-app-lb.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

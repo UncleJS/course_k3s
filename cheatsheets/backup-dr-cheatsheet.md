@@ -524,14 +524,15 @@ kubectl get pv,pvc -A -o yaml > pre-upgrade-storage-$(date +%Y%m%d).yaml
 Datastore backup (choose ONE, matching your datastore):
 
 ```bash
-# 6a. SQLite (single node, the course default): copy state.db with k3s stopped
-sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
+# 6a. SQLite (single node, the course default): copy the db directory with k3s stopped.
+# Same paths as Module 14, Lesson 01, so its rollback (Option B1) finds this copy.
 sudo systemctl stop k3s
-sudo sh -c 'cp /var/lib/rancher/k3s/server/db/state.db "/var/lib/rancher/k3s/backups/state-pre-upgrade-$(date +%Y%m%d-%H%M%S).db"'
-sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
-sudo sh -c 'umask 077; tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "cred backup FAILED"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
+sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
+# cred/: node credentials, plus the secrets-encryption key once it is on
+sudo cp -a /var/lib/rancher/k3s/server/cred "/root/k3s-cred-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo systemctl start k3s
-sudo ls -l /var/lib/rancher/k3s/backups/
+sudo sh -c 'ls -ld /root/k3s-*-pre-upgrade*'   # root expands the glob: /root is root-only
 ```
 
 ```bash
@@ -547,7 +548,7 @@ velero backup create pre-upgrade-$(date +%Y%m%d) --wait
 # 8. Copy the backups off-node (BACKUP_HOST is a machine you control)
 BACKUP_HOST="REPLACE_ME"
 [ "$BACKUP_HOST" != REPLACE_ME ] || echo "set BACKUP_HOST first"
-#   SQLite: sudo rsync -av /var/lib/rancher/k3s/backups/ "$BACKUP_HOST":/backups/k3s/
+#   SQLite: sudo sh -c 'rsync -av /root/k3s-*-pre-upgrade* "$0":/backups/k3s/' "$BACKUP_HOST"
 #   etcd:   sudo rsync -av /var/lib/rancher/k3s/server/db/snapshots/ "$BACKUP_HOST":/backups/k3s/
 ```
 

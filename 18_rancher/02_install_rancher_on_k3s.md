@@ -77,7 +77,8 @@ Recommended: install Rancher on a **dedicated management cluster** separate from
 > cert-manager, Rancher, `rancher-webhook` and Fleet cause OOMKilled or evicted pods, or a node that
 > stops responding. If you installed Rancher there anyway, remove it with
 > [`uninstall-rancher.sh`](labs/uninstall-rancher.sh) (see [Uninstall](#uninstall)) before
-> Module 19.
+> Module 19, **without** `--remove-cert-manager`: Modules 10 and 16 use cert-manager and the
+> `lab-ca` ClusterIssuer from Module 07.
 
 ### Set up the management VM
 
@@ -333,32 +334,39 @@ helm upgrade --install rancher rancher-stable/rancher \
   --set ingress.tls.source=rancher
 ```
 
-**Option B — Let's Encrypt (public DNS; replace `rancher.example.com` and the email with a real domain and address you control):**
+**Option B — Let's Encrypt (public DNS; set a real domain and address you control).** The block is guarded: pasted as is, it does nothing. Run over Option A, it would re-point the running Rancher to the new hostname.
 
 ```bash
-helm upgrade --install rancher rancher-stable/rancher \
-  --namespace cattle-system \
-  --version 2.16.0 \
-  --set hostname=rancher.example.com \
-  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
-  --set replicas=3 \
-  --set ingress.tls.source=letsEncrypt \
-  --set letsEncrypt.email=admin@example.com \
-  --set letsEncrypt.environment=production \
-  --set letsEncrypt.ingress.class=traefik
+( LE_HOST="REPLACE_ME"    # e.g. rancher.example.com: resolves to this VM, port 80 open
+  LE_EMAIL="REPLACE_ME"   # your email for Let's Encrypt
+  [ "$LE_HOST" != REPLACE_ME ] && [ "$LE_EMAIL" != REPLACE_ME ] || { echo "Skipped: set LE_HOST and LE_EMAIL (Option B)"; exit 0; }
+  helm upgrade --install rancher rancher-stable/rancher \
+    --namespace cattle-system \
+    --version 2.16.0 \
+    --set hostname="$LE_HOST" \
+    --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
+    --set replicas=3 \
+    --set ingress.tls.source=letsEncrypt \
+    --set letsEncrypt.email="$LE_EMAIL" \
+    --set letsEncrypt.environment=production \
+    --set letsEncrypt.ingress.class=traefik )
 ```
 
-**Option C — BYO Certificate (replace `rancher.example.com` with the name on your certificate):**
+**Option C — BYO Certificate (set the name on your certificate).** Guarded like Option B. It needs the `tls-rancher-ingress` Secret (and `tls-ca` for a private CA) in `cattle-system` first; the block stops if the Secret is missing.
 
 ```bash
-helm upgrade --install rancher rancher-stable/rancher \
-  --namespace cattle-system \
-  --version 2.16.0 \
-  --set hostname=rancher.example.com \
-  --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
-  --set replicas=3 \
-  --set ingress.tls.source=secret \
-  --set privateCA=true
+( BYO_HOST="REPLACE_ME"   # the name on your certificate, e.g. rancher.example.com
+  [ "$BYO_HOST" != REPLACE_ME ] || { echo "Skipped: set BYO_HOST (Option C)"; exit 0; }
+  kubectl -n cattle-system get secret tls-rancher-ingress >/dev/null 2>&1 \
+    || { echo "Skipped: create the tls-rancher-ingress Secret in cattle-system first"; exit 0; }
+  helm upgrade --install rancher rancher-stable/rancher \
+    --namespace cattle-system \
+    --version 2.16.0 \
+    --set hostname="$BYO_HOST" \
+    --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
+    --set replicas=3 \
+    --set ingress.tls.source=secret \
+    --set privateCA=true )
 ```
 
 ### Key Helm Values Explained
@@ -629,25 +637,49 @@ The script detects whether cert-manager is already installed and reacts accordin
 
 #### Usage Examples
 
+The scripts run on the management VM, which does not have the course yet. Clone it there and work from the `labs/` folder:
+
 ```bash
-# Quickstart — zero config, auto-detect hostname, self-signed cert
-sudo ./install-rancher.sh
+# Get the course on this VM (skipped if it is already there), then go to the scripts
+command -v git >/dev/null || sudo dnf install -y git   # Ubuntu/Debian: sudo apt-get install -y git
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s/18_rancher/labs
+```
 
+`sudo` drops your environment, so use `sudo -E` to pass an exported `RANCHER_BOOTSTRAP_PASSWORD` (from step 3 above) through to the script; without it, the script generates a password and prints it once.
+
+```bash
+cd ~/course_k3s/18_rancher/labs
 # Dry-run first to review every command
-sudo ./install-rancher.sh --dry-run
+sudo -E ./install-rancher.sh --dry-run
 
-# Let's Encrypt with a real public domain
-sudo ./install-rancher.sh \
-  --tls letsencrypt \
-  --hostname rancher.example.com \
-  --le-email you@example.com
+# Quickstart — zero config, auto-detect hostname, self-signed cert
+sudo -E ./install-rancher.sh
+```
 
-# Pin version, 3 replicas, password from the environment, skip confirmation
-export RANCHER_BOOTSTRAP_PASSWORD="$(openssl rand -base64 18)"
-sudo ./install-rancher.sh \
-  --rancher-version 2.16.0 \
-  --replicas 3 \
-  --force
+The next two examples change a running install (public hostname and Let's Encrypt, or 3 replicas). They are guarded: set the values first.
+
+```bash
+# Let's Encrypt with a real public domain that resolves to this VM, port 80 open
+( cd ~/course_k3s/18_rancher/labs
+  LE_HOST="REPLACE_ME"    # e.g. rancher.example.com (a domain you control)
+  LE_EMAIL="REPLACE_ME"   # your email for Let's Encrypt
+  [ "$LE_HOST" != REPLACE_ME ] && [ "$LE_EMAIL" != REPLACE_ME ] || { echo "Skipped: set LE_HOST and LE_EMAIL"; exit 0; }
+  sudo -E ./install-rancher.sh \
+    --tls letsencrypt \
+    --hostname "$LE_HOST" \
+    --le-email "$LE_EMAIL" )
+
+# Pin version, 3 replicas, password from the environment, skip confirmation.
+# 3 replicas need a multi-node management cluster.
+( cd ~/course_k3s/18_rancher/labs
+  THREE_REPLICAS=REPLACE_ME   # set to yes on a 3-node management cluster
+  [ "$THREE_REPLICAS" = yes ] || { echo "Skipped: set THREE_REPLICAS=yes"; exit 0; }
+  export RANCHER_BOOTSTRAP_PASSWORD="${RANCHER_BOOTSTRAP_PASSWORD:-$(openssl rand -base64 18)}"
+  sudo -E ./install-rancher.sh \
+    --rancher-version 2.16.0 \
+    --replicas 3 \
+    --force )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -678,14 +710,29 @@ Removes Rancher and all cluster resources created during the install. Every step
 | `--force` | Skip all confirmation prompts |
 
 ```bash
-# Standard interactive removal
-sudo ./uninstall-rancher.sh
-
-# Full teardown including cert-manager, no prompts
-sudo ./uninstall-rancher.sh --remove-cert-manager --force
-
-# Dry-run — inspect everything that would be removed
+cd ~/course_k3s/18_rancher/labs   # see "Usage Examples" above for the clone
+# Dry-run first: inspect everything that would be removed
 sudo ./uninstall-rancher.sh --dry-run
+```
+
+Then the real removal. It asks for confirmation, so run it on its own:
+
+```bash
+# Standard interactive removal (keeps cert-manager)
+cd ~/course_k3s/18_rancher/labs && sudo ./uninstall-rancher.sh
+```
+
+> **Never run the next block on the course VM.** `--remove-cert-manager` deletes cert-manager and
+> its CRDs, which also deletes every Certificate, Issuer and ClusterIssuer, including `lab-ca`.
+> Modules 10 and 16 use cert-manager and `lab-ca`. Use it only on a dedicated management VM that you are
+> tearing down completely.
+
+```bash
+# Full teardown including cert-manager, no prompts (management VM only)
+( REMOVE_CERT_MANAGER=REPLACE_ME   # set to yes only on a management VM you are tearing down
+  [ "$REMOVE_CERT_MANAGER" = yes ] || { echo "Skipped: set REMOVE_CERT_MANAGER=yes"; exit 0; }
+  cd ~/course_k3s/18_rancher/labs
+  sudo ./uninstall-rancher.sh --remove-cert-manager --force )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -721,12 +768,18 @@ else
 fi
 ```
 
-If you installed cert-manager only for Rancher and no longer need it, remove it separately:
+If you installed cert-manager only for Rancher and no longer need it, remove it separately.
+
+> **Never run this on the course VM.** Deleting the cert-manager CRDs also deletes every
+> Certificate, Issuer and ClusterIssuer, including `lab-ca`. Modules 10 and 16 use cert-manager and
+> `lab-ca`. Run it only on a management VM that installed cert-manager just for Rancher.
 
 ```bash
-helm -n cert-manager uninstall cert-manager
-kubectl delete namespace cert-manager
-kubectl delete -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml
+( REMOVE_CERT_MANAGER=REPLACE_ME   # set to yes only on a management VM, never on the course VM
+  [ "$REMOVE_CERT_MANAGER" = yes ] || { echo "Skipped: set REMOVE_CERT_MANAGER=yes"; exit 0; }
+  helm -n cert-manager uninstall cert-manager
+  kubectl delete namespace cert-manager --ignore-not-found
+  kubectl delete --ignore-not-found -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml )
 ```
 
 > **Note:** `helm uninstall` leaves Rancher's CRDs and many `cattle-*` namespaces behind. Do not bulk-delete every `*.cattle.io` CRD: k3s itself uses `helm.cattle.io` and `k3s.cattle.io`. For a thorough cleanup use SUSE's [`rancher-cleanup`](https://github.com/rancher/rancher-cleanup) job.

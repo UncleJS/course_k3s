@@ -254,9 +254,14 @@ The Flux CLI (`flux`) is used to bootstrap Flux into your cluster and interact w
 ### Linux / macOS
 
 ```bash
-# Official install script, pinned to a version (find newer ones at
-# https://github.com/fluxcd/flux2/releases)
-curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
+# Release tarball, pinned to a version and checked against the release
+# checksums (find newer ones at https://github.com/fluxcd/flux2/releases)
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )
 
 # Verify
 flux --version
@@ -298,7 +303,7 @@ flux check --pre
 
 ### Prerequisites
 
-> **4 GB node:** Flux needs about 0.3-0.4 GB. If kube-prometheus-stack from Module 10 is still installed, uninstall it first, and don't install Argo CD (Lesson 03) while Flux is running: uninstall Flux at the end of this lesson ([Uninstalling Flux](#uninstalling-flux)). See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
+> **4 GB node:** Flux needs about 0.3-0.4 GB. If kube-prometheus-stack from Module 10 is still installed, uninstall it first, and don't install Argo CD (Lesson 03) while Flux is running: uninstall Flux at the end of this lesson (the teardown at the end of the [Lab](#lab)). See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
 
 1. A GitHub repository (can be empty or existing).
 2. A GitHub Personal Access Token (PAT) with `repo` scope.
@@ -308,11 +313,13 @@ flux check --pre
 ```bash
 # GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)
 # Scopes required: repo (full control of private repositories)
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxx
-export GITHUB_USER=my-github-username
+export GITHUB_TOKEN="REPLACE_ME"     # your token, ghp_...
+export GITHUB_USER="REPLACE_ME"      # your GitHub username
 ```
 
 ### Bootstrap
+
+This needs the `flux` CLI from above. The block skips the bootstrap until both values above are set.
 
 ```bash
 # --repository : repo name (created if it doesn't exist)
@@ -321,14 +328,18 @@ export GITHUB_USER=my-github-username
 # --token-auth : use HTTPS with the token (vs an SSH deploy key)
 # --components-extra : also install the image automation controllers,
 #                      needed for image updates in Lesson 04
-flux bootstrap github \
-  --owner="${GITHUB_USER}" \
-  --repository=fleet-infra \
-  --branch=main \
-  --path=clusters/my-cluster \
-  --personal \
-  --token-auth \
-  --components-extra=image-reflector-controller,image-automation-controller
+if [ "${GITHUB_TOKEN:-REPLACE_ME}" = REPLACE_ME ] || [ "${GITHUB_USER:-REPLACE_ME}" = REPLACE_ME ]; then
+  echo "Skipped: set GITHUB_TOKEN and GITHUB_USER first"
+else
+  flux bootstrap github \
+    --owner="${GITHUB_USER}" \
+    --repository=fleet-infra \
+    --branch=main \
+    --path=clusters/my-cluster \
+    --personal \
+    --token-auth \
+    --components-extra=image-reflector-controller,image-automation-controller
+fi
 ```
 
 > **SSH alternative:** Omit `--token-auth` and Flux will generate an SSH deploy key and print the public key. Add it to the repository's deploy keys in GitHub settings.
@@ -362,7 +373,9 @@ flux get kustomizations
 
 ## Bootstrapping with GitLab
 
-```bash
+> **Explanation only: don't run the blocks in this section.** The course uses GitHub; these show the GitLab equivalent with placeholder group, host and token.
+
+```text
 export GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx
 
 flux bootstrap gitlab \
@@ -376,7 +389,7 @@ flux bootstrap gitlab \
 
 For self-hosted GitLab:
 
-```bash
+```text
 # --hostname : self-hosted GitLab URL
 # --ca-file  : path to a custom TLS CA (omit if GitLab uses a public CA)
 flux bootstrap gitlab \
@@ -661,16 +674,19 @@ flux export kustomization --all
 
 ### Uninstalling Flux
 
-```bash
-# Remove the Flux controllers, the Flux CRDs and the Flux custom resources.
-# Workloads Flux deployed stay in the cluster (finalizers are removed first).
-flux uninstall --namespace=flux-system
+Running this here is safe: the [Lab](#lab) below bootstraps Flux again and ends with its own teardown.
 
+```bash
 # Preview without deleting anything
 flux uninstall --namespace=flux-system --dry-run
 
-# Keep the flux-system namespace
-flux uninstall --namespace=flux-system --keep-namespace
+# Remove the Flux controllers, the Flux CRDs and the Flux custom resources.
+# Workloads Flux deployed stay in the cluster (finalizers are removed first).
+# --silent skips the confirmation prompt.
+flux uninstall --namespace=flux-system --silent
+
+# Variant that keeps the flux-system namespace:
+#   flux uninstall --namespace=flux-system --keep-namespace --silent
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -680,46 +696,72 @@ flux uninstall --namespace=flux-system --keep-namespace
 ## Lab
 
 ```bash
-# 1. Install the Flux CLI
-curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
+cd ~/course_k3s/11_gitops   # the lab files are in labs/
+
+# 1. Install the Flux CLI from the release tarball, checked against its checksum
+command -v flux >/dev/null || (
+  cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )
 flux --version
 
 # 2. Pre-flight check
 flux check --pre
 
 # 3. Set your GitHub credentials
-export GITHUB_TOKEN="REPLACE_ME"
-export GITHUB_USER="REPLACE_ME"
+# (keeps values you already exported in the Bootstrap section)
+export GITHUB_TOKEN="${GITHUB_TOKEN:-REPLACE_ME}"
+export GITHUB_USER="${GITHUB_USER:-REPLACE_ME}"
 
 # 4. Bootstrap Flux into your k3s cluster. Same repo and path as the lesson
 #    above, so if you already bootstrapped, this is a safe no-op.
 #    (--components-extra adds the image automation controllers used in Lesson 04)
+#    Steps 5-7 only run if the bootstrap ran and succeeded.
 if [ "$GITHUB_TOKEN" = REPLACE_ME ] || [ "$GITHUB_USER" = REPLACE_ME ]; then
-  echo "set GITHUB_TOKEN and GITHUB_USER first"
-else
-  flux bootstrap github \
+  echo "set GITHUB_TOKEN and GITHUB_USER first, then paste this block again"
+elif flux bootstrap github \
     --owner="${GITHUB_USER}" \
     --repository=fleet-infra \
     --branch=main \
     --path=clusters/my-cluster \
     --personal \
     --token-auth \
-    --components-extra=image-reflector-controller,image-automation-controller
+    --components-extra=image-reflector-controller,image-automation-controller; then
+
+  # 5. Verify Flux is running
+  kubectl get pods -n flux-system
+  flux get all
+
+  # 6. Apply the lab resources from labs/flux-kustomization.yaml
+  #    (public podinfo repo, so no edits are needed)
+  kubectl apply -f labs/flux-kustomization.yaml
+
+  # 7. Wait for reconciliation
+  kubectl wait --for=condition=Ready kustomization/podinfo-kustomize -n flux-system --timeout=300s
+  kubectl wait --for=condition=Ready helmrelease/podinfo -n default --timeout=300s
+  flux get kustomizations
+  kubectl get pods -n podinfo-kustomize
+else
+  echo "flux bootstrap failed: fix the error above, then paste this block again"
 fi
+```
 
-# 5. Verify Flux is running
-kubectl get pods -n flux-system
-flux get all
+**Tear down when you finish the lab.** Run Flux or Argo CD, not both: remove Flux before you start [Lesson 03](03_argocd_install_and_setup.md). Delete the lab objects first, while the controllers still run, so Flux prunes the podinfo Deployment and the helm-controller uninstalls the Helm release; then uninstall Flux. The files bootstrap committed to your `fleet-infra` repo stay there, and bootstrapping again later reuses them.
 
-# 6. Apply the lab resources from labs/flux-kustomization.yaml
-#    (public podinfo repo, so no edits are needed)
-kubectl apply -f labs/flux-kustomization.yaml
+```bash
+cd ~/course_k3s/11_gitops
+kubectl delete -f labs/flux-kustomization.yaml --ignore-not-found
+kubectl wait --for=delete helmrelease/podinfo -n default --timeout=180s || true
+kubectl wait --for=delete ns/podinfo-kustomize --timeout=180s || true
 
-# 7. Wait for reconciliation
-kubectl wait --for=condition=Ready kustomization/podinfo-kustomize -n flux-system --timeout=300s
-kubectl wait --for=condition=Ready helmrelease/podinfo -n default --timeout=300s
-flux get kustomizations
-kubectl get pods -n podinfo-kustomize
+if command -v flux >/dev/null && kubectl get ns flux-system >/dev/null 2>&1; then
+  flux uninstall --silent
+else
+  echo "Flux not installed"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

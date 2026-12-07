@@ -82,8 +82,8 @@ is_ready() { [[ "$(ready_condition "$@")" == "True" ]]; }
 section "Platform"
 check "cert-manager is running" "Lesson 02, step 2" \
   kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=5s
-check "ClusterIssuer lab-ca is Ready" "kubectl describe clusterissuer lab-ca" \
-  is_ready clusterissuer lab-ca
+check "ClusterIssuer e2e-lab-ca is Ready" "kubectl describe clusterissuer e2e-lab-ca" \
+  is_ready clusterissuer e2e-lab-ca
 check "Prometheus Operator CRDs exist" "Lesson 02, step 4" \
   kubectl get crd servicemonitors.monitoring.coreos.com prometheusrules.monitoring.coreos.com
 check "Flux controllers are running" "Lesson 02, step 5" \

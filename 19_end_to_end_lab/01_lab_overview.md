@@ -48,7 +48,7 @@ Plan two to three hours, spread over six lessons. Each lesson ends with a checkp
 | Workload | `Deployment` (2 replicas, non-root, read-only root FS), `PodDisruptionBudget` | `labs/app/deployment.yaml`, `labs/app/pdb.yaml` |
 | Service | `Service` with named ports `http` and `http-metrics` | `labs/app/service.yaml` |
 | Network security | Four `NetworkPolicy` objects: deny all, DNS, Traefik, Prometheus | `labs/app/networkpolicy.yaml` |
-| TLS | Lab CA (`ClusterIssuer` `lab-ca`) and the app `Certificate` | `labs/platform-issuers.yaml`, `labs/app/certificate.yaml` |
+| TLS | Lab CA (`ClusterIssuer` `e2e-lab-ca`) and the app `Certificate` | `labs/platform-issuers.yaml`, `labs/app/certificate.yaml` |
 | Ingress | HTTPS `Ingress`, HTTP redirect `Ingress`, Traefik `Middleware` | `labs/app/ingress.yaml` |
 | GitOps | Flux `GitRepository` + `Kustomization` | `labs/flux-sync.yaml`, `labs/app/kustomization.yaml` |
 | Monitoring | `ServiceMonitor`, `PrometheusRule`, Grafana dashboard `ConfigMap` | `labs/app/servicemonitor.yaml`, `labs/app/prometheusrule.yaml`, `labs/app/dashboard-configmap.yaml` |
@@ -113,13 +113,13 @@ The lab does not need public DNS or an open port 80. cert-manager runs a small p
 ```mermaid
 flowchart TD
     B["ClusterIssuer<br/>selfsigned-bootstrap"] -->|signs| CA["Certificate lab-root-ca<br/>isCA: true<br/>Secret in cert-manager ns"]
-    CA -->|key pair used by| I["ClusterIssuer<br/>lab-ca"]
+    CA -->|key pair used by| I["ClusterIssuer<br/>e2e-lab-ca"]
     I -->|signs| L["Certificate podinfo<br/>Secret podinfo-tls"]
     L -->|served by| T[Traefik]
     CA -.->|"export ca.crt → curl --cacert"| U([You])
 ```
 
-On a public cluster with a real DNS name, swap `lab-ca` for the Let's Encrypt issuers from [Module 07](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md); nothing else changes.
+On a public cluster with a real DNS name, swap `e2e-lab-ca` for the Let's Encrypt issuers from [Module 07](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md); nothing else changes.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -218,7 +218,7 @@ Lessons 01-03 start in the root of the course checkout. Lesson 03 saves that pat
 
 | Lesson | You do | Checkpoint |
 |---|---|---|
-| [02 Platform Setup](02_platform_setup.md) | Install cert-manager, the lab CA, kube-prometheus-stack and Flux | All platform pods Running, `lab-ca` Ready |
+| [02 Platform Setup](02_platform_setup.md) | Install cert-manager, the lab CA, kube-prometheus-stack and Flux | All platform pods Running, `e2e-lab-ca` Ready |
 | [03 App, Ingress and TLS](03_app_ingress_and_tls.md) | Apply `app/` by hand, test HTTPS, test the NetworkPolicy, then delete it again | `curl --cacert lab-ca.crt https://...` returns podinfo JSON |
 | [04 Deliver with GitOps](04_deliver_with_gitops.md) | Push `app/` to Git, point Flux at it, ship a change, watch drift correction | Kustomization `podinfo` Ready; a Git commit changes the UI |
 | [05 Observe and Alert](05_observe_and_alert.md) | Scrape metrics, load the dashboard, fire and resolve three alerts | Each alert reaches Firing, then resolves |

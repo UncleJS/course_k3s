@@ -251,6 +251,13 @@ The `ignoreDifferences` field is frequently overlooked but critical for real-wor
 
 > **4 GB node:** Argo CD needs about 0.6-1.0 GB with the values file below (more without it). Uninstall Flux (Lesson 02, `flux uninstall --silent`) and kube-prometheus-stack (Module 10) before you install it. See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
 
+Skipped the teardown at the end of the [Lesson 02 lab](02_flux_install_and_setup.md#lab)? Run it now: it removes the lab apps first, then Flux. This block only checks that Flux is gone, and uninstalls it if not (apps Flux deployed would stay):
+
+```bash
+command -v flux >/dev/null && kubectl get ns flux-system >/dev/null 2>&1 && flux uninstall --silent || echo "Flux not installed"
+free -m
+```
+
 ### Add the Helm repo
 
 ```bash
@@ -266,18 +273,22 @@ kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
 
 ### Install
 
-There are two ways to install. **Choose ONE**; running both would try to install the release `argocd` twice. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
+There are two ways to install. **Choose ONE**; the values-file variant is the recommended one on a 4 GB node, and the `--set` block only runs if you set `USE_SET_FLAGS=yes` in it. Each block skips the install if the release `argocd` already exists. The [Lab](#lab) also installs Argo CD, but skips that step if the release already exists.
 
 **With `--set` flags (choose ONE):**
 
 ```bash
+# No resource limits: on a 4 GB node use the values-file block below instead.
+( USE_SET_FLAGS=REPLACE_ME
+[ "$USE_SET_FLAGS" = yes ] || { echo "Skipped: using the values-file install below"; exit 0; }
 # --version pins the chart: argo-cd chart 10.20.4 = Argo CD v3.6.4
+helm status argocd -n argocd >/dev/null 2>&1 && echo "Argo CD already installed" || \
 helm install argocd argo/argo-cd \
   --namespace argocd \
   --version 10.20.4 \
   --set server.service.type=NodePort \
   --set server.service.nodePortHttp=30080 \
-  --set server.service.nodePortHttps=30443
+  --set server.service.nodePortHttps=30443 )
 ```
 
 **With a values file (choose ONE), recommended on a 4 GB node** because it sets resource requests and limits. Note that `server.insecure: true` makes argocd-server speak plain HTTP; use `--plaintext` instead of `--insecure` with `argocd login` then. The block writes the file, then installs:
@@ -338,6 +349,7 @@ redis:
       memory: 64Mi
 EOF
 
+helm status argocd -n argocd >/dev/null 2>&1 && echo "Argo CD already installed" || \
 helm install argocd argo/argo-cd \
   --namespace argocd \
   --version 10.20.4 \
@@ -365,9 +377,13 @@ kubectl get pods -n argocd
 
 ### Port-forward (quick access)
 
+The port-forward runs in the background, so you can keep using this terminal; the later blocks reuse `localhost:8080`. Stop it when you are done with `kill %1` (or `pkill -f "port-forward svc/argocd-server"`; the Lab teardown does this).
+
 ```bash
-kubectl port-forward svc/argocd-server -n argocd 8080:443
-# Access at https://localhost:8080 (self-signed cert warning is expected)
+kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
+sleep 2
+# Access at https://localhost:8080 (self-signed cert warning is expected;
+# with the values-file install, server.insecure: true, it is plain http://localhost:8080)
 ```
 
 ### NodePort access
@@ -468,20 +484,27 @@ if [ "$NEW_PW" = REPLACE_ME ]; then
 elif ! command -v argocd >/dev/null; then
   echo "install the argocd CLI first"
 else
-  # (values-file install with server.insecure: true: use --plaintext instead of --insecure)
-  argocd login localhost:8080 --username admin --password "$ARGOCD_PW" --insecure &&
+  # --plaintext if argocd-server serves plain HTTP (values-file install), else --insecure
+  ARGO_TLS=$([ "$(kubectl get cm argocd-cmd-params-cm -n argocd -o jsonpath='{.data.server\.insecure}' 2>/dev/null)" = true ] && echo --plaintext || echo --insecure)
+  argocd login localhost:8080 --username admin --password "$ARGOCD_PW" $ARGO_TLS &&
   argocd account update-password --current-password "$ARGOCD_PW" --new-password "$NEW_PW" &&
   kubectl delete secret argocd-initial-admin-secret -n argocd
 fi
 ```
 
-**Lost the admin password?** Remove the stored hash and restart argocd-server; it then generates a new initial password in `argocd-initial-admin-secret`:
+**Lost the admin password?** Remove the stored hash and restart argocd-server; it then generates a new initial password in `argocd-initial-admin-secret`. Only run this if you really lost it: set `RESET=yes` on the first line. The restart ends any running port-forward to argocd-server, so the block starts a new one:
 
 ```bash
-kubectl -n argocd patch secret argocd-secret \
-  -p '{"data": {"admin.password": null, "admin.passwordMtime": null}}'
-kubectl -n argocd rollout restart deployment/argocd-server
-kubectl -n argocd rollout status deployment/argocd-server --timeout=180s
+( RESET=REPLACE_ME
+  [ "$RESET" = yes ] || { echo "Skipped: set RESET=yes only if you lost the password"; exit 0; }
+  kubectl -n argocd patch secret argocd-secret \
+    -p '{"data": {"admin.password": null, "admin.passwordMtime": null}}'
+  kubectl -n argocd rollout restart deployment/argocd-server
+  kubectl -n argocd rollout status deployment/argocd-server --timeout=180s
+  pkill -f "port-forward svc/argocd-server" || true
+  kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
+  sleep 3
+  echo "New password: $(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)" )
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -572,9 +595,9 @@ spec:
         - /spec/replicas   # ignore manual replica scaling
 ```
 
-Apply:
+Apply (**explanation only:** the example points at a placeholder repo and is not saved as a file; the [Lab](#lab) applies a real Application from `labs/argocd-application.yaml`):
 
-```bash
+```text
 kubectl apply -f my-application.yaml
 ```
 
@@ -671,7 +694,9 @@ argocd version --client
 
 ### Authentication
 
-```bash
+> **Explanation only: don't run this block.** `argocd.example.com` is a placeholder Ingress host. The [Lab](#lab) logs in through the port-forward.
+
+```text
 # The password: the initial one (if not changed yet) or the one you set
 ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
   -o jsonpath="{.data.password}" | base64 -d)
@@ -688,7 +713,9 @@ argocd logout argocd.example.com
 
 ### Managing applications
 
-```bash
+> **Explanation only: don't run this block.** `nginx-demo` is the example app from the UI section, which the course doesn't create; `argocd app delete` also asks for confirmation. Try the same commands on the Lab's `podinfo-helm-demo` app instead.
+
+```text
 # List all applications
 argocd app list
 kubectl get pods -n podinfo   # podinfo listens on 9898
@@ -714,7 +741,9 @@ argocd app delete nginx-demo
 
 ### Managing repositories
 
-```bash
+> **Explanation only: don't run this block.** The repo URL and token are placeholders.
+
+```text
 # Add a private repo
 argocd repo add https://github.com/my-org/my-private-repo \
   --username git \
@@ -737,7 +766,9 @@ if [ "$CONTEXT" = REPLACE_ME ]; then echo "set CONTEXT first"; else argocd clust
 
 ### Viewing logs and events
 
-```bash
+> **Explanation only: don't run this block.** It uses the example `nginx-demo` app, which the course doesn't create.
+
+```text
 # View application events
 argocd app get nginx-demo --show-operation
 
@@ -752,6 +783,8 @@ argocd app logs nginx-demo --kind Pod --name nginx-xxxx
 ## Lab
 
 ```bash
+cd ~/course_k3s/11_gitops   # the lab files are in labs/
+
 # 1. Install ArgoCD (skipped if you already installed it above)
 helm repo add argo https://argoproj.github.io/argo-helm
 helm repo update
@@ -777,13 +810,15 @@ command -v argocd >/dev/null || {
 ARGOCD_PW=$(kubectl get secret argocd-initial-admin-secret -n argocd \
   -o jsonpath="{.data.password}" | base64 -d)
 
-# 5. Port-forward and login (with the values-file install, use --plaintext instead of --insecure)
+# 5. Port-forward and login
 kubectl port-forward svc/argocd-server -n argocd 8080:443 >/dev/null 2>&1 &
 sleep 3
+# --plaintext if argocd-server serves plain HTTP (values-file install), else --insecure
+ARGO_TLS=$([ "$(kubectl get cm argocd-cmd-params-cm -n argocd -o jsonpath='{.data.server\.insecure}' 2>/dev/null)" = true ] && echo --plaintext || echo --insecure)
 argocd login localhost:8080 \
   --username admin \
   --password "$ARGOCD_PW" \
-  --insecure
+  $ARGO_TLS
 
 # 6. Apply the lab Application from labs/argocd-application.yaml
 #    Expected on Kubernetes 1.37+: one "Warning: metadata.finalizers: ... prefer a
@@ -797,6 +832,24 @@ argocd app wait podinfo-helm-demo --sync --health --timeout 300
 # 8. Check health
 argocd app list
 kubectl get pods -n podinfo   # podinfo listens on 9898
+```
+
+**Tear down when you finish the lab.** Run this before you move on: Argo CD takes 0.6-1.0 GB, and [Module 19](../19_end_to_end_lab/02_platform_setup.md) deploys its own podinfo into the same `podinfo` namespace with Flux, so a leftover Argo CD Application (with `selfHeal`) would fight it. Delete the Application first, while the Argo CD controller still runs, so its finalizer removes podinfo too:
+
+```bash
+cd ~/course_k3s/11_gitops
+# Application and AppProject first: the controller cascades the delete to the
+# podinfo resources. Argo CD leaves the namespace it created, so delete it too.
+kubectl delete -f labs/argocd-application.yaml --ignore-not-found --wait=true
+kubectl delete ns podinfo --ignore-not-found
+
+# Stop any Argo CD port-forwards from this lesson
+pkill -f "port-forward svc/argocd-server" || true
+
+# Then Argo CD itself. The chart keeps its CRDs on uninstall (crds.keep=true), so delete them too.
+helm uninstall argocd -n argocd --ignore-not-found
+kubectl delete ns argocd --ignore-not-found
+kubectl delete crd applications.argoproj.io applicationsets.argoproj.io appprojects.argoproj.io --ignore-not-found
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

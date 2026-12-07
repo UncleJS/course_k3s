@@ -25,6 +25,15 @@
 
 ## Overview
 
+> **Where Docker runs in this module.** Never install Docker CE on the course node: its
+> packages conflict with the podman/runc packages that RHEL ships, and the Docker daemon rewrites
+> firewall and iptables rules under firewalld and k3s. Run `docker` and `docker buildx` commands on
+> a separate Docker host (the machine that runs your Docker workload today). On the course node,
+> install `podman-docker` instead (`sudo dnf install -y podman-docker`, done in the Lesson 03 lab):
+> a `docker` command backed by Podman. It covers `docker build`, `run`, `images`, `save` and `load`, but has no BuildKit builder:
+> `docker buildx create`, multi-platform `--push` builds and `docker buildx imagetools` work only
+> on a real Docker host. Images built with it are named `localhost/NAME:TAG`.
+
 If you have been building and running containers with Docker, you already know images, containers, volumes, and networking. Examples assume a current toolchain: Docker Engine 29 with Docker Compose v5 (`docker compose`, no `version:` key). Moving to k3s is not about learning containers from scratch — it is about learning *who is in charge* and *how decisions are enforced at scale*. This module bridges the gap from Docker's developer-centric workflow to Kubernetes' operator-centric model.
 
 ```mermaid

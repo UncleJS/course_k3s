@@ -327,10 +327,11 @@ spec:
 curl -fsSLO https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-amd64.tar.gz
 tar xzf kubeseal-*.tar.gz && sudo mv kubeseal /usr/local/bin/
 
-# Install controller (Helm)
-helm repo add sealed-secrets https://bitnami-labs.github.io/sealed-secrets
+# Install controller (Helm). The old bitnami-labs.github.io Helm repo is gone:
+# install the chart from its GitHub release (the URL pins chart 2.22.0).
 # fullnameOverride keeps the controller name kubeseal looks for by default
-helm install sealed-secrets sealed-secrets/sealed-secrets --version 2.22.0 -n kube-system \
+helm upgrade --install sealed-secrets -n kube-system \
+  https://github.com/bitnami-labs/sealed-secrets/releases/download/helm-v2.22.0/sealed-secrets-2.22.0.tgz \
   --set fullnameOverride=sealed-secrets-controller
 
 # Seal a secret

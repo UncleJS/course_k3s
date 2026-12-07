@@ -33,6 +33,7 @@
   - [Multi-Tenancy Trade-offs Table](#multi-tenancy-trade-offs-table)
 - [Namespace Best Practices](#namespace-best-practices)
 - [Common Pitfalls](#common-pitfalls)
+- [Clean up](#clean-up)
 - [Further Reading](#further-reading)
 
 ---
@@ -242,9 +243,9 @@ kubectl get leases -n kube-node-lease
 
 ```bash
 # Imperative
-kubectl create namespace development
-kubectl create namespace staging
-kubectl create namespace production
+kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
 
 # Declarative (preferred for production — track in git)
 kubectl apply -f - <<'EOF'
@@ -313,8 +314,9 @@ kubectl label namespace development \
 ```bash
 # Specify namespace with -n flag
 kubectl get pods -n production
-kubectl apply -f deployment.yaml -n production
-kubectl delete pod my-pod -n staging
+# Forms only (no deployment.yaml or my-pod in this lesson):
+#   kubectl apply -f deployment.yaml -n production
+#   kubectl delete pod my-pod -n staging
 
 # View resources across all namespaces
 kubectl get pods --all-namespaces
@@ -335,20 +337,21 @@ kubectl delete namespace staging
 
 ### kubens — Namespace Switcher
 
-The `kubens` tool (part of `kubectx`) makes namespace switching fast:
+The `kubens` tool (part of `kubectx`) makes namespace switching fast. [Lesson 01](01_kubectl_basics.md) installs it through krew as the `ns` plugin, so you run it as `kubectl ns`:
 
 ```bash
-# Install kubens
-# https://github.com/ahmetb/kubectx
+if kubectl ns --help >/dev/null 2>&1; then
+  # List all namespaces (current marked with *)
+  kubectl ns
 
-# List all namespaces (current marked with *)
-kubens
+  # Switch to production namespace
+  kubectl ns production
 
-# Switch to production namespace
-kubens production
-
-# Switch back to previous namespace
-kubens -
+  # Switch back to previous namespace
+  kubectl ns -
+else
+  echo "The ns plugin is not installed: see the krew section in Lesson 01"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -448,7 +451,9 @@ ResourceQuotas and LimitRanges are the primary tools for constraining resource c
 
 A `ResourceQuota` limits the total resources that can be consumed within a namespace:
 
-```yaml
+```bash
+# Write quota.yaml in the current directory (removed in the cleanup at the end)
+cat > quota.yaml <<'EOF'
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -475,10 +480,9 @@ spec:
     # Service types (restrict expensive types)
     services.loadbalancers: "2"
     services.nodeports: "5"
-```
+EOF
 
-```bash
-# Apply quota to a namespace
+# Apply quota to a namespace (the production namespace was created earlier in this lesson)
 kubectl apply -f quota.yaml
 
 # Check quota usage
@@ -500,7 +504,9 @@ kubectl describe resourcequota production-quota -n production
 
 A `LimitRange` sets default and maximum resource limits for individual containers in a namespace. This is useful when you want to ensure no single container monopolizes resources:
 
-```yaml
+```bash
+# Write limitrange.yaml in the current directory, then apply it
+cat > limitrange.yaml <<'EOF'
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -532,9 +538,9 @@ spec:
       storage: "20Gi"   # Maximum PVC size
     min:
       storage: "1Gi"    # Minimum PVC size
-```
+EOF
+kubectl apply -f limitrange.yaml
 
-```bash
 # Check what limits are active in a namespace
 kubectl describe limitrange production-limits -n production
 ```
@@ -604,10 +610,10 @@ flowchart TD
 Best for small teams or single applications with clear environment boundaries:
 
 ```bash
-kubectl create namespace development
-kubectl create namespace staging
-kubectl create namespace production
-kubectl create namespace monitoring
+kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 | Use | Teams share namespace per environment |
@@ -621,10 +627,10 @@ kubectl create namespace monitoring
 Best for organizations with clear team ownership over services:
 
 ```bash
-kubectl create namespace team-platform
-kubectl create namespace team-frontend
-kubectl create namespace team-backend
-kubectl create namespace team-data
+kubectl create namespace team-platform --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace team-frontend --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace team-backend --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace team-data --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 | Use | Each team owns their namespace across all environments |
@@ -638,11 +644,11 @@ kubectl create namespace team-data
 Best for microservices organizations where each service is independently operated:
 
 ```bash
-kubectl create namespace app-auth-service
-kubectl create namespace app-payment-service
-kubectl create namespace app-notification-service
-kubectl create namespace infra-monitoring
-kubectl create namespace infra-logging
+kubectl create namespace app-auth-service --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace app-payment-service --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace app-notification-service --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace infra-monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace infra-logging --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 | Use | Each application or infrastructure component has its own namespace |
@@ -656,14 +662,14 @@ kubectl create namespace infra-logging
 Best for larger organizations with multiple teams and strict environment isolation:
 
 ```bash
-kubectl create namespace alpha-dev
-kubectl create namespace alpha-staging
-kubectl create namespace alpha-production
-kubectl create namespace beta-dev
-kubectl create namespace beta-staging
-kubectl create namespace beta-production
-kubectl create namespace platform-monitoring
-kubectl create namespace platform-logging
+kubectl create namespace alpha-dev --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace alpha-staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace alpha-production --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace beta-dev --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace beta-staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace beta-production --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace platform-monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace platform-logging --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 | Tradeoff | Best isolation | Most operational overhead |
@@ -696,14 +702,14 @@ kubectl create namespace platform-logging
 
 ```bash
 # Small team or single app
-kubectl create namespace development
-kubectl create namespace staging
-kubectl create namespace production
+kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace production --dry-run=client -o yaml | kubectl apply -f -
 
 # Multi-team
-kubectl create namespace team-alpha-prod
-kubectl create namespace team-alpha-staging
-kubectl create namespace team-beta-prod
+kubectl create namespace team-alpha-prod --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace team-alpha-staging --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace team-beta-prod --dry-run=client -o yaml | kubectl apply -f -
 
 # Always label your namespaces
 kubectl label namespace production \
@@ -755,6 +761,47 @@ kubectl get namespace stuck-ns -o json \
   | jq '.spec.finalizers = []' \
   | kubectl replace --raw "/api/v1/namespaces/stuck-ns/finalize" -f -
 ```
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
+## Clean up
+
+This lesson created many practice namespaces (several of them only if you pasted every block). The command below deletes each one the lesson can create, with everything inside, and skips any that don't exist. It never touches `default` or the `kube-*` namespaces. Quota and LimitRange objects go with their namespace.
+
+```bash
+kubectl delete namespace --ignore-not-found \
+  alpha-dev \
+  alpha-production \
+  alpha-staging \
+  app-auth-service \
+  app-notification-service \
+  app-payment-service \
+  beta-dev \
+  beta-production \
+  beta-staging \
+  development \
+  infra-logging \
+  infra-monitoring \
+  monitoring \
+  platform-logging \
+  platform-monitoring \
+  production \
+  staging \
+  team-alpha-prod \
+  team-alpha-staging \
+  team-backend \
+  team-beta-prod \
+  team-data \
+  team-frontend \
+  team-platform
+rm -f quota.yaml limitrange.yaml
+# Make sure the context is back on the default namespace
+kubectl config set-context --current --namespace=default
+```
+
+The namespaces can take a short while to finish terminating. If `production` is still `Terminating` when a later module creates it again, wait for `kubectl get ns production` to report `NotFound` first.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

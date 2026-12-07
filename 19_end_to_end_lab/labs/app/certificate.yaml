@@ -23,6 +23,6 @@ spec:
   dnsNames:
   - podinfo.192.168.1.10.sslip.io     # ← CHANGE THIS to podinfo.<your-node-ip>.sslip.io
   issuerRef:
-    name: lab-ca                      # or letsencrypt-staging on a public cluster
+    name: e2e-lab-ca                  # or letsencrypt-staging on a public cluster
     kind: ClusterIssuer
     group: cert-manager.io

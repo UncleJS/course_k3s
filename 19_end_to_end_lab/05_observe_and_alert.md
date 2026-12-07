@@ -41,7 +41,14 @@ flowchart LR
     G -->|PromQL| P
 ```
 
-Have the three port-forwards from [Lesson 02](02_platform_setup.md#step-4--install-kube-prometheus-stack) running: Prometheus on `localhost:9090`, Grafana on `localhost:3000`, Alertmanager on `localhost:9093`. Keep `HOST` (Lesson 03) and `CA` (Lesson 02) set in your shell.
+Have the three port-forwards from [Lesson 02](02_platform_setup.md#step-4--install-kube-prometheus-stack) running: Prometheus on `localhost:9090`, Grafana on `localhost:3000`, Alertmanager on `localhost:9093`. Keep `HOST` (Lesson 03) and `CA` (Lesson 02) set in your shell, and run this lesson's blocks in that one terminal. In a new terminal, this block sets them again the same way (it only fills in what is missing; if you set `NODE_IP` by hand in Lesson 03, set `HOST` by hand too):
+
+```bash
+[ -n "${HOST:-}" ] || HOST="podinfo.$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}').sslip.io"
+[ -f "${CA:-}" ] || { CA=~/lab-ca.crt; kubectl get secret lab-root-ca -n cert-manager -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"; }
+export HOST CA
+echo "HOST=$HOST"; echo "CA=$CA"
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -117,14 +124,20 @@ The dashboard came from the `podinfo-dashboard` ConfigMap in the `monitoring` na
 
 ## Step 4 — Fire the Error-Rate Alert
 
-podinfo's `/status/<code>` endpoint returns any status code you ask for. Send a steady stream of 500s for about 5 minutes, in a second terminal:
+podinfo's `/status/<code>` endpoint returns any status code you ask for. This block sends a steady stream of 500s for about 5 minutes in the background, so you can keep using this terminal:
 
 ```bash
-end=$((SECONDS + 300))
-while [ $SECONDS -lt $end ]; do
-  curl -s -o /dev/null --cacert "$CA" "https://${HOST}/status/500"
-  sleep 0.2
-done
+if [ -z "${HOST:-}" ] || [ ! -f "${CA:-}" ]; then
+  echo "STOP: set HOST and CA in this terminal first (see the Overview)"
+else
+  ( end=$((SECONDS + 300))
+    while [ $SECONDS -lt $end ]; do
+      curl -s -o /dev/null --cacert "$CA" "https://${HOST}/status/500"
+      sleep 0.2
+    done ) &
+  ERRORS_PID=$!
+  echo "Sending 500s for 5 minutes (stop early with: kill $ERRORS_PID)"
+fi
 ```
 
 Watch the alert move through its states at **http://localhost:9090/alerts**:
@@ -155,13 +168,19 @@ In Alertmanager, try a **silence**: *New Silence*, matcher `alertname="PodinfoHi
 `/delay/<seconds>` waits before answering. Run four slow callers in parallel for about 5 minutes:
 
 ```bash
-for n in 1 2 3 4; do
-  ( end=$((SECONDS + 300))
-    while [ $SECONDS -lt $end ]; do
-      curl -s -o /dev/null --cacert "$CA" "https://${HOST}/delay/2"
-    done ) &
-done
-wait
+if [ -z "${HOST:-}" ] || [ ! -f "${CA:-}" ]; then
+  echo "STOP: set HOST and CA in this terminal first (see the Overview)"
+else
+  SLOW_PIDS=""
+  for n in 1 2 3 4; do
+    ( end=$((SECONDS + 300))
+      while [ $SECONDS -lt $end ]; do
+        curl -s -o /dev/null --cacert "$CA" "https://${HOST}/delay/2"
+      done ) &
+    SLOW_PIDS="$SLOW_PIDS $!"
+  done
+  wait $SLOW_PIDS    # only these four, not the port-forwards from Lesson 02
+fi
 ```
 
 About 2 requests per second take 2 s, against a probe baseline of under 1 request per second. Far more than 5 % of requests are slow, so the 95th percentile climbs to about 2 s and `PodinfoHighLatency` goes Pending, then Firing two minutes later.

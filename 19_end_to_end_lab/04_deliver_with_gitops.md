@@ -61,13 +61,14 @@ command -v gh >/dev/null || { echo "install gh and run: gh auth login"; false; }
 echo "REPO_URL=${REPO_URL:-NOT SET}"
 ```
 
-**Choose ONE — B: any Git host, without `gh`.** Create an empty public repository named `k3s-e2e-lab` in the web UI, then set its HTTPS URL here:
+**Choose ONE — B: any Git host, without `gh`.** Create an empty public repository named `k3s-e2e-lab` in the web UI, then set its HTTPS URL on the first line. If you used block A, leave it as it is: the block then changes nothing.
 
 ```bash
-REPO_URL="REPLACE_ME"     # e.g. https://github.com/you/k3s-e2e-lab
-if [ "$REPO_URL" = REPLACE_ME ]; then
-  echo "set REPO_URL first"
+NEW_REPO_URL="REPLACE_ME"     # e.g. https://github.com/you/k3s-e2e-lab
+if [ "$NEW_REPO_URL" = REPLACE_ME ]; then
+  echo "Skipped: set NEW_REPO_URL first (not needed if you used block A)"
 else
+  REPO_URL="$NEW_REPO_URL"
   git remote add origin "$REPO_URL" 2>/dev/null || git remote set-url origin "$REPO_URL"
   git push -u origin main
 fi
@@ -97,14 +98,17 @@ Copy the sync file and set your repository URL. It stays outside `app/`: it tell
 
 ```bash
 cd ~/k3s-e2e-lab
-REPO_URL=${REPO_URL:-$(git remote get-url origin 2>/dev/null)}   # e.g. https://github.com/you/k3s-e2e-lab
-if [ -f "$COURSE/19_end_to_end_lab/labs/flux-sync.yaml" ] && [ -n "$REPO_URL" ]; then
+# Not set (new terminal) or still the placeholder? Fall back to the pushed remote.
+[ "${REPO_URL:-REPLACE_ME}" = REPLACE_ME ] && REPO_URL=$(git remote get-url origin 2>/dev/null)
+if [ ! -f "$COURSE/19_end_to_end_lab/labs/flux-sync.yaml" ]; then
+  echo "STOP: set COURSE first (Lesson 03)"
+elif [ -z "$REPO_URL" ] || [ "$REPO_URL" = REPLACE_ME ]; then
+  echo "STOP: REPO_URL is not set and the repo has no origin remote: push it first (Step 1)"
+else
   cp "$COURSE"/19_end_to_end_lab/labs/flux-sync.yaml ~/k3s-e2e-lab/
   sed -i "s|https://github.com/PLACEHOLDER_ORG/k3s-e2e-lab|${REPO_URL}|" flux-sync.yaml
   grep -n 'url:' flux-sync.yaml
   kubectl apply -f flux-sync.yaml
-else
-  echo "STOP: set COURSE (Lesson 03) and REPO_URL (Step 1) first"
 fi
 ```
 
@@ -191,11 +195,16 @@ curl -s --cacert "$CA" "https://${HOST}/" | grep message
 
 The rollout never drops below the desired count, thanks to `maxUnavailable: 0`.
 
-**Rollback** is a commit too:
+**Rollback** is a commit too. To try it, set `ROLLBACK=yes`; the block only reverts if Step 4's commit is still the latest one:
 
 ```bash
-git revert --no-edit HEAD
-git push
+( ROLLBACK=REPLACE_ME
+[ "$ROLLBACK" = yes ] || { echo "Skipped: set ROLLBACK=yes to revert Step 4"; exit 0; }
+if [ "$(git -C ~/k3s-e2e-lab log -1 --format=%s)" = "podinfo: new message, 3 replicas" ]; then
+  git -C ~/k3s-e2e-lab revert --no-edit HEAD && git -C ~/k3s-e2e-lab push
+else
+  echo "The latest commit is not Step 4's change: nothing to revert"
+fi )
 ```
 
 Leave the revert in place or not, as you like; the rest of the lab works either way.
@@ -243,7 +252,19 @@ Three things to notice:
 2. **Flux told you.** `Ready=False` on the Kustomization is the signal. In production, Flux's notification-controller sends it to chat (a `Provider` plus an `Alert` object), so nobody has to poll for it.
 3. **The fix is a commit.** `git revert --no-edit HEAD && git push`.
 
-Revert it now and wait until the Kustomization is `Ready True` again.
+Revert it now and wait until the Kustomization is `Ready True` again. The block only reverts if the bad commit is still the latest one, so pasting it twice is safe:
+
+```bash
+if [ "$(git -C ~/k3s-e2e-lab log -1 --format=%s)" = "podinfo: bump to a version that does not exist" ]; then
+  git -C ~/k3s-e2e-lab revert --no-edit HEAD && git -C ~/k3s-e2e-lab push
+else
+  echo "The latest commit is not the bad image tag: nothing to revert"
+fi
+sleep 70                                                # or: flux reconcile kustomization podinfo --with-source
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl -n podinfo rollout status deploy/podinfo --timeout=180s
+kubectl get pods -n podinfo                             # no ImagePullBackOff pod left
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -294,7 +315,18 @@ kubectl get pdb -n podinfo            # No resources found
 
 Because of `prune: true`, Flux deleted the object from the cluster. Without it, the PDB would stay forever as an orphan that nobody remembers creating.
 
-Put it back the same way (`git revert --no-edit HEAD && git push`). You need it in Lesson 06.
+Put it back the same way, with a revert. You need it in Lesson 06:
+
+```bash
+if [ "$(git -C ~/k3s-e2e-lab log -1 --format=%s)" = "podinfo: drop the PDB" ]; then
+  git -C ~/k3s-e2e-lab revert --no-edit HEAD && git -C ~/k3s-e2e-lab push
+else
+  echo "The latest commit is not the PDB removal: nothing to revert"
+fi
+sleep 70                              # or: flux reconcile kustomization podinfo --with-source
+kubectl -n flux-system wait --for=condition=Ready kustomization/podinfo --timeout=6m
+kubectl get pdb -n podinfo            # podinfo is back
+```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

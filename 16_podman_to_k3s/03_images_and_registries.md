@@ -473,10 +473,10 @@ spec:
 
 ## Running a Local Registry Inside k3s
 
-For development or air-gapped environments, run a registry as a k3s Deployment:
+For development or air-gapped environments, run a registry as a k3s Deployment. This block writes the manifest to `/tmp/local-registry.yaml`; the next one applies it:
 
-```yaml
-# local-registry.yaml
+```bash
+cat > /tmp/local-registry.yaml <<'EOF'
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -537,20 +537,27 @@ spec:
     - port: 5000
       targetPort: 5000
   type: NodePort
+EOF
 ```
 
 ```bash
-kubectl apply -f local-registry.yaml
+kubectl apply -f /tmp/local-registry.yaml
+kubectl rollout status deployment/registry -n registry --timeout=180s
 
 # Find the NodePort
 kubectl get svc registry -n registry
 # NAME       TYPE       CLUSTER-IP    EXTERNAL-IP   PORT(S)          AGE
 # registry   NodePort   10.43.5.200   <none>        5000:31234/TCP   1m
+REGISTRY_PORT=$(kubectl get svc registry -n registry -o jsonpath='{.spec.ports[0].nodePort}')
 
-# Push to it from the host
-podman tag myorg/taskr-web:2.1.0 localhost:31234/myorg/taskr-web:2.1.0
-podman push --tls-verify=false localhost:31234/myorg/taskr-web:2.1.0
+# Push to it from the host (your own image; skipped if you haven't built it)
+( IMG=myorg/taskr-web:2.1.0
+  podman image exists "$IMG" || { echo "Skipped: no local image $IMG"; exit 0; }
+  podman tag "$IMG" "localhost:${REGISTRY_PORT}/$IMG"
+  podman push --tls-verify=false "localhost:${REGISTRY_PORT}/$IMG" )
 ```
+
+The lab at the end of this lesson uses this same `registry` namespace and removes it in its cleanup.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -828,15 +835,19 @@ sudo /usr/local/bin/k3s ctr images ls | grep -E "taskr|postgres|redis"
 k3s itself supports a special pre-loaded images directory:
 
 ```bash
-# Place .tar files here; k3s imports them automatically on startup
-sudo mkdir -p /var/lib/rancher/k3s/agent/images/
-
-# The images directory is root-owned, so write through sudo tee
-podman save ghcr.io/myorg/taskr-web:2.1.0 \
-  | sudo tee /var/lib/rancher/k3s/agent/images/taskr-web.tar > /dev/null
-
-# Restart k3s and it will auto-import
-sudo systemctl restart k3s
+# Place .tar files here; k3s imports them automatically on startup.
+# Skipped unless the image exists locally (a failed save would leave an
+# empty .tar that k3s then fails to import).
+( set -o pipefail
+  IMG=ghcr.io/myorg/taskr-web:2.1.0   # your own image
+  podman image exists "$IMG" || { echo "Skipped: no local image $IMG"; exit 0; }
+  sudo mkdir -p /var/lib/rancher/k3s/agent/images/
+  # The images directory is root-owned, so write through sudo tee
+  podman save "$IMG" \
+    | sudo tee /var/lib/rancher/k3s/agent/images/taskr-web.tar > /dev/null \
+    || { echo "podman save failed: removing the partial tar"; sudo rm -f /var/lib/rancher/k3s/agent/images/taskr-web.tar; exit 0; }
+  # Restart k3s and it will auto-import
+  sudo systemctl restart k3s )
 ```
 
 > **Tip:** For large clusters, the official [k3s air-gap bundle](https://docs.k3s.io/installation/airgap) with a pre-populated `agent/images/` directory on each node scales better than per-node manual imports.
@@ -1041,7 +1052,15 @@ trivy image \
   --input /tmp/hello-k3s.tar
 
 # ── Part 3: Sign the image ─────────────────────────────────────────────────
-cosign generate-key-pair   # creates cosign.key and cosign.pub
+# Keys go in /tmp/hello-k3s. An empty COSIGN_PASSWORD skips the interactive
+# password prompt (lab only: protect real keys with a password or a KMS).
+# Pasting again keeps the existing pair instead of prompting to overwrite.
+cd /tmp/hello-k3s
+if [ -f cosign.key ]; then
+  echo "cosign.key exists in /tmp/hello-k3s; keeping it"
+else
+  COSIGN_PASSWORD= cosign generate-key-pair   # creates cosign.key and cosign.pub
+fi
 # Signing a local (not yet pushed) image — sign after push in production
 echo "Keys generated. In production: sign after pushing to registry."
 
@@ -1049,8 +1068,16 @@ echo "Keys generated. In production: sign after pushing to registry."
 podman push --tls-verify=false localhost:${REGISTRY_PORT}/hello-k3s:1.0.0
 
 # ── Part 5: Configure k3s to allow the insecure registry ─────────────────
-[ -f /etc/rancher/k3s/registries.yaml ] && sudo cp /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
-sudo tee /etc/rancher/k3s/registries.yaml <<YAML
+# The file carries a marker comment. The original (if any) is backed up only
+# once, before the first write, so pasting this again never loses it; the
+# cleanup below puts it back.
+REG=/etc/rancher/k3s/registries.yaml
+if sudo test -f "$REG" && ! sudo grep -q '^# module16-lab:' "$REG" \
+   && ! sudo test -f "$REG.module16.bak"; then
+  sudo cp -p "$REG" "$REG.module16.bak"
+fi
+sudo tee "$REG" >/dev/null <<YAML
+# module16-lab: local registry for Module 16 Lesson 03
 mirrors:
   "localhost:${REGISTRY_PORT}":
     endpoint:
@@ -1060,9 +1087,10 @@ configs:
     tls:
       insecure_skip_verify: true
 YAML
+sudo chmod 600 "$REG"
 
 sudo systemctl restart k3s
-sleep 15  # give the API server time to come back
+until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done   # wait for the API server
 kubectl wait --for=condition=Ready node --all --timeout=120s
 
 # ── Part 6: Deploy the image ──────────────────────────────────────────────
@@ -1084,8 +1112,28 @@ buildah build \
 buildah manifest inspect localhost:${REGISTRY_PORT}/hello-k3s:multiarch
 
 # ── Cleanup ───────────────────────────────────────────────────────────────
-kubectl delete deployment hello-k3s
-kubectl delete namespace registry
+kubectl delete deployment hello-k3s --ignore-not-found
+kubectl delete namespace registry --ignore-not-found
+# Put registries.yaml back the way it was (only if this lab wrote it), then restart k3s
+REG=/etc/rancher/k3s/registries.yaml
+if sudo grep -q '^# module16-lab:' "$REG" 2>/dev/null; then
+  if sudo test -f "$REG.module16.bak"; then
+    sudo mv "$REG.module16.bak" "$REG"
+  else
+    sudo rm -f "$REG"
+  fi
+  sudo systemctl restart k3s
+  until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done
+  kubectl wait --for=condition=Ready node --all --timeout=120s
+else
+  echo "registries.yaml was not written by this lab: left as it is"
+fi
+# The lab's images in Podman, then its scratch files (/tmp/hello-k3s holds the
+# cosign key pair). Leave /tmp/hello-k3s first: Part 3 cd'd into it.
+buildah manifest rm localhost:${REGISTRY_PORT}/hello-k3s:multiarch 2>/dev/null || true
+podman rmi -f localhost:${REGISTRY_PORT}/hello-k3s:1.0.0 2>/dev/null || true
+cd ~
+rm -rf /tmp/hello-k3s /tmp/hello-k3s.tar /tmp/local-registry.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

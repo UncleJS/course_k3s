@@ -120,38 +120,27 @@ services:
           cpus: "0.1"
           memory: 128M
 
-  # ─── Caddy reverse proxy / TLS termination ──
+  # ─── Caddy reverse proxy ───────────────────
+  # The proxy is configured on the command line, not with a Caddyfile:
+  # podman-compose ignores a top-level "configs:" block, so a mounted
+  # Caddyfile would never reach the container. "--from :80" serves plain
+  # HTTP (no automatic TLS) and forwards everything to the web service.
   proxy:
     image: docker.io/library/caddy:2-alpine
     container_name: taskr-caddy
     restart: unless-stopped
     networks:
       - taskr-net
+    command: caddy reverse-proxy --from :80 --to web:9898
     # Rootless Podman cannot bind ports below 1024, and k3s's Traefik
-    # already holds 80/443 on the course node, so use 8080/8443.
+    # already holds 80/443 on the course node, so use 8080.
     ports:
       - "8080:80"
-      - "8443:443"
+    # Caddy's state; not migrated to k3s: Traefik IngressRoute and
+    # cert-manager replace Caddy's proxy and TLS handling.
     volumes:
       - caddy_data:/data
       - caddy_config:/config
-    configs:
-      - source: caddyfile
-        target: /etc/caddy/Caddyfile
     depends_on:
       web:
         condition: service_healthy
-
-# ──────────────────────────────────────────────
-# Caddyfile (inlined so this file is self-contained).
-# The caddy_data / caddy_config volumes above are not migrated to k3s:
-# Traefik IngressRoute + cert-manager replace Caddy's TLS handling.
-# If your podman-compose is too old to support "content:", save this
-# text as ./Caddyfile and use "file: ./Caddyfile" instead.
-# ──────────────────────────────────────────────
-configs:
-  caddyfile:
-    content: |
-      :80 {
-        reverse_proxy web:9898
-      }

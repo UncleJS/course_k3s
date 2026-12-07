@@ -1074,7 +1074,7 @@ sudo dnf install -y podman-compose
 
 # ── Part 1: Run the Compose app with podman-compose ────────────────────────
 # -p taskr pins the project name, so the volumes are taskr_pgdata / taskr_redisdata.
-# Caddy publishes 8080/8443: rootless Podman cannot bind 80/443, and Traefik holds them.
+# Caddy publishes 8080: rootless Podman cannot bind 80/443, and Traefik holds them.
 podman-compose -p taskr -f labs/podman-compose-example.yml up -d
 podman-compose -p taskr -f labs/podman-compose-example.yml ps
 # Wait up to 120 s for Caddy -> podinfo to answer (images may still be pulling)
@@ -1092,10 +1092,9 @@ echo "=== kompose output ===" && ls /tmp/kompose-out/
 # Review the manifest before applying (open it in another terminal with
 # `less labs/compose-to-k3s.yaml`; a pager here would stop the paste).
 # Note two things in this file:
-# - It ends with a cert-manager Certificate that uses the
-#   "letsencrypt-staging" ClusterIssuer from Module 07. taskr.example.com is
-#   a placeholder: the Certificate stays Pending unless you change it to a
-#   real domain you control. The rest of the stack works without it.
+# - It ends with a cert-manager Certificate that uses the "lab-ca"
+#   ClusterIssuer from Module 07 (the course's private CA), so taskr-tls is
+#   issued for taskr.example.com without public DNS.
 # - The web container is the public podinfo demo image, standing in for
 #   your own taskr-web image.
 

@@ -52,7 +52,7 @@ NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="
 echo "NODE_IP=$NODE_IP"
 HOST="podinfo.${NODE_IP}.sslip.io"
 sed -i "s/podinfo\.192\.168\.1\.10\.sslip\.io/${HOST}/g" app/certificate.yaml app/ingress.yaml
-grep -nE '^\s*(- |host: )podinfo\.' app/certificate.yaml app/ingress.yaml   # 4 lines, all with your IP
+grep -n 'podinfo\.' app/certificate.yaml app/ingress.yaml   # 6 lines: 4 with your IP, 2 comments with <your-node-ip>
 ```
 
 Render the result without touching the cluster. This is exactly what Flux will apply:
@@ -153,7 +153,7 @@ What to expect within about 30 seconds:
 | Ingress `podinfo` | `ADDRESS` shows your node IP |
 | PodDisruptionBudget | `ALLOWED DISRUPTIONS 1` |
 
-If the Certificate stays `False`, follow the chain from the top: `kubectl describe certificate podinfo -n podinfo`, then the `CertificateRequest` it names, then `kubectl describe clusterissuer lab-ca`.
+If the Certificate stays `False`, follow the chain from the top: `kubectl describe certificate podinfo -n podinfo`, then the `CertificateRequest` it names, then `kubectl describe clusterissuer e2e-lab-ca`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

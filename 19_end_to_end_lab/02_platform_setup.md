@@ -26,7 +26,7 @@ Before any app can use HTTPS, metrics or GitOps, the cluster needs the shared se
 | Traefik | bundled with k3s | `kube-system` | already there |
 | cert-manager | v1.21.3 | `cert-manager` | `kubectl apply` |
 | Lab CA issuers | — | cluster-wide + `cert-manager` | `kubectl apply -f 19_end_to_end_lab/labs/platform-issuers.yaml` |
-| kube-prometheus-stack | chart 94.5.0 | `monitoring` | `helm install` |
+| kube-prometheus-stack | chart 94.5.0 | `monitoring` | `helm upgrade --install` |
 | Flux | v2.10.1 | `flux-system` | `kubectl apply` |
 
 Install them in this order: the app's `Certificate` needs cert-manager's CRDs, its `ServiceMonitor` needs the Prometheus Operator CRDs, and Flux applies all of it.
@@ -34,7 +34,7 @@ Install them in this order: the app's `Certificate` needs cert-manager's CRDs, i
 ```mermaid
 flowchart LR
     K["k3s + Traefik"] --> CM[cert-manager]
-    CM --> CA[lab-ca issuer]
+    CM --> CA[e2e-lab-ca issuer]
     K --> MON[kube-prometheus-stack]
     K --> FX[Flux]
     CA --> APP(["App, Lesson 03"])
@@ -48,6 +48,7 @@ If you already did Modules 07, 10 and 11 on this cluster, check the versions and
 kubectl get deploy -n cert-manager cert-manager 2>/dev/null && helm list -n cert-manager
 helm list -n monitoring 2>/dev/null | grep kube-prometheus-stack
 kubectl get deploy -n flux-system 2>/dev/null && kubectl get gitrepository -n flux-system 2>/dev/null
+kubectl get ns argocd >/dev/null 2>&1 && echo "WARNING: Argo CD from Module 11 is still installed: run the teardown at the end of 11_gitops/03_argocd_install_and_setup.md first (it also frees the podinfo namespace)"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -95,15 +96,16 @@ kubectl -n cert-manager rollout status deploy/cert-manager-cainjector --timeout=
 
 ## Step 3 — Create the Lab CA
 
-[`labs/platform-issuers.yaml`](labs/platform-issuers.yaml) creates three objects: a self-signed bootstrap issuer, a root CA certificate signed by it, and the `lab-ca` ClusterIssuer that signs app certificates with that root.
+[`labs/platform-issuers.yaml`](labs/platform-issuers.yaml) creates three objects: a self-signed bootstrap issuer, a root CA certificate signed by it, and the `e2e-lab-ca` ClusterIssuer that signs app certificates with that root. The name differs from Module 07's `lab-ca` on purpose, so this lab neither changes nor deletes that issuer.
 
 ```bash
 kubectl apply -f 19_end_to_end_lab/labs/platform-issuers.yaml
 
 kubectl get clusterissuer
 # NAME                   READY   AGE
-# lab-ca                 True    10s
+# e2e-lab-ca             True    10s
 # selfsigned-bootstrap   True    10s
+# (plus Module 07's issuers, such as lab-ca, if you did Module 07)
 
 kubectl get certificate -n cert-manager
 # NAME          READY   SECRET        AGE
@@ -146,11 +148,13 @@ helm repo add prometheus-community https://prometheus-community.github.io/helm-c
 helm repo update
 
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n monitoring create secret generic grafana-admin \
-  --from-literal=admin-user=admin \
-  --from-literal=admin-password="$(openssl rand -base64 24)"
+# Both are safe if Module 10's install is still there: the Secret is kept, the release upgraded
+kubectl -n monitoring get secret grafana-admin >/dev/null 2>&1 || \
+  kubectl -n monitoring create secret generic grafana-admin \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="$(openssl rand -base64 24)"
 
-helm install kube-prometheus-stack \
+helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --version 94.5.0 \
@@ -185,7 +189,9 @@ kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-passwor
 This lab installs the Flux controllers directly and adds the sync objects by hand in Lesson 04. That keeps the moving parts visible. `flux bootstrap` ([Module 11, Lesson 02](../11_gitops/02_flux_install_and_setup.md)) does the same and also commits Flux's own manifests into Git, which is what you want for a long-lived cluster.
 
 ```bash
-kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
+# Skipped if Flux is already installed (for example bootstrapped in Module 11)
+kubectl get deploy -n flux-system source-controller >/dev/null 2>&1 && echo "Flux already installed" || \
+  kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
 kubectl -n flux-system wait --for=condition=Available deploy --all --timeout=180s
 
 kubectl -n flux-system get deploy
@@ -196,10 +202,15 @@ kubectl -n flux-system get deploy
 # source-controller             1/1
 ```
 
-With the optional `flux` CLI. Install it first if you do not have it (the [upstream script](https://fluxcd.io/flux/installation/#install-the-flux-cli) puts it in `/usr/local/bin`):
+With the optional `flux` CLI. Install it first if you do not have it (from the checksummed release tarball, into `/usr/local/bin`, as in [Module 11](../11_gitops/02_flux_install_and_setup.md#lab)):
 
 ```bash
-command -v flux >/dev/null || curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash   # matches the controllers
+command -v flux >/dev/null || ( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )   # matches the controllers
 flux check
 # ✔ all checks passed
 ```
@@ -213,7 +224,7 @@ flux check
 Run this block. Every line must report what the comment says before you continue to [Lesson 03](03_app_ingress_and_tls.md).
 
 ```bash
-kubectl get clusterissuer lab-ca -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'; echo   # True
+kubectl get clusterissuer e2e-lab-ca -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'; echo   # True
 kubectl get crd servicemonitors.monitoring.coreos.com prometheusrules.monitoring.coreos.com -o name    # 2 lines
 kubectl get crd kustomizations.kustomize.toolkit.fluxcd.io gitrepositories.source.toolkit.fluxcd.io -o name  # 2 lines
 kubectl get crd middlewares.traefik.io -o name                                                         # 1 line

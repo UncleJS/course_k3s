@@ -42,8 +42,13 @@
 Install (choose ONE):
 
 ```bash
-# Option A: script install
-curl -s https://fluxcd.io/install.sh | sudo FLUX_VERSION=2.10.1 bash
+# Option A: release tarball, checked against its checksum
+( cd "$(mktemp -d)" &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_checksums.txt &&
+  grep ' flux_2.10.1_linux_amd64.tar.gz$' flux_2.10.1_checksums.txt | sha256sum -c - &&
+  tar xzf flux_2.10.1_linux_amd64.tar.gz flux &&
+  sudo install -m 755 flux /usr/local/bin/flux )
 ```
 
 ```bash

@@ -321,9 +321,10 @@ flowchart TD
 
 ```bash
 # --- apply: declarative, idempotent (RECOMMENDED) ---
-kubectl apply -f deployment.yaml
-kubectl apply -f ./manifests/           # apply entire directory
-kubectl apply -f https://example.com/app.yaml  # apply from URL (be careful with URLs you don't control)
+# Forms only (these files don't exist yet; Lesson 03 writes real manifests):
+#   kubectl apply -f deployment.yaml
+#   kubectl apply -f ./manifests/                  # apply entire directory
+#   kubectl apply -f https://example.com/app.yaml  # from a URL (be careful with URLs you don't control)
 
 # --- create: imperative ---
 kubectl create deployment nginx --image=nginx:1.30-alpine
@@ -332,12 +333,12 @@ kubectl create configmap my-config --from-literal=key=value
 kubectl create secret generic my-secret --from-literal=password=supersecret
 kubectl create namespace my-namespace
 
-# --- Dry run: preview changes without applying ---
-kubectl apply -f deployment.yaml --dry-run=client   # local validation only
-kubectl apply -f deployment.yaml --dry-run=server   # validated against cluster API (better)
-
 # --- Generate YAML from imperative command (great for scaffolding) ---
 kubectl create deployment nginx --image=nginx:1.30-alpine --dry-run=client -o yaml > nginx-deploy.yaml
+
+# --- Dry run: preview changes without applying ---
+kubectl apply -f nginx-deploy.yaml --dry-run=client   # local validation only
+kubectl apply -f nginx-deploy.yaml --dry-run=server   # validated against cluster API (better)
 kubectl create service clusterip my-svc --tcp=80:80 --dry-run=client -o yaml > svc.yaml
 ```
 
@@ -354,12 +355,13 @@ kubectl create service clusterip my-svc --tcp=80:80 --dry-run=client -o yaml > s
 `kubectl edit` fetches the resource YAML, opens it in your `$EDITOR` (defaults to `vi`), and applies your changes on save. Quick for one-off fixes but not tracked in Git — use with care in production.
 
 ```bash
-kubectl edit deployment my-deploy
-kubectl edit configmap my-config
-kubectl edit svc my-service
+# Run these on their own: each opens an editor and would swallow the rest of a pasted block
+# kubectl edit deployment my-deploy
+# kubectl edit configmap my-config
+# kubectl edit svc my-service
 
 # Change editor
-EDITOR=nano kubectl edit deployment my-deploy
+# EDITOR=nano kubectl edit deployment my-deploy
 ```
 
 ### Surgical changes with `kubectl patch`
@@ -430,7 +432,9 @@ kubectl rollout resume deployment/my-deploy
 
 ## Deleting Resources
 
-```bash
+**Explanation only:** these are the forms of `kubectl delete`; the names are placeholders. The lesson's [Clean up](#clean-up) removes what you created.
+
+```text
 # Delete by file (recommended — mirrors what you applied)
 kubectl delete -f deployment.yaml
 
@@ -646,6 +650,8 @@ Managing multiple clusters and namespaces is a daily reality. Here are the essen
 
 # Set default namespace for current context (persists in kubeconfig)
 kubectl config set-context --current --namespace=my-namespace
+# Switch back: my-namespace was deleted earlier in this lesson
+kubectl config set-context --current --namespace=default
 
 # Run single command in different namespace (doesn't change default)
 kubectl get pods -n kube-system
@@ -661,11 +667,10 @@ kubectl config get-contexts
 # Show current context
 kubectl config current-context
 
-# Switch context
-kubectl config use-context my-other-cluster
-
-# Run command in specific context without switching
-kubectl --context=prod get nodes
+# Switch context / run one command in another context (the course has one
+# context, "default", so these are forms only):
+#   kubectl config use-context my-other-cluster
+#   kubectl --context=prod get nodes
 
 # --- Useful aliases (add to ~/.bashrc or ~/.zshrc) ---
 alias k='kubectl'
@@ -821,13 +826,13 @@ kubectl get endpointslices -n lab-01 -l kubernetes.io/service-name=nginx
 kubectl logs -n lab-01 -l app=nginx --all-containers=true --tail=20
 
 # 2. Exec into one pod
-kubectl exec -it -n lab-01 $(kubectl get pod -n lab-01 -l app=nginx -o name | head -1) -- sh
-
-# Inside the container:
-# hostname; cat /etc/nginx/nginx.conf; exit
+#    (no -it here: an interactive shell would swallow the rest of a pasted block)
+kubectl exec -n lab-01 "$(kubectl get pod -n lab-01 -l app=nginx -o name | head -1)" -- \
+  sh -c 'hostname; head -5 /etc/nginx/nginx.conf'
 
 # 3. Port-forward to nginx
 kubectl port-forward -n lab-01 svc/nginx 8080:80 &
+sleep 2   # give the tunnel a moment to open
 curl -s http://localhost:8080 | head -5
 kill %1   # stop the port-forward
 ```
@@ -849,7 +854,14 @@ kubectl get pods -n lab-01 --sort-by=.metadata.creationTimestamp
 ### Clean up
 
 ```bash
-kubectl delete namespace lab-01
+kubectl delete namespace lab-01 --ignore-not-found
+# Leftovers from the "create" examples earlier
+kubectl delete deployment nginx --ignore-not-found
+kubectl delete svc my-svc --ignore-not-found
+kubectl delete configmap my-config --ignore-not-found
+kubectl delete secret my-secret --ignore-not-found
+kubectl delete namespace my-namespace --ignore-not-found
+rm -f nginx-deploy.yaml svc.yaml
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

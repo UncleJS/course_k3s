@@ -291,7 +291,7 @@ The Rancher hostname must resolve from **inside** the downstream cluster's pods.
 
 Test DNS from inside the cluster:
 ```bash
-kubectl run dnstest --image=busybox:1.38 --rm -it --restart=Never -- \
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" run dnstest --image=busybox:1.38 --rm --attach --restart=Never -- \
   nslookup rancher.example.com
 ```
 
@@ -480,10 +480,12 @@ A well-designed label schema lets you deploy to "all production clusters in EU" 
 
 ### Agent Pod CrashLoopBackOff
 
+The agent runs on the **downstream** cluster, so these commands use its kubeconfig (`$HOME/.kube/downstream.yaml`, set up in [Set up the downstream VM](#set-up-the-downstream-vm) below). On the management cluster, `cattle-system` holds Rancher itself.
+
 ```bash
-kubectl -n cattle-system get pods
-kubectl -n cattle-system describe pod -l app=cattle-cluster-agent
-kubectl -n cattle-system logs deploy/cattle-cluster-agent --previous
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system get pods
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system describe pod -l app=cattle-cluster-agent
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system logs deploy/cattle-cluster-agent --previous
 ```
 
 **Common causes and fixes:**
@@ -500,7 +502,7 @@ kubectl -n cattle-system logs deploy/cattle-cluster-agent --previous
 Symptom: logs show `x509: certificate signed by unknown authority` or `x509: certificate is valid for rancher.com, not your-host.com`.
 
 ```bash
-kubectl -n cattle-system logs deploy/cattle-cluster-agent | grep -i "x509\|tls\|cert\|verify"
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system logs deploy/cattle-cluster-agent | grep -i "x509\|tls\|cert\|verify"
 ```
 
 **Fix 1 — CA hash mismatch (Rancher cert changed after import):**
@@ -519,18 +521,29 @@ Ensure the Rancher server URL (Global Settings → `server-url`) exactly matches
 Symptom: `dial tcp: lookup rancher.example.com: no such host` or connection timeouts with no TLS error.
 
 ```bash
-# Test DNS resolution from inside the cluster
-kubectl run dnstest --image=busybox:1.38 --rm -it --restart=Never -- \
+# Test DNS resolution from inside the downstream cluster
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" run dnstest --image=busybox:1.38 --rm --attach --restart=Never -- \
   nslookup rancher.example.com
 
-# Check CoreDNS health
-kubectl -n kube-system get pods -l k8s-app=kube-dns
-kubectl -n kube-system logs -l k8s-app=kube-dns --tail=30
+# Check CoreDNS health on the downstream cluster
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n kube-system get pods -l k8s-app=kube-dns
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n kube-system logs -l k8s-app=kube-dns --tail=30
 ```
 
-**Fix:** Add the Rancher hostname to CoreDNS if internal DNS cannot resolve it. On k3s, do not edit the `coredns` ConfigMap: k3s rewrites it on restart. Use the `coredns-custom` ConfigMap instead; keys ending in `.server` are loaded as extra server blocks:
+**Fix:** Add the Rancher hostname to CoreDNS if internal DNS cannot resolve it. On k3s, do not edit the `coredns` ConfigMap: k3s rewrites it on restart. Use the `coredns-custom` ConfigMap instead; keys ending in `.server` are loaded as extra server blocks.
+
+> **Warning:** this applies to the **downstream** cluster and **replaces** an existing
+> `coredns-custom` ConfigMap there, dropping any other keys it holds. Check first with
+> `kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n kube-system get configmap coredns-custom -o yaml`
+> and merge by hand if it exists. Set the Rancher IP and hostname; the block skips while either is `REPLACE_ME`.
+
 ```bash
-kubectl apply -f - <<'EOF'
+( RANCHER_IP="REPLACE_ME"     # the management VM's IP, e.g. 192.168.1.10
+  RANCHER_NAME="REPLACE_ME"   # the Rancher hostname, e.g. rancher.example.com
+  [ "$RANCHER_IP" != REPLACE_ME ] && [ "$RANCHER_NAME" != REPLACE_ME ] || { echo "Skipped: set RANCHER_IP and RANCHER_NAME"; exit 0; }
+  KC="$HOME/.kube/downstream.yaml"
+  [ -f "$KC" ] || { echo "Skipped: missing $KC"; exit 0; }
+  kubectl --kubeconfig "$KC" apply -f - <<EOF
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -538,13 +551,13 @@ metadata:
   namespace: kube-system
 data:
   rancher.server: |
-    rancher.example.com:53 {
+    ${RANCHER_NAME}:53 {
       hosts {
-        192.168.1.10 rancher.example.com
+        ${RANCHER_IP} ${RANCHER_NAME}
       }
     }
 EOF
-kubectl -n kube-system rollout restart deployment coredns
+  kubectl --kubeconfig "$KC" -n kube-system rollout restart deployment coredns )
 ```
 
 ### NetworkPolicy Blocking Egress
@@ -552,11 +565,11 @@ kubectl -n kube-system rollout restart deployment coredns
 Symptom: agent pod is `Running` and `Ready` but the cluster stays in `Connecting` indefinitely. No TLS errors in logs — just timeout.
 
 ```bash
-# Check for NetworkPolicy in cattle-system
-kubectl -n cattle-system get networkpolicy
+# Check for NetworkPolicy in cattle-system (downstream cluster)
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system get networkpolicy
 
 # Test connectivity from inside the agent pod
-kubectl -n cattle-system exec deploy/cattle-cluster-agent -- \
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system exec deploy/cattle-cluster-agent -- \
   wget -qO- --timeout=5 https://rancher.example.com/healthz
 # Should return: ok
 ```
@@ -566,14 +579,13 @@ kubectl -n cattle-system exec deploy/cattle-cluster-agent -- \
 ### Cluster Stuck in Waiting State (> 10 minutes)
 
 ```bash
-# Step 1: Verify agent pod is Running
-kubectl -n cattle-system get pods
+# Step 1: Verify agent pod is Running (downstream cluster)
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system get pods
 
-# Step 2: Check agent logs for tunnel establishment
-kubectl -n cattle-system logs deploy/cattle-cluster-agent | tail -30
+# Step 2: Check agent logs for tunnel establishment (downstream cluster)
+kubectl --kubeconfig "$HOME/.kube/downstream.yaml" -n cattle-system logs deploy/cattle-cluster-agent | tail -30
 
-# Step 3: Check Rancher management cluster logs
-# (switch KUBECONFIG to management cluster)
+# Step 3: Check Rancher logs (management cluster: your default kubeconfig)
 kubectl -n cattle-system logs -l app=rancher --tail=100 | grep -i "error\|warn"
 
 # Step 4: Check Fleet controller logs
@@ -823,12 +835,15 @@ Fleet is automatically deployed to imported clusters by Rancher. You can now cre
 ### Using the Automation Script
 
 For repeatable imports across many clusters. Use it **instead of** Steps 1-3, not after them: a
-cluster that is already imported must not be imported again. Run it from the course root on the
-management VM. It needs `curl`, `jq` and `kubectl`, and refuses a `--kubeconfig` whose cluster runs
+cluster that is already imported must not be imported again. Run it from the course root
+(`~/course_k3s`) on the management VM; the block clones the course there if it is missing. It needs `curl`, `jq` and `kubectl`, and refuses a `--kubeconfig` whose cluster runs
 Rancher.
 
 ```bash
 sudo dnf install -y jq
+command -v git >/dev/null || sudo dnf install -y git   # Ubuntu/Debian: sudo apt-get install -y git
+[ -d ~/course_k3s ] || git clone https://github.com/UncleJS/course_k3s.git ~/course_k3s
+cd ~/course_k3s
 
 RANCHER_URL="REPLACE_ME"          # e.g. https://rancher.192.168.1.10.sslip.io (your RANCHER_HOST)
 DOWNSTREAM_KUBECONFIG="$HOME/.kube/downstream.yaml"
@@ -851,6 +866,7 @@ fi
 If the dry-run looks right, run the same command again without `--dry-run`:
 
 ```bash
+cd ~/course_k3s
 RANCHER_URL="${RANCHER_URL:-REPLACE_ME}"
 if [ "$RANCHER_URL" = REPLACE_ME ] || [ -z "${RANCHER_TOKEN:-}" ]; then
   echo "set RANCHER_URL and RANCHER_TOKEN first (previous block)"

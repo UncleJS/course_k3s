@@ -228,7 +228,9 @@ Every change to the cluster is a Git commit. You can answer:
 
 With GitOps, rebuilding a cluster from scratch is straightforward:
 
-```bash
+> **Explanation only: don't run this block.** `my-org` and `infra` are placeholders; Lesson 02 bootstraps Flux for real.
+
+```text
 # Point a new cluster at the same Git repo
 flux bootstrap github --owner=my-org --repository=infra --path=clusters/production
 # Within minutes, all workloads are restored to the last committed state
@@ -236,7 +238,9 @@ flux bootstrap github --owner=my-org --repository=infra --path=clusters/producti
 
 ### Rollback as a first-class operation
 
-```bash
+> **Explanation only: don't run this block.** It would revert the last commit of whatever Git repo you are in. The labs in Lesson 02 and Module 19 do this on a real GitOps repo.
+
+```text
 git revert HEAD
 git push
 # The GitOps agent detects the revert and rolls back the cluster automatically

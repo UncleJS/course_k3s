@@ -51,6 +51,8 @@
 
 ## Overview
 
+> **Where Docker runs:** never install Docker CE on the course node. Run `docker buildx` and other Docker-host commands on a separate Docker host; on the course node use `podman-docker` (`sudo dnf install -y podman-docker`). See [Lesson 01](01_mental_model_shift.md#overview).
+
 This lesson walks through a complete, realistic migration from a Docker-based workload to k3s. We follow a structured seven-phase process that minimises downtime and allows rollback at every step. The Docker-specific sections cover: Docker volume path migration, the `docker buildx push` workflow, Kompose conversion of Docker Compose files, and a bonus section on migrating from Docker Swarm.
 
 ```mermaid
@@ -126,9 +128,10 @@ docker compose version   # Compose v2+ (current: v5); the old docker-compose v1 
 
 ### Inventory Script
 
-Run this script to capture a complete inventory of your running Docker workload before touching anything:
+Run this script **on the Docker host** (the machine that runs your Docker workload today, not the course node) to capture a complete inventory before touching anything. The block writes the script to a file, then runs it:
 
 ```bash
+cat > docker-inventory.sh <<'EOF'
 #!/usr/bin/env bash
 # docker-inventory.sh — capture everything about the running Docker setup
 set -euo pipefail
@@ -173,6 +176,8 @@ docker ps -q | while read cid; do
 done >> "$OUTDIR/info.txt"
 
 echo "Inventory written to $OUTDIR/info.txt"
+EOF
+bash docker-inventory.sh
 ```
 
 ### Docker Compose → Manifest Conversion with Kompose
@@ -232,41 +237,44 @@ flowchart TD
 
 Docker Compose files often use `build:` to build images locally. For k3s, all images must come from a registry.
 
-This is how you ship **your own** image. The lab uses the public podinfo image, so you can skip this block unless you have an app with a Dockerfile and a registry account. Set the three values first; the block stops if any is still `REPLACE_ME`.
+This is how you ship **your own** image. The lab uses the public podinfo image, so you can skip this block unless you have an app with a Dockerfile and a registry account. Run it on the Docker host. Set the three values first; the block skips everything if any is still `REPLACE_ME`.
 
 ```bash
-GHCR_ORG="REPLACE_ME"     # your GitHub user or org
-GITHUB_USER="REPLACE_ME"  # your GitHub login
-APP_DIR="REPLACE_ME"      # folder that holds your Dockerfile, e.g. ./web
-for v in GHCR_ORG GITHUB_USER APP_DIR; do
-  [ "${!v}" = "REPLACE_ME" ] && { echo "Set $v first"; return 1 2>/dev/null || exit 1; }
-done
-# token with write:packages scope; read without echoing it
-read -rsp "GHCR token: " GHCR_TOKEN; echo
+( GHCR_ORG="REPLACE_ME"     # your GitHub user or org
+  GITHUB_USER="REPLACE_ME"  # your GitHub login
+  APP_DIR="REPLACE_ME"      # folder that holds your Dockerfile, e.g. ./web
+  for v in GHCR_ORG GITHUB_USER APP_DIR; do
+    [ "${!v}" = "REPLACE_ME" ] && { echo "Skipped: set $v first"; exit 0; }
+  done
+  # token with write:packages scope; read without echoing it
+  read -rsp "GHCR token: " GHCR_TOKEN; echo
 
-# Step 1: Create a multi-arch builder (once per machine)
-docker buildx inspect taskr-builder >/dev/null 2>&1 || \
-  docker buildx create --name taskr-builder --driver docker-container --bootstrap
-docker buildx use taskr-builder
+  # Step 1: Create a multi-arch builder (once per machine)
+  docker buildx inspect taskr-builder >/dev/null 2>&1 || \
+    docker buildx create --name taskr-builder --driver docker-container --bootstrap
+  docker buildx use taskr-builder
 
-# Step 2: Login to registry
-echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
-unset GHCR_TOKEN
+  # Step 2: Login to registry
+  echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
+  unset GHCR_TOKEN
 
-# Step 3: Build and push the web image
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  --tag "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" \
-  --push \
-  "$APP_DIR"
+  # Step 3: Build and push the web image
+  docker buildx build \
+    --platform linux/amd64,linux/arm64 \
+    --tag "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" \
+    --push \
+    "$APP_DIR"
 
-# Step 4: Verify the push
-docker buildx imagetools inspect "ghcr.io/$GHCR_ORG/taskr-web:1.0.0"
+  # Step 4: Verify the push
+  docker buildx imagetools inspect "ghcr.io/$GHCR_ORG/taskr-web:1.0.0" )
 ```
 
+The same steps as a reusable script for several services. It also runs on the Docker host, from the folder that holds one sub-folder per service (`./web/`, `./worker/`). Write it to a file, then run it with your registry set:
+
 ```bash
-# Helper script: build-and-push.sh
+cat > build-and-push.sh <<'EOF'
 #!/usr/bin/env bash
+# build-and-push.sh — build and push every service image
 set -euo pipefail
 
 REGISTRY=${REGISTRY:?set REGISTRY, e.g. ghcr.io/your-org}
@@ -284,6 +292,11 @@ for svc in "${services[@]}"; do
     "./$svc/"
   echo "✅ $svc pushed as $TAG"
 done
+EOF
+
+( REGISTRY="REPLACE_ME"   # e.g. ghcr.io/your-org
+  [ "$REGISTRY" != REPLACE_ME ] || { echo "Skipped: set REGISTRY first"; exit 0; }
+  REGISTRY="$REGISTRY" bash build-and-push.sh )
 ```
 
 ### CI/CD Pipeline Integration
