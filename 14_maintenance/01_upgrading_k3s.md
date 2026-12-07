@@ -154,8 +154,8 @@ kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 sudo systemctl stop k3s
 sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
-# Secrets-encryption key (Module 09), if enabled
-sudo sh -c '[ ! -d /var/lib/rancher/k3s/server/cred ] || cp -a /var/lib/rancher/k3s/server/cred /root/k3s-cred-pre-upgrade'
+# cred/: node credentials, plus the secrets-encryption key once Module 09 turned it on
+sudo cp -a /var/lib/rancher/k3s/server/cred "/root/k3s-cred-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo systemctl start k3s
 sudo sh -c 'ls -ld /root/k3s-db-pre-upgrade-*'   # root expands the glob: /root is root-only
 # etcd (HA) only, or a server started with --cluster-init: take a snapshot instead
@@ -256,8 +256,8 @@ k3s --version
 sudo systemctl stop k3s
 sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
-# Secrets-encryption key (Module 09), if enabled
-sudo sh -c '[ ! -d /var/lib/rancher/k3s/server/cred ] || cp -a /var/lib/rancher/k3s/server/cred /root/k3s-cred-pre-upgrade'
+# cred/: node credentials, plus the secrets-encryption key once Module 09 turned it on
+sudo cp -a /var/lib/rancher/k3s/server/cred "/root/k3s-cred-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo systemctl start k3s
 # If this server runs embedded etcd (--cluster-init), use a snapshot instead:
 # sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M%S)"
