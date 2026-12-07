@@ -238,6 +238,8 @@ On a single-node cluster, upgrading means the API server and workloads will be u
 
 ### Procedure
 
+> **On the course node this upgrade is a no-op.** Module 02 installed v1.37.3+k3s1, which is already the newest release (see the channel note above). Running the procedure with `TARGET_VERSION="v1.37.3+k3s1"` still teaches the steps: the backup is taken, the installer re-downloads the same binary, rewrites the unit and restarts k3s, and the checks pass. Nothing changes version. To see a real version change, install an older patch on a spare VM first (for example `INSTALL_K3S_VERSION="v1.36.7+k3s1"`), then run this procedure there. Don't downgrade the course node to try it.
+
 ```bash
 # Target version to upgrade to
 TARGET_VERSION="v1.37.3+k3s1"
