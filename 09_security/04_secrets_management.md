@@ -334,6 +334,10 @@ Active  Key Type  Name
  *      AES-CBC   aescbckey
 ```
 
+> **Back up the key.** From now on the Secrets in the datastore can only be read with the key in `/var/lib/rancher/k3s/server/cred/`. A datastore backup without it can't be restored on a new node, and after a key rotation an older backup needs the older key. The backup steps in [Module 13, Lesson 01](../13_backup_and_dr/01_etcd_snapshots.md#sqlite-backup-for-single-node-clusters) copy this directory; take a fresh copy after every rotation.
+
+Later, to rotate the key (not needed right after enabling it above):
+
 ```bash
 # Rotate the encryption key (k3s handles the staged rotation and re-encryption),
 # then restart k3s

@@ -319,10 +319,14 @@ The `-version` label pins evaluation to a specific Kubernetes version's policy d
 ### Apply labels to an existing namespace
 
 ```bash
+# Create the namespace if it doesn't exist yet (idempotent)
+kubectl create namespace my-app --dry-run=client -o yaml | kubectl apply -f -
+
 # Set enforce to baseline on an existing namespace
 kubectl label namespace my-app \
   pod-security.kubernetes.io/enforce=baseline \
-  pod-security.kubernetes.io/warn=restricted
+  pod-security.kubernetes.io/warn=restricted \
+  --overwrite
 
 # Check what's already set
 kubectl get namespace my-app -o yaml | grep pod-security
@@ -357,18 +361,23 @@ Use this on existing namespaces during initial assessment to understand what wou
 ### Progression strategy
 
 ```bash
+# Create the namespace if it doesn't exist yet (idempotent)
+kubectl create namespace my-app --dry-run=client -o yaml | kubectl apply -f -
+
 # Step 1 — audit only (no disruption)
 kubectl label namespace my-app \
-  pod-security.kubernetes.io/audit=restricted
+  pod-security.kubernetes.io/audit=restricted --overwrite
 
 # Step 2 — add warn (users see warnings on apply)
 kubectl label namespace my-app \
-  pod-security.kubernetes.io/warn=restricted
+  pod-security.kubernetes.io/warn=restricted --overwrite
 
 # Step 3 — enforce (rejects non-compliant pods)
 kubectl label namespace my-app \
-  pod-security.kubernetes.io/enforce=restricted
+  pod-security.kubernetes.io/enforce=restricted --overwrite
 ```
+
+> **Before later modules:** `enforce=restricted` rejects most ordinary pods in `my-app`. Set it back when you are done: `kubectl label namespace my-app pod-security.kubernetes.io/enforce=baseline --overwrite`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -566,6 +575,9 @@ plugins:
 For a single namespace that needs elevated access, simply apply a more permissive label:
 
 ```bash
+# Create the namespace if it doesn't exist yet (idempotent)
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+
 # Allow privileged workloads in the monitoring namespace
 kubectl label namespace monitoring \
   pod-security.kubernetes.io/enforce=privileged \
@@ -636,9 +648,10 @@ After fixing all workloads to comply with the target level, promote from `audit`
 Once all namespaces are on PSA enforce and workloads are running correctly, remove PSP objects:
 
 ```bash
-# From k3s 1.25 the PodSecurityPolicy API is no longer served, so do this
-# on the older cluster before upgrading:
-kubectl delete psp --all
+# From k3s 1.25 the PodSecurityPolicy API is no longer served, so this only works
+# on an older cluster, before upgrading. On the course cluster (v1.37) it fails with
+# "the server doesn't have a resource type psp": there is nothing to remove.
+# kubectl delete psp --all
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

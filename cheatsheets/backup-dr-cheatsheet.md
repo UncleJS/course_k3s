@@ -183,13 +183,14 @@ etcd-s3-region: us-east-1
 
 The course's single node uses SQLite (`/var/lib/rancher/k3s/server/db/state.db`). Methods 2 and 3
 need the `sqlite3` CLI: `sudo dnf install -y sqlite`. Back up the server token
-(`/var/lib/rancher/k3s/server/token`) as well: a restore needs the same token.
+(`/var/lib/rancher/k3s/server/token`) as well: a restore needs the same token. Also back up
+`/var/lib/rancher/k3s/server/cred/` (node credentials, plus the encryption key once it is on): run the key and token block after any method.
 
 Backups (choose ONE method):
 
 ```bash
 # Method 1: Simple copy (no extra tools; stops k3s briefly for a consistent copy)
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo systemctl stop k3s
 # k3s is stopped, so state.db alone is consistent; sh -c lets root expand the path
 sudo sh -c 'cp /var/lib/rancher/k3s/server/db/state.db "/var/lib/rancher/k3s/backups/state-$(date +%Y%m%d-%H%M%S).db"'
@@ -198,16 +199,22 @@ sudo systemctl start k3s
 
 ```bash
 # Method 2: SQLite online backup (no need to stop k3s; needs sqlite3)
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   ".backup '/var/lib/rancher/k3s/backups/state-$(date +%Y%m%d-%H%M%S).db'"
 ```
 
 ```bash
 # Method 3: Dump to SQL (portable; needs sqlite3)
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db .dump | \
   sudo tee "/var/lib/rancher/k3s/backups/dump-$(date +%Y%m%d-%H%M%S).sql" > /dev/null
+```
+
+```bash
+# After any method: the token and cred/ (with the encryption key, if it is on); root-only files
+sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
+sudo sh -c 'umask 077; tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "cred backup FAILED"
 ```
 
 ```bash
@@ -233,6 +240,8 @@ sudo chmod 600 /var/lib/rancher/k3s/server/db/state.db && \
 sudo systemctl start k3s || echo "RESTORE STOPPED: check BACKUP and the errors above (k3s may still be stopped)"
 # The old state.db, state.db-wal and state.db-shm stay in db-before-restore-*;
 # a stale WAL must never sit next to the restored state.db.
+# New node, or key rotated since the backup: with k3s stopped, also put back the token and
+# the matching k3s-cred-*.tar.gz (sudo tar xzf ARCHIVE -C /var/lib/rancher/k3s/server).
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -516,10 +525,11 @@ Datastore backup (choose ONE, matching your datastore):
 
 ```bash
 # 6a. SQLite (single node, the course default): copy state.db with k3s stopped
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo systemctl stop k3s
 sudo sh -c 'cp /var/lib/rancher/k3s/server/db/state.db "/var/lib/rancher/k3s/backups/state-pre-upgrade-$(date +%Y%m%d-%H%M%S).db"'
 sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
+sudo sh -c 'umask 077; tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "cred backup FAILED"
 sudo systemctl start k3s
 sudo ls -l /var/lib/rancher/k3s/backups/
 ```

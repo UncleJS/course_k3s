@@ -200,11 +200,23 @@ kubectl get servicemonitors -n monitoring
 
 ### Step 5 — Quick access (port-forward)
 
-```bash
-# Prometheus UI on http://localhost:9090
-kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
+`kubectl port-forward` runs in the foreground until you press Ctrl+C, so run each one on its own, one at a time or in two terminals.
 
-# Grafana UI on http://localhost:3000
+`localhost` here means the machine running `kubectl`. The course node has no browser: forward the ports from your workstation over SSH first, then open the URLs on the workstation. In a second terminal on your workstation (replace the user and node address):
+
+```bash
+ssh -L 9090:localhost:9090 -L 3000:localhost:3000 REPLACE_ME_USER@REPLACE_ME_NODE_IP
+```
+
+On the node:
+
+```bash
+# Prometheus UI on http://localhost:9090 (Ctrl+C to stop)
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
+```
+
+```bash
+# Grafana UI on http://localhost:3000 (Ctrl+C to stop)
 kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
 ```
 

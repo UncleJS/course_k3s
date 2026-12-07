@@ -152,13 +152,15 @@ kubectl get pods -A | grep -Ev 'Running|Completed|Succeeded'
 # db directory and the token, then start k3s again
 # (see Module 13, Lesson 01 "SQLite Backup for Single-Node Clusters")
 sudo systemctl stop k3s
-sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M)"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
+# cred/: node credentials, plus the secrets-encryption key once Module 09 turned it on
+sudo cp -a /var/lib/rancher/k3s/server/cred "/root/k3s-cred-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo systemctl start k3s
 sudo sh -c 'ls -ld /root/k3s-db-pre-upgrade-*'   # root expands the glob: /root is root-only
 # etcd (HA) only, or a server started with --cluster-init: take a snapshot instead
 # (sudo needs the full path: secure_path leaves out /usr/local/bin)
-#   sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M)"
+#   sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 #   sudo ls -lh /var/lib/rancher/k3s/server/db/snapshots/
 
 # 4. Check disk space — upgrades need room for new binaries + snapshot
@@ -238,6 +240,8 @@ On a single-node cluster, upgrading means the API server and workloads will be u
 
 ### Procedure
 
+> **On the course node this upgrade is a no-op.** Module 02 installed v1.37.3+k3s1, which is already the newest release (see the channel note above). Running the procedure with `TARGET_VERSION="v1.37.3+k3s1"` still teaches the steps: the backup is taken, the installer re-downloads the same binary, rewrites the unit and restarts k3s, and the checks pass. Nothing changes version. To see a real version change, install an older patch on a spare VM first (for example `INSTALL_K3S_VERSION="v1.36.7+k3s1"`), then run this procedure there. Don't downgrade the course node to try it.
+
 ```bash
 # Target version to upgrade to
 TARGET_VERSION="v1.37.3+k3s1"
@@ -250,11 +254,13 @@ k3s --version
 # A default single-node install uses SQLite: copy the db directory
 # (etcd-snapshot only works with embedded etcd)
 sudo systemctl stop k3s
-sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d)"
+sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-upgrade
+# cred/: node credentials, plus the secrets-encryption key once Module 09 turned it on
+sudo cp -a /var/lib/rancher/k3s/server/cred "/root/k3s-cred-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 sudo systemctl start k3s
 # If this server runs embedded etcd (--cluster-init), use a snapshot instead:
-# sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d)"
+# sudo /usr/local/bin/k3s etcd-snapshot save --name "pre-upgrade-$(date +%Y%m%d-%H%M%S)"
 
 # Step 3: Run the k3s installer with the target version
 # The installer downloads the new binary and restarts the service.
@@ -620,27 +626,31 @@ k3s does not support automatic rollback. If an upgrade causes problems, you have
 
 ### Option A — Reinstall Previous Binary
 
+> **Only after a failed upgrade.** This downgrades k3s, and downgrades are unsupported (see [Downgrade considerations](#downgrade-considerations)). On a healthy course node, read it and don't run it: the block runs only if you set `ROLLBACK=yes`.
+
 ```bash
-# The node to roll back (default: the first node, i.e. the course's single node)
-NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}
-# 1. Drain the affected node (if the API server is still responsive).
-#    Multi-node only: on a single node there is nowhere to move the pods, so skip it.
-if [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ]; then
-  kubectl drain "$NODE" --ignore-daemonsets --delete-emptydir-data --timeout=180s
-fi
+( ROLLBACK=REPLACE_ME   # set to yes only after an upgrade failed
+  [ "$ROLLBACK" = yes ] || { echo "Skipped: no rollback"; exit 0; }
+  # The node to roll back (default: the first node, i.e. the course's single node)
+  NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}
+  # 1. Drain the affected node (if the API server is still responsive).
+  #    Multi-node only: on a single node there is nowhere to move the pods, so skip it.
+  if [ "$(kubectl get nodes --no-headers | wc -l)" -gt 1 ]; then
+    kubectl drain "$NODE" --ignore-daemonsets --delete-emptydir-data --timeout=180s
+  fi
 
-# 2. On the node, reinstall the old version
-# Same rule as for upgrades: repeat the install-time env vars and flags
-# (on agents: K3S_URL and K3S_TOKEN, and `sh -s - agent`)
-PREVIOUS_VERSION="v1.36.7+k3s1"
-curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" sh -s - server
+  # 2. On the node, reinstall the old version
+  # Same rule as for upgrades: repeat the install-time env vars and flags
+  # (on agents: K3S_URL and K3S_TOKEN, and `sh -s - agent`)
+  PREVIOUS_VERSION="v1.36.7+k3s1"
+  curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="${PREVIOUS_VERSION}" sh -s - server
 
-# 3. Verify the node came back at the old version
-k3s --version
-kubectl get node "$NODE"
+  # 3. Verify the node came back at the old version
+  k3s --version
+  kubectl get node "$NODE"
 
-# 4. Uncordon
-kubectl uncordon "$NODE"
+  # 4. Uncordon
+  kubectl uncordon "$NODE" )
 ```
 
 ### Option B — Restore the Datastore Backup
@@ -653,10 +663,12 @@ How you restore depends on the datastore. The course cluster is a single server 
 
 This puts back the `db` directory you copied in [Step 2 of the single-node procedure](#procedure) (or in the [Pre-Upgrade Checklist](#pre-upgrade-checklist)). It replaces the live datastore with that copy, so every change made since the backup is lost. The live directory is moved aside, not deleted.
 
-> **Warning — replaces the live datastore.** Run this on the server itself. The block stops if it finds no backup.
+> **Warning — replaces the live datastore.** Only after a failed upgrade: it downgrades k3s and throws away every change made since the backup. Run this on the server itself. The block runs only if you set `ROLLBACK=yes`, and stops if it finds no backup.
 
 ```bash
-( PREVIOUS_VERSION="v1.36.7+k3s1"
+( ROLLBACK=REPLACE_ME   # set to yes only after an upgrade failed
+  [ "$ROLLBACK" = yes ] || { echo "Skipped: no rollback"; exit 0; }
+  PREVIOUS_VERSION="v1.36.7+k3s1"
   # Pick the newest pre-upgrade copy and check that it holds a database
   # (sorted by name: it holds the timestamp; cp -a keeps the old mtime, so ls -t can mislead)
   BACKUP=$(sudo sh -c 'ls -d /root/k3s-db-pre-upgrade-* 2>/dev/null | sort | tail -1')
@@ -664,7 +676,7 @@ This puts back the `db` directory you copied in [Step 2 of the single-node proce
   [ -n "$BACKUP" ] && sudo test -f "$BACKUP/state.db" || { echo "STOP: no SQLite backup found"; exit 1; }
   sudo systemctl stop k3s
   # Move the current datastore aside (keep it until the cluster works again)
-  sudo mv /var/lib/rancher/k3s/server/db "/var/lib/rancher/k3s/server/db.failed-$(date +%Y%m%d-%H%M)"
+  sudo mv /var/lib/rancher/k3s/server/db "/var/lib/rancher/k3s/server/db.failed-$(date +%Y%m%d-%H%M%S)"
   sudo cp -a "$BACKUP" /var/lib/rancher/k3s/server/db
   # Reinstall the previous version without starting it
   # (repeat the install-time env vars and flags, as in Option A)
@@ -682,10 +694,12 @@ k3s --version
 Run on **every** node: stop k3s and reinstall the previous version without starting it.
 
 ```bash
-# Servers
-sudo systemctl stop k3s
-curl -sfL https://get.k3s.io | \
-  sudo INSTALL_K3S_VERSION="v1.36.7+k3s1" INSTALL_K3S_SKIP_START=true sh -s - server
+( ROLLBACK=REPLACE_ME   # set to yes only after an upgrade failed
+  [ "$ROLLBACK" = yes ] || { echo "Skipped: no rollback"; exit 0; }
+  # Servers
+  sudo systemctl stop k3s
+  curl -sfL https://get.k3s.io | \
+    sudo INSTALL_K3S_VERSION="v1.36.7+k3s1" INSTALL_K3S_SKIP_START=true sh -s - server )
 # Agents instead: sudo systemctl stop k3s-agent, then the same installer with
 #   K3S_URL=... K3S_TOKEN=... sh -s - agent (repeat the install-time env vars and flags)
 ```

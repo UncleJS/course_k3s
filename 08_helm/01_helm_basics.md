@@ -146,7 +146,7 @@ helm list --all-namespaces
 # (the old `stable` repo at charts.helm.sh/stable is archived/deprecated — don't use it)
 helm repo add podinfo      https://stefanprodan.github.io/podinfo
 helm repo add jetstack     https://charts.jetstack.io
-helm repo add prometheus   https://prometheus-community.github.io/helm-charts
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts   # the name later lessons use
 
 # Update all repositories (like apt update)
 helm repo update

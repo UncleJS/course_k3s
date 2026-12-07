@@ -301,10 +301,14 @@ spec:
 
 ## Disabling Traefik
 
-If you want to use a different Ingress controller (NGINX, Istio, Contour), disable Traefik at install time:
+If you want to use a different Ingress controller (NGINX, Istio, Contour), disable Traefik at install time.
+
+> **Explanation only: don't run this on the course node.** The lab below and the rest of this module need Traefik. Re-running the installer also upgrades k3s to whatever version it serves today, unless you pin `INSTALL_K3S_VERSION`.
 
 ```bash
-curl -sfL https://get.k3s.io | sh -s - --disable=traefik
+# On a NEW node only, pinned to the course version. Refuses to run where k3s is installed.
+( if command -v k3s >/dev/null 2>&1; then echo "STOP: k3s is installed here. Use a fresh VM."; exit 1; fi
+  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.37.3+k3s1" sh -s - --disable=traefik )
 ```
 
 Or add to `/etc/rancher/k3s/config.yaml`:
@@ -339,15 +343,19 @@ spec:
 
 If you really want a different controller (for example another Gateway API implementation), disable Traefik first and install the replacement separately:
 
+> **The rest of this module assumes Traefik is in use (the k3s default).** The block below removes Traefik from a running node, so the lab and the later lessons would fail. It only runs if you set `DISABLE_TRAEFIK=yes`; skip it on the course node.
+
 ```bash
-# A drop-in file avoids a duplicate "disable:" key in config.yaml.
-# "disable+:" appends to any disable list you already set elsewhere.
-sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-echo "disable+: [traefik]" | sudo tee /etc/rancher/k3s/config.yaml.d/50-disable-traefik.yaml
-sudo systemctl restart k3s
+( DISABLE_TRAEFIK=REPLACE_ME   # set to yes only on a node that will not run this module's labs
+  [ "$DISABLE_TRAEFIK" = yes ] || { echo "Skipped: Traefik stays enabled"; exit 0; }
+  # A drop-in file avoids a duplicate "disable:" key in config.yaml.
+  # "disable+:" appends to any disable list you already set elsewhere.
+  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+  echo "disable+: [traefik]" | sudo tee /etc/rancher/k3s/config.yaml.d/50-disable-traefik.yaml
+  sudo systemctl restart k3s )
 ```
 
-> The rest of this module assumes Traefik is in use (the k3s default).
+To turn Traefik back on later: `sudo rm /etc/rancher/k3s/config.yaml.d/50-disable-traefik.yaml && sudo systemctl restart k3s`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -370,6 +378,8 @@ NODE_IP=$(hostname -I | awk '{print $1}')   # on the node; from a workstation, s
 curl -H "Host: demo.example.com" "http://${NODE_IP}/"          # Ingress
 curl -H "Host: route.example.com" "http://${NODE_IP}/"         # IngressRoute
 ```
+
+> **From another machine:** Traefik's ports 80 and 443 are DNAT'd by k3s's ServiceLB, which firewalld usually lets through without a rule (see [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If `curl` from your workstation times out while it works on the node, open them: `sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

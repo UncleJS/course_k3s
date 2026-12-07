@@ -537,6 +537,9 @@ fi
 # instead: it already holds a consistent state.db, state.db-wal and state.db-shm.
 # The server token (/var/lib/rancher/k3s/server/token) must match the one in use when
 # the backup was taken; restore it from your backup if it changed or was lost.
+# The secrets-encryption key (Module 09) in /var/lib/rancher/k3s/server/cred/
+# must also match the backup: on a new node, or after a key rotation, extract the
+# matching k3s-cred-*.tar.gz (Lesson 01) with k3s stopped, then start it.
 
 # Check the node comes back
 sleep 30

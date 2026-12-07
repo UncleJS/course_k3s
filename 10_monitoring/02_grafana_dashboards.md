@@ -59,7 +59,7 @@ Grafana is an open-source visualization platform that turns Prometheus time-seri
 kubectl port-forward -n monitoring svc/kube-prometheus-stack-grafana 3000:80
 ```
 
-Then open `http://localhost:3000` in your browser.
+Then open `http://localhost:3000` in your browser. On a headless node, forward the port over SSH from your workstation first: see [Lesson 01, Step 5](01_prometheus_stack.md#step-5--quick-access-port-forward).
 
 Default credentials set in the Helm values:
 - **Username:** `admin`
@@ -79,11 +79,13 @@ kubectl get secret -n monitoring kube-prometheus-stack-grafana \
 
 ### NodePort access (useful for remote clusters)
 
-If you enabled NodePort in your values file (port 30300), access via:
+The lab values (`labs/prometheus-values.yaml`) expose Grafana as a NodePort on 30300, so from another machine open:
 
-```
+```text
 http://<node-ip>:30300
 ```
+
+firewalld usually lets NodePort traffic through without a rule (see [Module 02](../02_installation/01_single_node_quickstart.md) and [Module 09, Lesson 05](../09_security/05_hardening_guide.md)). If the page doesn't load, open the port: `sudo firewall-cmd --permanent --add-port=30300/tcp && sudo firewall-cmd --reload`. A NodePort is reachable from every network the node is on, so on a shared network use the port-forward instead.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -339,7 +341,9 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # The issuer you created in Module 07, Lesson 03: lab-ca (Path A, private CA)
+    # or letsencrypt-prod (Path B, real domain only)
+    cert-manager.io/cluster-issuer: lab-ca
 spec:
   ingressClassName: traefik
   tls:
@@ -359,7 +363,7 @@ spec:
                   number: 80
 ```
 
-> See Module 07 for cert-manager and TLS certificate setup.
+> See [Module 07, Lesson 03](../07_ingress_and_tls/03_cert_manager_lets_encrypt.md) for cert-manager and the two issuers. Check which one you have with `kubectl get clusterissuer`. With `lab-ca`, `grafana.example.com` is not in DNS: test with `curl --resolve grafana.example.com:443:<node-ip> --cacert lab-ca.crt https://grafana.example.com/`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

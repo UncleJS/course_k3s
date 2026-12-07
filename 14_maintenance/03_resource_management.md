@@ -104,7 +104,9 @@ graph LR
 
 ### Example LimitRange
 
-```yaml
+```bash
+# Writes the LimitRange to default-limits.yaml (applied in the next block)
+cat > default-limits.yaml <<'EOF'
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -135,6 +137,7 @@ spec:
       max:
         cpu: "4"
         memory: "4Gi"
+EOF
 ```
 
 ```bash
@@ -143,7 +146,7 @@ command -v jq >/dev/null || sudo dnf install -y jq
 
 # Create the namespace (idempotent), then apply
 kubectl create namespace my-app --dry-run=client -o yaml | kubectl apply -f -
-kubectl apply -f limit-range.yaml
+kubectl apply -f default-limits.yaml   # written by the block above
 
 # View effective limits
 kubectl describe limitrange default-limits -n my-app
@@ -157,7 +160,14 @@ kubectl run test-defaults \
 
 kubectl get pod test-defaults -n my-app \
   -o jsonpath='{.spec.containers[0].resources}' | jq .
+
+# Clean up: the LimitRange would otherwise cap every later pod in my-app
+kubectl delete pod test-defaults -n my-app --ignore-not-found
+kubectl delete limitrange default-limits -n my-app --ignore-not-found
+rm -f default-limits.yaml
 ```
+
+> The lab file `labs/limit-range.yaml` is a separate, longer example in its own namespace `limits-demo`; its header lists its own commands.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -356,10 +366,18 @@ VPA changes the pod size rather than the replica count.
 > VPA is **not** bundled with k3s and must be installed separately.
 
 ```bash
-# Install VPA
-git clone https://github.com/kubernetes/autoscaler.git
-cd autoscaler/vertical-pod-autoscaler
-./hack/vpa-up.sh
+# Install VPA, pinned to a release tag (needs git and openssl: sudo dnf install -y git openssl).
+# The subshell keeps your shell in the current directory.
+VPA_TAG=vertical-pod-autoscaler-1.8.1
+[ -d ~/autoscaler ] || git clone --depth 1 --branch "$VPA_TAG" https://github.com/kubernetes/autoscaler.git ~/autoscaler
+( cd ~/autoscaler/vertical-pod-autoscaler && ./hack/vpa-up.sh )
+kubectl get pods -n kube-system | grep vpa
+```
+
+When you are done, remove VPA (it runs three pods, which a 4 GB node notices):
+
+```bash
+( cd ~/autoscaler/vertical-pod-autoscaler && ./hack/vpa-down.sh ) && rm -rf ~/autoscaler
 ```
 
 ```yaml
@@ -559,20 +577,24 @@ If you hit SQLite performance limits, migrate to embedded etcd. k3s converts an 
 
 > **Warning — one-way change.** After the migration the server runs embedded etcd and cannot go back to SQLite without restoring a backup. On a 4 GB course node etcd also uses more RAM and disk I/O. The block backs up the SQLite datastore first.
 
+**Own VM only, not the course node.** The rest of the course (the Lesson 01 rollback, the Module 13 SQLite backups) expects SQLite. The block runs only if you set `MIGRATE=yes`.
+
 ```bash
-# 1. Back up the SQLite datastore (Module 13, Lesson 01)
-sudo systemctl stop k3s
-if sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-etcd-$(date +%Y%m%d-%H%M)" &&
-   sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-etcd; then
-  # 2. Turn on embedded etcd (only once the backup succeeded)
-  sudo mkdir -p /etc/rancher/k3s/config.yaml.d
-  echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
-else
-  echo "BACKUP FAILED: not migrating, starting k3s unchanged"
-fi
-sudo systemctl start k3s
-# k3s migrates the SQLite data into embedded etcd on startup
-kubectl wait --for=condition=Ready nodes --all --timeout=300s
+( MIGRATE=REPLACE_ME   # set to yes only on a node you can rebuild
+  [ "$MIGRATE" = yes ] || { echo "Skipped: the course node stays on SQLite"; exit 0; }
+  # 1. Back up the SQLite datastore (Module 13, Lesson 01)
+  sudo systemctl stop k3s
+  if sudo cp -a /var/lib/rancher/k3s/server/db "/root/k3s-db-pre-etcd-$(date +%Y%m%d-%H%M%S)" &&
+     sudo cp /var/lib/rancher/k3s/server/token /root/k3s-token-pre-etcd; then
+    # 2. Turn on embedded etcd (only once the backup succeeded)
+    sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+    echo 'cluster-init: true' | sudo tee /etc/rancher/k3s/config.yaml.d/50-cluster-init.yaml
+  else
+    echo "BACKUP FAILED: not migrating, starting k3s unchanged"
+  fi
+  sudo systemctl start k3s
+  # k3s migrates the SQLite data into embedded etcd on startup
+  kubectl wait --for=condition=Ready nodes --all --timeout=300s )
 ```
 
 ### k3s Memory Optimisation Flags

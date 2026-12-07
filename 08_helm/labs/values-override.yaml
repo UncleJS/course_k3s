@@ -20,7 +20,7 @@ service:
 ingress:
   enabled: false
   className: traefik
-  host: demo.example.com     # Replace with your domain
+  host: helm-demo.example.com   # Replace with your domain (Module 07's lab uses demo.example.com)
   tls: false
   tlsSecret: ""
 

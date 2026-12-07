@@ -585,22 +585,42 @@ helm uninstall my-release
 
 ## Packaging and Publishing
 
+Run from the `08_helm/` directory. The package and index go to a temporary folder, so nothing is written into the course repo.
+
 ```bash
+PKG=$(mktemp -d)
+
 # Package into a .tgz archive
-helm package labs/mychart
-# Creates: mychart-0.1.0.tgz
+helm package labs/mychart -d "$PKG"
+# Creates: $PKG/mychart-0.1.0.tgz
 
-# Create/update a chart repository index
-helm repo index . --url https://charts.example.com
+# Create/update a chart repository index (for a classic HTTP chart repo)
+helm repo index "$PKG" --url https://charts.example.com
+cat "$PKG/index.yaml"
 
-# Push to OCI registry
-# Read the token from stdin so it stays out of shell history and ps output
-echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GHCR_USER" --password-stdin
-helm push mychart-0.1.0.tgz oci://ghcr.io/myorg/charts
-
-# Install from local package
-helm install my-release mychart-0.1.0.tgz
+# Install from the local package into its own namespace, then remove it
+helm install my-release "$PKG/mychart-0.1.0.tgz" \
+  --namespace helm-pkg --create-namespace --values labs/values-override.yaml
+helm list -n helm-pkg
+helm uninstall my-release -n helm-pkg
+kubectl delete namespace helm-pkg
 ```
+
+Pushing to an OCI registry needs an account there. Only if you have one, set your user, a token and your organisation, then push. The token is read from stdin so it stays out of shell history and `ps` output:
+
+```bash
+GHCR_USER="REPLACE_ME"; GHCR_ORG="REPLACE_ME"
+read -rsp "GHCR token: " GHCR_TOKEN; echo
+if [ "$GHCR_USER" = REPLACE_ME ] || [ "$GHCR_ORG" = REPLACE_ME ] || [ -z "$GHCR_TOKEN" ]; then
+  echo "set GHCR_USER, GHCR_ORG and the token first"
+else
+  echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GHCR_USER" --password-stdin &&
+    helm push "$PKG/mychart-0.1.0.tgz" "oci://ghcr.io/$GHCR_ORG/charts"
+fi
+unset GHCR_TOKEN
+```
+
+When you are done: `rm -rf "$PKG"`.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -637,7 +657,7 @@ helm upgrade demo labs/mychart \
   --namespace helm-lab \
   --values labs/values-override.yaml \
   --set ingress.enabled=true \
-  --set ingress.host=demo.example.com
+  --set ingress.host=helm-demo.example.com   # not demo.example.com: Module 07's lab uses that host
 
 # Uninstall
 helm uninstall demo -n helm-lab
