@@ -786,6 +786,9 @@ argocd login localhost:8080 \
   --insecure
 
 # 6. Apply the lab Application from labs/argocd-application.yaml
+#    Expected on Kubernetes 1.37+: one "Warning: metadata.finalizers: ... prefer a
+#    domain-qualified finalizer name" line. It comes from the AppProject, whose
+#    finalizer Argo CD only recognises in that exact form. It is harmless.
 kubectl apply -f labs/argocd-application.yaml
 
 # 7. Wait for sync and health (`argocd app get` has no --watch flag)
