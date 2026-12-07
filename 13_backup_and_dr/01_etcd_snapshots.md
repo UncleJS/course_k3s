@@ -406,7 +406,7 @@ sudo /usr/local/bin/k3s kubectl cluster-info
 Single-node k3s installations use SQLite by default (`/var/lib/rancher/k3s/server/db/state.db`).
 The `k3s etcd-snapshot` command is **not available** for SQLite clusters.
 
-Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first, or use Option 3, which needs no extra tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore. If you turned on secrets encryption ([Module 09, Lesson 04](../09_security/04_secrets_management.md)), back up its key directory `/var/lib/rancher/k3s/server/cred/` with every backup too: without the matching key, restored Secrets can't be decrypted.
+Options 1 and 2 below need the `sqlite3` CLI, which most k3s hosts do not have. Install it first, or use Option 3, which needs no extra tools. Also back up the server token (`/var/lib/rancher/k3s/server/token`): you need it to restore. Back up `/var/lib/rancher/k3s/server/cred/` with every backup too: it holds the node credentials and, once you turn on secrets encryption ([Module 09, Lesson 04](../09_security/04_secrets_management.md)), its key. Without the matching key, restored Secrets can't be decrypted.
 
 ```bash
 sudo dnf install -y sqlite
@@ -421,7 +421,7 @@ Choose ONE of the three options. After it, run the [key and token backup](#key-a
 **Option 1:** SQLite's `.backup` command (online backup API; safe while k3s is running):
 
 ```bash
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   ".backup /var/lib/rancher/k3s/backups/state-$(date +%Y%m%d-%H%M%S).db"
 ```
@@ -429,7 +429,7 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
 **Option 2:** `VACUUM INTO` (writes a compacted copy; also safe while k3s is running):
 
 ```bash
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "VACUUM INTO '/var/lib/rancher/k3s/backups/state-$(date +%Y%m%d-%H%M%S).db'"
 ```
@@ -437,7 +437,7 @@ sudo sqlite3 /var/lib/rancher/k3s/server/db/state.db \
 **Option 3:** copy the entire data directory (no sqlite3 needed; stops k3s briefly for consistency):
 
 ```bash
-sudo mkdir -p /var/lib/rancher/k3s/backups
+sudo install -d -m 700 /var/lib/rancher/k3s/backups   # root-only: backups hold the token and keys
 sudo systemctl stop k3s
 sudo tar czf /var/lib/rancher/k3s/backups/k3s-db-$(date +%Y%m%d-%H%M%S).tar.gz \
   -C /var/lib/rancher/k3s/server db
@@ -446,11 +446,11 @@ sudo systemctl start k3s
 
 #### Key and token backup
 
-Run this after any of the options. It copies the token and, if secrets encryption is on, the `cred/` directory with its key (`[ -d ... ]` skips it otherwise):
+Run this after any of the options. It copies the token and the `cred/` directory (with the encryption key, if Module 09 turned it on). Both hold secrets, so the files are readable by root only:
 
 ```bash
 sudo cp /var/lib/rancher/k3s/server/token /var/lib/rancher/k3s/backups/token
-sudo sh -c '[ -d /var/lib/rancher/k3s/server/cred ] && tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "no cred/ directory: skipped"
+sudo sh -c 'umask 077; tar czf "/var/lib/rancher/k3s/backups/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred' || echo "cred backup FAILED"
 sudo ls -l /var/lib/rancher/k3s/backups/
 ```
 
@@ -492,14 +492,13 @@ sudo tee /usr/local/sbin/k3s-sqlite-backup.sh >/dev/null <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 BACKUP_DIR=/var/lib/rancher/k3s/backups
-mkdir -p "${BACKUP_DIR}"
+umask 077   # backups hold the token and keys: root-only
+install -d -m 700 "${BACKUP_DIR}"
 sqlite3 /var/lib/rancher/k3s/server/db/state.db \
   "VACUUM INTO '${BACKUP_DIR}/state-$(date +%Y%m%d-%H%M%S).db'"
 cp /var/lib/rancher/k3s/server/token "${BACKUP_DIR}/token"
-# Secrets-encryption key (Module 09), if enabled
-if [ -d /var/lib/rancher/k3s/server/cred ]; then
-  tar czf "${BACKUP_DIR}/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred
-fi
+# Node credentials, plus the secrets-encryption key once Module 09 turned it on
+tar czf "${BACKUP_DIR}/k3s-cred-$(date +%Y%m%d-%H%M%S).tar.gz" -C /var/lib/rancher/k3s/server cred
 find "${BACKUP_DIR}" \( -name 'state-*.db' -o -name 'k3s-cred-*.tar.gz' \) -mtime +7 -delete
 EOF
 sudo chmod 700 /usr/local/sbin/k3s-sqlite-backup.sh
