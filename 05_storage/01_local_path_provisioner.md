@@ -298,8 +298,9 @@ flowchart LR
 When a PVC is deleted, the provisioner does NOT simply `rm -rf` on the host — it launches a short-lived **helper pod** (a plain Pod, not a Job):
 
 ```bash
-# Watch for the helper pod while you delete a PVC
-kubectl get pods -n kube-system -w
+# Look for the helper pod right after you delete a PVC (it lives only a few seconds;
+# to watch live, run "kubectl get pods -n kube-system -w" on its own and press Ctrl-C)
+kubectl get pods -n kube-system | grep helper-pod || echo "No helper pod right now"
 # NAME                                      READY   STATUS      RESTARTS   AGE
 # helper-pod-delete-pvc-abc123-def456-...   0/1     Completed   0          3s
 ```
