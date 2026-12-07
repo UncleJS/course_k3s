@@ -89,18 +89,24 @@ k3s ships with a companion [CIS Hardening Guide](https://docs.k3s.io/security/ha
 # FAIL/WARN results; prefer the local run with the k3s benchmark below.
 kubectl apply -f https://raw.githubusercontent.com/aquasecurity/kube-bench/v0.17.0/job.yaml
 
-# View results
+# View results once the Job has finished, then delete it (it stays after completing)
+kubectl wait --for=condition=complete job/kube-bench --timeout=300s
 kubectl logs job/kube-bench
+kubectl delete job kube-bench --ignore-not-found
 
 # Run locally against a k3s node
-# Download kube-bench binary
-curl -Lo kube-bench.tar.gz \
-  https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz
-tar xzf kube-bench.tar.gz
+# Download the release tarball into ~/kube-bench and check it against the release
+# checksums. The tarball holds the binary and its cfg/ directory.
+mkdir -p ~/kube-bench
+( cd ~/kube-bench &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_linux_amd64.tar.gz &&
+  curl -fsSLO https://github.com/aquasecurity/kube-bench/releases/download/v0.17.0/kube-bench_0.17.0_checksums.txt &&
+  grep ' kube-bench_0.17.0_linux_amd64.tar.gz$' kube-bench_0.17.0_checksums.txt | sha256sum -c - &&
+  tar xzf kube-bench_0.17.0_linux_amd64.tar.gz )
 
 # Run with k3s profile
-sudo ./kube-bench --config-dir cfg --config cfg/config.yaml \
-  --benchmark k3s-cis-1.11    # native k3s benchmark; run `ls cfg/` for the k3s-cis-* versions your release ships
+sudo ~/kube-bench/kube-bench --config-dir ~/kube-bench/cfg --config ~/kube-bench/cfg/config.yaml \
+  --benchmark k3s-cis-1.11    # native k3s benchmark; run `ls ~/kube-bench/cfg/` for the k3s-cis-* versions your release ships
 ```
 
 ### CIS check categories
