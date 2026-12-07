@@ -121,8 +121,10 @@ if [[ $RMQ -eq 1 ]]; then
       if rmdir "$d" 2>/dev/null; then log "removed directory $d (created by install.sh)"; fi
     done
   fi
+  # Always reload: a run that died after deleting the files, or files removed
+  # by hand, can leave the generated units loaded until the next reload.
+  systemctl --user daemon-reload
   if [[ $removed -gt 0 ]]; then
-    systemctl --user daemon-reload
     log "removed $removed Quadlet unit(s) from $QUADLET_DST_DIR"
   else
     log "no Quadlet units to remove in $QUADLET_DST_DIR"
