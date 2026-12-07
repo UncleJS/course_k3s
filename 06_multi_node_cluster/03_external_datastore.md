@@ -566,10 +566,13 @@ Run these blocks as your **normal user**, logged in directly over SSH (not throu
 **Step A1: install the tools and let your user services run at boot.**
 
 ```bash
+(
+[ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
 sudo dnf install -y podman mariadb openssl
 # Start your user's systemd instance at boot, even when you are not logged in
 sudo loginctl enable-linger "$USER"
 loginctl show-user "$USER" --property=Linger   # expect: Linger=yes
+)
 ```
 
 **Step A2: create the secrets and the Quadlet units, then start MariaDB.** The k3s user's password is saved to `~/.mariadb-k3s.pass` (mode 600), because k3s needs it in its config file; the root password goes only into a Podman secret. A re-run reuses both, so they keep matching the data in the volume.
