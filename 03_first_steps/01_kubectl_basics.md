@@ -321,9 +321,10 @@ flowchart TD
 
 ```bash
 # --- apply: declarative, idempotent (RECOMMENDED) ---
-kubectl apply -f deployment.yaml
-kubectl apply -f ./manifests/           # apply entire directory
-kubectl apply -f https://example.com/app.yaml  # apply from URL (be careful with URLs you don't control)
+# Forms only (these files don't exist yet; Lesson 03 writes real manifests):
+#   kubectl apply -f deployment.yaml
+#   kubectl apply -f ./manifests/                  # apply entire directory
+#   kubectl apply -f https://example.com/app.yaml  # from a URL (be careful with URLs you don't control)
 
 # --- create: imperative ---
 kubectl create deployment nginx --image=nginx:1.30-alpine
@@ -332,12 +333,12 @@ kubectl create configmap my-config --from-literal=key=value
 kubectl create secret generic my-secret --from-literal=password=supersecret
 kubectl create namespace my-namespace
 
-# --- Dry run: preview changes without applying ---
-kubectl apply -f deployment.yaml --dry-run=client   # local validation only
-kubectl apply -f deployment.yaml --dry-run=server   # validated against cluster API (better)
-
 # --- Generate YAML from imperative command (great for scaffolding) ---
 kubectl create deployment nginx --image=nginx:1.30-alpine --dry-run=client -o yaml > nginx-deploy.yaml
+
+# --- Dry run: preview changes without applying ---
+kubectl apply -f nginx-deploy.yaml --dry-run=client   # local validation only
+kubectl apply -f nginx-deploy.yaml --dry-run=server   # validated against cluster API (better)
 kubectl create service clusterip my-svc --tcp=80:80 --dry-run=client -o yaml > svc.yaml
 ```
 
@@ -664,11 +665,10 @@ kubectl config get-contexts
 # Show current context
 kubectl config current-context
 
-# Switch context
-kubectl config use-context my-other-cluster
-
-# Run command in specific context without switching
-kubectl --context=prod get nodes
+# Switch context / run one command in another context (the course has one
+# context, "default", so these are forms only):
+#   kubectl config use-context my-other-cluster
+#   kubectl --context=prod get nodes
 
 # --- Useful aliases (add to ~/.bashrc or ~/.zshrc) ---
 alias k='kubectl'

@@ -107,11 +107,13 @@ kubectl get svc demo-clusterip
 # NAME             TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)   AGE
 # demo-clusterip   ClusterIP   10.43.0.55    <none>        80/TCP    5s
 
-# Access from another pod (three equivalent forms)
-kubectl exec -it some-pod -- curl http://demo-clusterip             # short DNS name (same namespace)
-kubectl exec -it some-pod -- curl http://demo-clusterip.default     # namespace-qualified
-kubectl exec -it some-pod -- curl http://demo-clusterip.default.svc.cluster.local  # FQDN
-kubectl exec -it some-pod -- curl http://10.43.0.55                 # direct ClusterIP
+# Access from another pod (four equivalent forms), in a throwaway curl pod
+CIP=$(kubectl get svc demo-clusterip -o jsonpath='{.spec.clusterIP}')
+kubectl run curl-test --rm --attach --restart=Never --image=curlimages/curl:8.23.0 --command -- sh -c "
+  curl -s -o /dev/null -w 'short name: %{http_code}\n' http://demo-clusterip
+  curl -s -o /dev/null -w 'namespace-qualified: %{http_code}\n' http://demo-clusterip.default
+  curl -s -o /dev/null -w 'FQDN: %{http_code}\n' http://demo-clusterip.default.svc.cluster.local
+  curl -s -o /dev/null -w 'ClusterIP: %{http_code}\n' http://$CIP"
 ```
 
 ### How iptables implements ClusterIP
@@ -373,7 +375,8 @@ spec:
 # resolves to CNAME: database.prod.example.com
 # which then resolves normally via upstream DNS
 
-kubectl exec -it some-pod -- nslookup external-db
+# From any pod (example form; the course doesn't create external-db):
+#   kubectl exec -it some-pod -- nslookup external-db
 # Server:    10.43.0.10
 # Name:      external-db.default.svc.cluster.local
 # Address 1: 203.0.113.5 database.prod.example.com
@@ -423,7 +426,8 @@ graph LR
 
 ```bash
 # DNS for headless service returns all pod IPs (multiple A records)
-kubectl exec -it some-pod -- nslookup my-headless
+# From any pod (example form; the course doesn't create my-headless):
+#   kubectl exec -it some-pod -- nslookup my-headless
 # Server:    10.43.0.10
 # Name:      my-headless.default.svc.cluster.local
 # Address 1: 10.42.0.5 10-42-0-5.my-headless.default.svc.cluster.local
@@ -459,7 +463,7 @@ sequenceDiagram
     SVC-->>POD: Response
 ```
 
-```bash
+```text
 # DNS name formats
 my-service                                    # same namespace (short)
 my-service.other-namespace                    # cross-namespace
@@ -467,7 +471,7 @@ my-service.other-namespace.svc                # explicit svc subdomain
 my-service.other-namespace.svc.cluster.local  # fully qualified (FQDN)
 
 # Test DNS from pod
-kubectl run -it --rm dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- nslookup kubernetes
+kubectl run --rm --attach dns-test --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- nslookup kubernetes
 # Server:		10.43.0.10
 # Address:	10.43.0.10#53
 #
@@ -614,7 +618,7 @@ kubectl rollout status deployment/echo
 kubectl expose deployment echo --port=5678 --name=echo-clusterip
 kubectl get svc echo-clusterip
 # Test from inside the cluster
-kubectl run -it --rm test --image=busybox:1.38 --restart=Never -- \
+kubectl run --rm --attach test --image=busybox:1.38 --restart=Never -- \
   wget -qO- http://echo-clusterip:5678
 
 # 3. NodePort (external)
@@ -642,10 +646,11 @@ kubectl expose deployment echo --port=5678 --name=echo-headless \
   --cluster-ip=None
 
 # 2. Compare DNS resolution
-kubectl run -it --rm dnstest --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- sh
-# Inside the pod (agnhost has a full nslookup; busybox's can mislead):
-# nslookup echo-clusterip    → single A record (ClusterIP)
-# nslookup echo-headless     → multiple A records (one per pod)
+# agnhost has a full nslookup (busybox's can mislead):
+#   echo-clusterip → single A record (ClusterIP)
+#   echo-headless  → multiple A records (one per pod)
+kubectl run --rm --attach dnstest --image=registry.k8s.io/e2e-test-images/agnhost:2.67.0 --restart=Never --command -- \
+  sh -c 'nslookup echo-clusterip; nslookup echo-headless'
 ```
 
 ### Clean up
