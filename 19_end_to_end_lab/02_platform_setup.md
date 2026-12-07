@@ -186,7 +186,9 @@ kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-passwor
 This lab installs the Flux controllers directly and adds the sync objects by hand in Lesson 04. That keeps the moving parts visible. `flux bootstrap` ([Module 11, Lesson 02](../11_gitops/02_flux_install_and_setup.md)) does the same and also commits Flux's own manifests into Git, which is what you want for a long-lived cluster.
 
 ```bash
-kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
+# Skipped if Flux is already installed (for example bootstrapped in Module 11)
+kubectl get deploy -n flux-system source-controller >/dev/null 2>&1 && echo "Flux already installed" || \
+  kubectl apply -f https://github.com/fluxcd/flux2/releases/download/v2.10.1/install.yaml
 kubectl -n flux-system wait --for=condition=Available deploy --all --timeout=180s
 
 kubectl -n flux-system get deploy

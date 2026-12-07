@@ -251,6 +251,13 @@ The `ignoreDifferences` field is frequently overlooked but critical for real-wor
 
 > **4 GB node:** Argo CD needs about 0.6-1.0 GB with the values file below (more without it). Uninstall Flux (Lesson 02, `flux uninstall --silent`) and kube-prometheus-stack (Module 10) before you install it. See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
 
+Skipped the teardown at the end of the [Lesson 02 lab](02_flux_install_and_setup.md#lab)? Run it now: it removes the lab apps first, then Flux. This block only checks that Flux is gone, and uninstalls it if not (apps Flux deployed would stay):
+
+```bash
+command -v flux >/dev/null && kubectl get ns flux-system >/dev/null 2>&1 && flux uninstall --silent || echo "Flux not installed"
+free -m
+```
+
 ### Add the Helm repo
 
 ```bash

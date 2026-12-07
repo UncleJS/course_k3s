@@ -298,7 +298,7 @@ flux check --pre
 
 ### Prerequisites
 
-> **4 GB node:** Flux needs about 0.3-0.4 GB. If kube-prometheus-stack from Module 10 is still installed, uninstall it first, and don't install Argo CD (Lesson 03) while Flux is running: uninstall Flux at the end of this lesson ([Uninstalling Flux](#uninstalling-flux)). See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
+> **4 GB node:** Flux needs about 0.3-0.4 GB. If kube-prometheus-stack from Module 10 is still installed, uninstall it first, and don't install Argo CD (Lesson 03) while Flux is running: uninstall Flux at the end of this lesson (the teardown at the end of the [Lab](#lab)). See the sizing table in [Module 10, Fitting Modules 10-13 on one 4 GB node](../10_monitoring/01_prometheus_stack.md#fitting-modules-10-13-on-one-4-gb-node), and check `free -m` first (at least 1.5 GB available).
 
 1. A GitHub repository (can be empty or existing).
 2. A GitHub Personal Access Token (PAT) with `repo` scope.
@@ -661,16 +661,19 @@ flux export kustomization --all
 
 ### Uninstalling Flux
 
-```bash
-# Remove the Flux controllers, the Flux CRDs and the Flux custom resources.
-# Workloads Flux deployed stay in the cluster (finalizers are removed first).
-flux uninstall --namespace=flux-system
+Running this here is safe: the [Lab](#lab) below bootstraps Flux again and ends with its own teardown.
 
+```bash
 # Preview without deleting anything
 flux uninstall --namespace=flux-system --dry-run
 
-# Keep the flux-system namespace
-flux uninstall --namespace=flux-system --keep-namespace
+# Remove the Flux controllers, the Flux CRDs and the Flux custom resources.
+# Workloads Flux deployed stay in the cluster (finalizers are removed first).
+# --silent skips the confirmation prompt.
+flux uninstall --namespace=flux-system --silent
+
+# Variant that keeps the flux-system namespace:
+#   flux uninstall --namespace=flux-system --keep-namespace --silent
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -694,32 +697,44 @@ export GITHUB_USER="REPLACE_ME"
 # 4. Bootstrap Flux into your k3s cluster. Same repo and path as the lesson
 #    above, so if you already bootstrapped, this is a safe no-op.
 #    (--components-extra adds the image automation controllers used in Lesson 04)
+#    Steps 5-7 only run if the bootstrap ran and succeeded.
 if [ "$GITHUB_TOKEN" = REPLACE_ME ] || [ "$GITHUB_USER" = REPLACE_ME ]; then
-  echo "set GITHUB_TOKEN and GITHUB_USER first"
-else
-  flux bootstrap github \
+  echo "set GITHUB_TOKEN and GITHUB_USER first, then paste this block again"
+elif flux bootstrap github \
     --owner="${GITHUB_USER}" \
     --repository=fleet-infra \
     --branch=main \
     --path=clusters/my-cluster \
     --personal \
     --token-auth \
-    --components-extra=image-reflector-controller,image-automation-controller
+    --components-extra=image-reflector-controller,image-automation-controller; then
+
+  # 5. Verify Flux is running
+  kubectl get pods -n flux-system
+  flux get all
+
+  # 6. Apply the lab resources from labs/flux-kustomization.yaml
+  #    (public podinfo repo, so no edits are needed)
+  kubectl apply -f labs/flux-kustomization.yaml
+
+  # 7. Wait for reconciliation
+  kubectl wait --for=condition=Ready kustomization/podinfo-kustomize -n flux-system --timeout=300s
+  kubectl wait --for=condition=Ready helmrelease/podinfo -n default --timeout=300s
+  flux get kustomizations
+  kubectl get pods -n podinfo-kustomize
+else
+  echo "flux bootstrap failed: fix the error above, then paste this block again"
 fi
+```
 
-# 5. Verify Flux is running
-kubectl get pods -n flux-system
-flux get all
+**Tear down when you finish the lab.** Run Flux or Argo CD, not both: remove Flux before you start [Lesson 03](03_argocd_install_and_setup.md). Delete the lab objects first, while the controllers still run, so Flux prunes the podinfo Deployment and the helm-controller uninstalls the Helm release; then uninstall Flux. The files bootstrap committed to your `fleet-infra` repo stay there, and bootstrapping again later reuses them.
 
-# 6. Apply the lab resources from labs/flux-kustomization.yaml
-#    (public podinfo repo, so no edits are needed)
-kubectl apply -f labs/flux-kustomization.yaml
+```bash
+kubectl delete -f labs/flux-kustomization.yaml --ignore-not-found
+kubectl wait --for=delete helmrelease/podinfo -n default --timeout=180s || true
+kubectl wait --for=delete ns/podinfo-kustomize --timeout=180s || true
 
-# 7. Wait for reconciliation
-kubectl wait --for=condition=Ready kustomization/podinfo-kustomize -n flux-system --timeout=300s
-kubectl wait --for=condition=Ready helmrelease/podinfo -n default --timeout=300s
-flux get kustomizations
-kubectl get pods -n podinfo-kustomize
+command -v flux >/dev/null && kubectl get ns flux-system >/dev/null 2>&1 && flux uninstall --silent || echo "Flux not installed"
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
