@@ -274,6 +274,8 @@ sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kub
 ```
 
 ```bash
+(
+[ ! -e /run/flannel/subnet.env ] || { echo "STOP: flannel is running here (the course node). Fresh VM only."; exit 1; }
 # 2. Install Calico operator
 kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml
 
@@ -292,6 +294,7 @@ spec:
         natOutgoing: Enabled
         nodeSelector: all()
 EOF
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
@@ -320,6 +323,8 @@ sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kub
 ```
 
 ```bash
+(
+[ ! -e /run/flannel/subnet.env ] || { echo "STOP: flannel is running here (the course node). Fresh VM only."; exit 1; }
 # 2. Install Cilium CLI
 CILIUM_CLI_VERSION=v0.20.3   # find newer releases at https://github.com/cilium/cilium-cli/releases
 curl -fLo /tmp/cilium-linux-amd64.tar.gz \
@@ -335,6 +340,7 @@ cilium install --version v1.20.5 --set k8sServiceHost="$NODE_IP" --set k8sServic
 
 # 4. Verify (waits until Cilium is ready)
 cilium status --wait
+)
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
