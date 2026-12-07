@@ -271,12 +271,13 @@ sleep 60
 kubectl -n kube-system get deploy traefik
 ```
 
-Undo: write the file back as it was before the block above. If there was no saved copy, the block writes Module 07's original settings.
+Undo: write the file back as it was before the block above. If there was no file before the scaling, the block writes Module 07's original settings. Without a saved copy (the scaling never ran, or the undo already did) it changes nothing.
 
 ```bash
 ( SCALE_TRAEFIK=REPLACE_ME   # set to yes to undo the scaling above
 [ "$SCALE_TRAEFIK" = yes ] || { echo "Skipped: set SCALE_TRAEFIK=yes"; exit 0; }
 TCFG=/var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+[ -f ~/traefik-config-before-15-05.yaml ] || { echo "No saved copy in ~/traefik-config-before-15-05.yaml: nothing to undo"; exit 0; }
 if [ -s ~/traefik-config-before-15-05.yaml ]; then
   sudo tee "$TCFG" < ~/traefik-config-before-15-05.yaml >/dev/null
 else
