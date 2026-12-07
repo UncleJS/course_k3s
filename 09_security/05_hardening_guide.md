@@ -752,7 +752,9 @@ flowchart TD
     BH -->|"Private network"| NODE["k3s node (API server :6443)"]
 ```
 
-```bash
+**Explanation only:** `bastion.example.com` and `10.0.1.5` stand for your own bastion and node, and `my-k3s` for your cluster entry.
+
+```text
 # Set up kubectl via SSH tunnel
 ssh -L 6443:10.0.1.5:6443 bastion.example.com -N &
 
