@@ -603,6 +603,12 @@ Then reinstall in its own step, after checking the [firewall rules](01_single_no
 # 3. Reinstall
 ( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is still installed: uninstall first"; exit 1; }
   curl -sfL https://get.k3s.io | sh - )
+
+# 4. The new cluster has a new CA: copy its kubeconfig, then wait for the node
+mkdir -p ~/.kube
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml ~/.kube/config
+timeout 180 sh -c 'until kubectl get nodes --no-headers 2>/dev/null | grep -q .; do sleep 2; done'
+kubectl wait --for=condition=Ready node --all --timeout=180s
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
