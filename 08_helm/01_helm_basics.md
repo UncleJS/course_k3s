@@ -111,15 +111,21 @@ Files whose names begin with `_` (like `_helpers.tpl`) are never rendered direct
 ## Installing Helm
 
 ```bash
-# Method 1: Official install script (recommended)
-curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash
+# Both methods are skipped if helm is already installed, so only the first one
+# that runs installs it. Pinned; newer releases: https://github.com/helm/helm/releases
 
-# Method 2: Manual binary install (pinned version; newer releases: https://github.com/helm/helm/releases)
-HELM_VERSION=v4.3.2
-curl -Lo helm.tar.gz \
-  "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-tar -xzf helm.tar.gz
-sudo mv linux-amd64/helm /usr/local/bin/helm
+# Method 1: Official install script, pinned (the script checks the checksum)
+command -v helm >/dev/null ||
+  curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | DESIRED_VERSION=v4.3.2 bash
+
+# Method 2: Manual binary install from the release tarball, checked against
+# its published checksum, in a temporary folder
+command -v helm >/dev/null || ( cd "$(mktemp -d)" &&
+  curl -fsSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz &&
+  curl -fsSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz.sha256sum &&
+  sha256sum -c helm-v4.3.2-linux-amd64.tar.gz.sha256sum &&
+  tar xzf helm-v4.3.2-linux-amd64.tar.gz linux-amd64/helm &&
+  sudo install -m 755 linux-amd64/helm /usr/local/bin/helm )
 
 # Verify
 helm version
