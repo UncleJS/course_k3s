@@ -503,17 +503,23 @@ allowVolumeExpansion: true       # ← Longhorn supports volume expansion!
 
 ```bash
 # Via UI: Volume → Create Snapshot
-# Via kubectl:
-kubectl apply -f - <<'EOF'
+# Via kubectl, for the longhorn-data PVC above. The Longhorn volume is named
+# after the PV, and it must be attached (used by a running pod) to snapshot.
+(
+VOL="$(kubectl get pvc longhorn-data -o jsonpath='{.spec.volumeName}')"
+[ -n "$VOL" ] || { echo "PVC longhorn-data not found or not bound: create it first"; exit 1; }
+kubectl apply -f - <<EOF
 apiVersion: longhorn.io/v1beta2
 kind: Snapshot
 metadata:
   name: my-snapshot
   namespace: longhorn-system
 spec:
-  volume: pvc-abc123      # Longhorn volume name
+  volume: ${VOL}          # Longhorn volume name (= PV name)
   createSnapshot: true    # without this, Longhorn does not take the snapshot
 EOF
+kubectl get snapshots.longhorn.io -n longhorn-system my-snapshot
+)
 ```
 
 ### Backups to S3
