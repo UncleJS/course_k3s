@@ -535,7 +535,9 @@ kubectl get "$LATEST" -n monitoring \
 
 ## Private Chart Repositories
 
-```bash
+**Explanation only:** `charts.company.internal`, the token file and the certificates are placeholders for your own private repository.
+
+```text
 # HTTP basic auth
 helm repo add myrepo https://charts.company.internal \
   --username ci-user \
@@ -593,7 +595,9 @@ spec:
 
 Helm 3.8+ supports OCI (Open Container Initiative) registries. Charts are stored as OCI artifacts alongside container images — in GitHub Container Registry (GHCR), Docker Hub, AWS ECR, and others.
 
-```bash
+**Explanation only:** the user, organisation, chart and token file are placeholders. [Lesson 03](03_writing_charts.md#packaging-and-publishing) has a runnable push to GHCR.
+
+```text
 # Log in to the OCI registry
 cat ~/.github-token | helm registry login ghcr.io \
   --username your-github-user \
