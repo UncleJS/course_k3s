@@ -615,9 +615,12 @@ flowchart TD
 
 ```bash
 # Upgrade via Helm (example: 1.12.2 -> 1.13.0; upgrade one minor version at a time)
+# Pass the install values again: without -f, Helm resets them to the chart defaults
+# (3 replicas, longhorn as a second default StorageClass)
 helm upgrade longhorn longhorn/longhorn \
   --namespace longhorn-system \
-  --version 1.13.0
+  --version 1.13.0 \
+  -f ~/longhorn-values.yaml
 
 # Check upgrade status (longhorn-manager is a DaemonSet)
 kubectl rollout status daemonset/longhorn-manager -n longhorn-system
