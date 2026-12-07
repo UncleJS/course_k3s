@@ -1049,8 +1049,16 @@ echo "Keys generated. In production: sign after pushing to registry."
 podman push --tls-verify=false localhost:${REGISTRY_PORT}/hello-k3s:1.0.0
 
 # ── Part 5: Configure k3s to allow the insecure registry ─────────────────
-[ -f /etc/rancher/k3s/registries.yaml ] && sudo cp /etc/rancher/k3s/registries.yaml /etc/rancher/k3s/registries.yaml.bak
-sudo tee /etc/rancher/k3s/registries.yaml <<YAML
+# The file carries a marker comment. The original (if any) is backed up only
+# once, before the first write, so pasting this again never loses it; the
+# cleanup below puts it back.
+REG=/etc/rancher/k3s/registries.yaml
+if sudo test -f "$REG" && ! sudo grep -q '^# module16-lab:' "$REG" \
+   && ! sudo test -f "$REG.module16.bak"; then
+  sudo cp -p "$REG" "$REG.module16.bak"
+fi
+sudo tee "$REG" >/dev/null <<YAML
+# module16-lab: local registry for Module 16 Lesson 03
 mirrors:
   "localhost:${REGISTRY_PORT}":
     endpoint:
@@ -1060,9 +1068,10 @@ configs:
     tls:
       insecure_skip_verify: true
 YAML
+sudo chmod 600 "$REG"
 
 sudo systemctl restart k3s
-sleep 15  # give the API server time to come back
+until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done   # wait for the API server
 kubectl wait --for=condition=Ready node --all --timeout=120s
 
 # ── Part 6: Deploy the image ──────────────────────────────────────────────
@@ -1084,8 +1093,22 @@ buildah build \
 buildah manifest inspect localhost:${REGISTRY_PORT}/hello-k3s:multiarch
 
 # ── Cleanup ───────────────────────────────────────────────────────────────
-kubectl delete deployment hello-k3s
-kubectl delete namespace registry
+kubectl delete deployment hello-k3s --ignore-not-found
+kubectl delete namespace registry --ignore-not-found
+# Put registries.yaml back the way it was (only if this lab wrote it), then restart k3s
+REG=/etc/rancher/k3s/registries.yaml
+if sudo grep -q '^# module16-lab:' "$REG" 2>/dev/null; then
+  if sudo test -f "$REG.module16.bak"; then
+    sudo mv "$REG.module16.bak" "$REG"
+  else
+    sudo rm -f "$REG"
+  fi
+  sudo systemctl restart k3s
+  until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done
+  kubectl wait --for=condition=Ready node --all --timeout=120s
+else
+  echo "registries.yaml was not written by this lab: left as it is"
+fi
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
