@@ -42,6 +42,11 @@
   - [Reducing scrape load](#reducing-scrape-load)
   - [Disabling components you don't need](#disabling-components-you-dont-need)
   - [Fitting Modules 10-13 on one 4 GB node](#fitting-modules-10-13-on-one-4-gb-node)
+- [Monitoring the k3s control plane](#monitoring-the-k3s-control-plane)
+  - [Step 1 — Expose the metrics endpoints](#step-1--expose-the-metrics-endpoints)
+  - [Step 2 — Allow the scrapes through firewalld](#step-2--allow-the-scrapes-through-firewalld)
+  - [Step 3 — Enable the scrape jobs](#step-3--enable-the-scrape-jobs)
+  - [Step 4 — Verify and undo](#step-4--verify-and-undo)
 - [Lab](#lab)
 - [Further Reading](#further-reading)
 
@@ -183,7 +188,7 @@ helm upgrade --install kube-prometheus-stack \
   --version 94.5.0   # pin to a known good version (Prometheus Operator v0.95.2)
 ```
 
-> **k3s-specific note:** a single-server k3s uses **SQLite (kine)** as its datastore by default, so there is no etcd to scrape; embedded etcd is only present in HA mode (`--cluster-init` / 3+ servers), and even then it uses TLS certificates at a non-standard path that kube-prometheus-stack does not expect. Either way, disable etcd monitoring in your values file (covered in the lab) or you will see persistent scrape errors.
+> **k3s-specific note:** the chart expects the control plane as separate pods. k3s runs the API server, controller manager, scheduler and (embedded) etcd inside its own process, binds their metrics ports to `127.0.0.1`, and by default uses **SQLite (kine)**, so there is no etcd at all. The lab values file therefore turns etcd, controller-manager and scheduler scraping off; with them on, Prometheus shows targets that are always down and the matching alerts fire forever. To monitor them, expose the endpoints first: see [Monitoring the k3s control plane](#monitoring-the-k3s-control-plane).
 
 ### Step 4 — Verify the installation
 
@@ -541,17 +546,19 @@ prometheus:
 ### Disabling components you don't need
 
 ```yaml
-# Disable etcd monitoring (k3s uses different certs)
+# Off by default on k3s: the default SQLite datastore has no etcd, and embedded
+# etcd only serves metrics after etcd-expose-metrics is set
 kubeEtcd:
   enabled: false
 
-# Disable scheduler and controller-manager metrics
-# (not exposed by default in k3s)
+# Off by default on k3s: both listen on 127.0.0.1 only, so Prometheus cannot reach them
 kubeControllerManager:
   enabled: false
 kubeScheduler:
   enabled: false
 ```
+
+To turn them on properly, see [Monitoring the k3s control plane](#monitoring-the-k3s-control-plane).
 
 ### Fitting Modules 10-13 on one 4 GB node
 
@@ -575,6 +582,150 @@ Rules of thumb for the course node:
 - **Check before each module:** `free -m` should show at least 1.5 GB available, and `df -h /var/lib/rancher` at least 5 GB free.
 - **Uninstalling a Helm release keeps its PVCs and CRDs.** Delete the namespace too (`kubectl delete namespace monitoring`) to free the disk, once you no longer need its data. CRDs left behind are harmless.
 - Want monitoring while you work through later modules? Keep it, but then skip the optional parts (for example Argo CD's HA settings) and watch `free -m`.
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
+## Monitoring the k3s control plane
+
+On a production cluster you want to know when the scheduler or controller manager stops working, and, with embedded etcd, when etcd is slow, leaderless or running out of space. kube-prometheus-stack has dashboards and alerts for all of that, but the lab turns them off, for k3s-specific reasons:
+
+| Component | Metrics port | Why it is off by default on k3s |
+|---|---|---|
+| kube-controller-manager | 10257 (HTTPS) | k3s binds it to `127.0.0.1`, so Prometheus (a pod) cannot reach it |
+| kube-scheduler | 10259 (HTTPS) | Same: bound to `127.0.0.1` |
+| etcd | 2381 (plain HTTP) | The default SQLite datastore has no etcd at all. Embedded etcd (`cluster-init`, HA) serves metrics on `127.0.0.1:2381` only, until you set `etcd-expose-metrics: true` |
+
+The API server and the kubelet need no change: the chart already scrapes them on ports 6443 and 10250. There is one more k3s detail: all components run in one process and share one metrics registry, so **every endpoint returns the metrics of every component**. k3s' own docs recommend scraping a single endpoint for that reason. The chart's dashboards and alerts select on the `job` label (`kube-scheduler`, `kube-controller-manager`, `kube-etcd`), so the overlay below keeps one job per component and drops the large duplicate metric families (`apiserver_*`, `kubelet_*`) from those jobs.
+
+The whole section is **optional and opt-in**. It restarts k3s and opens ports, so its blocks do nothing until you set the variable in their first line. On the single-node course VM, Steps 1, 3 and 4 work as written (the controller manager and scheduler only, no etcd). Remember that every later `helm upgrade` must pass the same overlay and `--set` flags, or it turns the scraping off again.
+
+```mermaid
+flowchart LR
+    P[Prometheus pod] -->|"https :10257 (token)"| CM["kube-controller-manager<br/>(inside k3s)"]
+    P -->|"https :10259 (token)"| S["kube-scheduler<br/>(inside k3s)"]
+    P -->|"http :2381"| E["embedded etcd<br/>(HA only)"]
+    P -->|"https :6443"| API["API server + k3s supervisor"]
+```
+
+### Step 1 — Expose the metrics endpoints
+
+Run this on **every server node**, one at a time (on an HA cluster, wait until the node is `Ready` before you move on). It writes a drop-in instead of editing `config.yaml`; the `+` suffix appends to any `kube-controller-manager-arg` or `kube-scheduler-arg` lists set elsewhere instead of replacing them. It adds `etcd-expose-metrics` only where embedded etcd exists.
+
+```bash
+( ENABLE_CP_METRICS=REPLACE_ME   # set to yes: writes a k3s drop-in and restarts k3s on THIS server
+[ "$ENABLE_CP_METRICS" = yes ] || { echo "Skipped: set ENABLE_CP_METRICS=yes"; exit 0; }
+sudo mkdir -p /etc/rancher/k3s/config.yaml.d
+sudo tee /etc/rancher/k3s/config.yaml.d/50-control-plane-metrics.yaml >/dev/null <<'EOF'
+kube-controller-manager-arg+:
+  - "bind-address=0.0.0.0"
+kube-scheduler-arg+:
+  - "bind-address=0.0.0.0"
+EOF
+# Embedded etcd only: also serve etcd metrics on the node IP (port 2381)
+if sudo test -d /var/lib/rancher/k3s/server/db/etcd; then
+  echo "etcd-expose-metrics: true" \
+    | sudo tee -a /etc/rancher/k3s/config.yaml.d/50-control-plane-metrics.yaml >/dev/null
+fi
+sudo systemctl restart k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
+# expect 0.0.0.0:10257 and 0.0.0.0:10259 (or *:), plus <node-ip>:2381 with etcd
+sudo ss -tlnp | grep -E ':(2381|10257|10259) '
+)
+```
+
+> **Security trade-off.** Ports 10257 and 10259 check every request: Prometheus authenticates with its ServiceAccount token, and RBAC must allow `get` on `/metrics` (the chart grants it). Port 2381 is plain HTTP with no authentication: anyone who can reach it can read etcd's metrics (not its data). The CIS benchmark ([Module 09, Lesson 05](../09_security/05_hardening_guide.md)) expects `bind-address=127.0.0.1` for both components, so kube-bench now reports those two checks as failed: record it as an accepted exception, together with the firewall rules below.
+
+### Step 2 — Allow the scrapes through firewalld
+
+**Single-node cluster:** nothing to do. The Prometheus pod scrapes its own node, and its traffic comes from the pod network (`10.42.0.0/16`), which the course put in firewalld's `trusted` zone in Module 02.
+
+**Multi-node cluster:** Prometheus runs on one node and scrapes the others. Flannel masquerades that traffic, so the other servers see it coming from a **node IP**. Open the three ports to the node network only, never to `public`. Run on every server node:
+
+```bash
+( NODE_NET=REPLACE_ME   # the network your nodes are on, e.g. 192.168.10.0/24
+case "$NODE_NET" in REPLACE_ME|"") echo "Skipped: set NODE_NET"; exit 0 ;; esac
+for port in 2381 10257 10259; do
+  sudo firewall-cmd --permanent \
+    --add-rich-rule="rule family=\"ipv4\" source address=\"$NODE_NET\" port port=\"$port\" protocol=\"tcp\" accept"
+done
+sudo firewall-cmd --reload
+sudo firewall-cmd --list-rich-rules
+)
+```
+
+### Step 3 — Enable the scrape jobs
+
+The overlay [`labs/control-plane-prometheus-values.yaml`](labs/control-plane-prometheus-values.yaml) turns the three components and their default rules back on, with the k3s ports and schemes. The k3s servers are not pods, so the chart needs their IPs (`endpoints`); the block reads them from the nodes labelled `control-plane`, and turns on etcd scraping only if nodes carry the `etcd` role. Run it from the `10_monitoring` folder:
+
+```bash
+( ENABLE_CP_SCRAPE=REPLACE_ME   # set to yes after Step 1 on every server
+[ "$ENABLE_CP_SCRAPE" = yes ] || { echo "Skipped: set ENABLE_CP_SCRAPE=yes"; exit 0; }
+SERVER_IPS=$(kubectl get nodes -l node-role.kubernetes.io/control-plane=true \
+  -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{","}{end}')
+SERVER_IPS=${SERVER_IPS%,}
+[ -n "$SERVER_IPS" ] || { echo "No control-plane nodes found"; exit 1; }
+echo "Server IPs: $SERVER_IPS"
+ETCD_ARGS=()
+if [ -n "$(kubectl get nodes -l node-role.kubernetes.io/etcd=true -o name)" ]; then
+  echo "Embedded etcd found: enabling etcd scraping and the etcd rules"
+  ETCD_ARGS=(--set kubeEtcd.enabled=true --set defaultRules.rules.etcd=true
+             --set "kubeEtcd.endpoints={$SERVER_IPS}")
+fi
+helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+  --version 94.5.0 \
+  --namespace monitoring \
+  --values labs/prometheus-values.yaml \
+  --values labs/control-plane-prometheus-values.yaml \
+  --set "kubeControllerManager.endpoints={$SERVER_IPS}" \
+  --set "kubeScheduler.endpoints={$SERVER_IPS}" \
+  "${ETCD_ARGS[@]}" \
+  --wait --timeout 10m
+)
+```
+
+[Lesson 03](03_alerting.md#alerts-for-the-k3s-control-plane) lists the alerts this turns on and adds a few k3s-specific ones.
+
+### Step 4 — Verify and undo
+
+Check that every new target is up (`1`). The scrape interval is 60 s, so give it a minute or two after the upgrade:
+
+```bash
+command -v jq >/dev/null || sudo dnf install -y jq
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null & PF=$!
+sleep 3
+curl -s http://localhost:9090/api/v1/query \
+  --data-urlencode 'query=up{job=~"kube-controller-manager|kube-scheduler|kube-etcd"}' \
+  | jq -r '.data.result[] | "\(.metric.job)  \(.metric.instance)  up=\(.value[1])"'
+kill "$PF"
+```
+
+A target with `up=0` shows the reason on the Prometheus **Status → Targets** page: `connection refused` means Step 1 is missing on that node, a timeout means firewalld (Step 2), and `401`/`403` means the Prometheus token was rejected.
+
+To undo, put the chart back on the lab values, then remove the drop-in on every server node (and the firewall rules, if you added them). The block does nothing until you set `DISABLE_CP_METRICS=yes`; run it from the `10_monitoring` folder:
+
+```bash
+( DISABLE_CP_METRICS=REPLACE_ME   # set to yes: re-runs helm upgrade and restarts k3s on THIS server
+NODE_NET=REPLACE_ME               # only if you ran Step 2: the same network as there
+[ "$DISABLE_CP_METRICS" = yes ] || { echo "Skipped: set DISABLE_CP_METRICS=yes"; exit 0; }
+helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+  --version 94.5.0 --namespace monitoring \
+  --values labs/prometheus-values.yaml --wait --timeout 10m
+sudo rm -f /etc/rancher/k3s/config.yaml.d/50-control-plane-metrics.yaml
+sudo systemctl restart k3s
+kubectl wait --for=condition=Ready nodes --all --timeout=180s
+if [ "$NODE_NET" != REPLACE_ME ] && [ -n "$NODE_NET" ]; then
+  for port in 2381 10257 10259; do
+    sudo firewall-cmd --permanent \
+      --remove-rich-rule="rule family=\"ipv4\" source address=\"$NODE_NET\" port port=\"$port\" protocol=\"tcp\" accept"
+  done
+  sudo firewall-cmd --reload
+fi
+)
+```
+
+The `helm upgrade` only needs to run once; on the other server nodes it changes nothing.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -630,6 +781,8 @@ kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:909
 - [kube-prometheus-stack (Helm chart)](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
 - [Prometheus Operator — Design](https://prometheus-operator.dev/docs/getting-started/design/)
 - [Prometheus Documentation](https://prometheus.io/docs/introduction/overview/)
+- [k3s — Metrics](https://docs.k3s.io/reference/metrics)
+- [k3s — server options (etcd-expose-metrics, *-arg)](https://docs.k3s.io/cli/server)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

@@ -12,6 +12,7 @@
   - [auth can-i](#auth-can-i)
 - [Role & ClusterRole Templates](#role--clusterrole-templates)
 - [ServiceAccount Operations](#serviceaccount-operations)
+- [User Certificates (CSR API)](#user-certificates-csr-api)
 - [Secrets](#secrets)
 - [Pod Security Standards](#pod-security-standards)
 - [SecurityContext Template](#securitycontext-template)
@@ -162,7 +163,8 @@ kubectl run my-pod --image=nginx --overrides='{"spec":{"serviceAccountName":"my-
 kubectl create token my-service-account
 kubectl create token my-service-account --duration=1h
 
-# Create long-lived SA token secret (legacy; the annotation must be set at creation)
+# Create long-lived SA token secret (legacy, AVOID: it never expires; use
+# kubectl create token instead. The annotation must be set at creation)
 kubectl apply -n default -f - <<'EOF'
 apiVersion: v1
 kind: Secret
@@ -177,6 +179,41 @@ EOF
 kubectl create clusterrolebinding my-sa-binding \
   --clusterrole=view \
   --serviceaccount=default:my-service-account
+```
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+## User Certificates (CSR API)
+
+Walk-through with a kubeconfig: [Module 09, Giving people access](../09_security/01_rbac.md#giving-people-access). Client certificates cannot be revoked: keep them short-lived, and remove access by deleting the user's bindings.
+
+```bash
+# Key + request: CN = username, O = group
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout USER.key -out USER.csr -subj "/CN=USER/O=GROUP"
+
+# Submit for 24 h, check the subject, approve, save the certificate
+kubectl apply -f - <<EOF
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: USER
+spec:
+  request: $(base64 -w0 < USER.csr)
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: ["client auth"]
+EOF
+kubectl get csr USER -o jsonpath='{.spec.request}' | base64 -d | openssl req -noout -subject
+kubectl certificate approve USER      # or: kubectl certificate deny USER
+# Wait up to 30 s for the signed certificate
+for _ in $(seq 30); do [ -n "$(kubectl get csr USER -o jsonpath='{.status.certificate}')" ] && break; sleep 1; done
+kubectl get csr USER -o jsonpath='{.status.certificate}' | base64 -d > USER.crt
+openssl x509 -in USER.crt -noout -subject -enddate
+
+# Who does the API server think I am?
+kubectl auth whoami
+kubectl --kubeconfig USER.kubeconfig auth whoami
 ```
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

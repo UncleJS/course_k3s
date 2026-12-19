@@ -1,0 +1,72 @@
+# k3s control-plane alerts that the kube-prometheus-stack defaults do not cover
+#
+# Use together with labs/control-plane-prometheus-values.yaml (see "Monitoring the k3s
+# control plane" in 01_prometheus_stack.md and 03_alerting.md).
+#
+# The chart's default etcd rules (enabled with defaultRules.rules.etcd=true)
+# already alert on: no leader (etcdNoLeader), frequent leader changes
+# (etcdHighNumberOfLeaderChanges), slow WAL fsync (etcdHighFsyncDurations,
+# p99 > 0.5s) and a database at 95% of its quota (etcdDatabaseQuotaLowSpace).
+# This file adds an earlier quota warning and k3s certificate expiry.
+#
+# Apply:   kubectl apply -f labs/control-plane-rules.yaml
+# Cleanup: kubectl delete -f labs/control-plane-rules.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: k3s-control-plane
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack   # matches the chart's default ruleSelector
+spec:
+  groups:
+    - name: k3s-etcd
+      rules:
+        # Embedded etcd only. At 100% of the quota etcd raises a NOSPACE alarm
+        # and rejects every write: the API server can no longer change anything.
+        - alert: K3sEtcdDatabaseNearQuota
+          expr: |
+            (
+              etcd_mvcc_db_total_size_in_bytes{job=~".*etcd.*"}
+              /
+              etcd_server_quota_backend_bytes{job=~".*etcd.*"}
+            ) > 0.80
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "etcd database on {{ $labels.instance }} is at {{ $value | humanizePercentage }} of its quota"
+            description: >-
+              etcd rejects all writes when the database reaches its quota.
+              Find what is growing (Events, Secrets, ConfigMaps, CRs), then
+              defragment one member at a time with etcdctl (Module 15, etcd tuning) or raise
+              quota-backend-bytes with etcd-arg.
+
+    - name: k3s-certificates
+      rules:
+        # k3s renews its certificates at startup when they have less than 120
+        # days left. A certificate below 30 days means k3s on that node has
+        # not restarted for about 8 months. The metric comes from the k3s process
+        # on port 6443 (the apiserver job); 03_alerting.md shows how to check
+        # that Prometheus has it.
+        - alert: K3sCertificateExpiringSoon
+          expr: min by (subject, usage) (k3s_certificate_expiration_seconds) < 30 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "k3s certificate {{ $labels.subject }} expires in {{ $value | humanizeDuration }}"
+            description: >-
+              Run "k3s certificate check --output table" on each server, then
+              restart k3s (it renews certificates within 120 days of expiry)
+              or run "k3s certificate rotate".
+        - alert: K3sCertificateExpiringSoon
+          expr: min by (subject, usage) (k3s_certificate_expiration_seconds) < 7 * 86400
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "k3s certificate {{ $labels.subject }} expires in {{ $value | humanizeDuration }}"
+            description: >-
+              When it expires, the component using it can no longer talk to
+              the API server. Restart k3s on the affected node now.

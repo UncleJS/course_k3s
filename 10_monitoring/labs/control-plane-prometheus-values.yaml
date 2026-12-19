@@ -1,0 +1,66 @@
+# Opt-in overlay for kube-prometheus-stack: scrape the k3s control plane
+#
+# Use it ONLY after the k3s servers expose the metrics endpoints (see
+# "Monitoring the k3s control plane" in 01_prometheus_stack.md). Pass it AFTER
+# prometheus-values.yaml, so it overrides the "disabled" settings there, and set
+# the endpoints (server node IPs) on the command line:
+#
+#   helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+#     --version 94.5.0 --namespace monitoring \
+#     --values labs/prometheus-values.yaml \
+#     --values labs/control-plane-prometheus-values.yaml \
+#     --set "kubeControllerManager.endpoints={10.0.0.11,10.0.0.12,10.0.0.13}" \
+#     --set "kubeScheduler.endpoints={10.0.0.11,10.0.0.12,10.0.0.13}"
+#
+# Embedded etcd only (not the default SQLite datastore) - add:
+#     --set kubeEtcd.enabled=true --set defaultRules.rules.etcd=true \
+#     --set "kubeEtcd.endpoints={10.0.0.11,10.0.0.12,10.0.0.13}"
+#
+# k3s runs every component in one process with one metrics registry, so each
+# endpoint also returns the other components' metrics. The metricRelabelings
+# below drop the biggest duplicate families (they are already scraped by the
+# apiserver and kubelet jobs), so these jobs do not double Prometheus' memory.
+
+defaultRules:
+  rules:
+    kubeControllerManager: true   # KubeControllerManagerDown and friends
+    kubeSchedulerAlerting: true   # KubeSchedulerDown and friends
+    kubeSchedulerRecording: true  # recording rules used by the scheduler dashboard
+
+# The k3s servers are not pods: the chart creates a Service without a selector
+# plus Endpoints with the IPs you pass in kubeControllerManager.endpoints.
+kubeControllerManager:
+  enabled: true
+  service:
+    port: 10257
+    targetPort: 10257
+  serviceMonitor:
+    https: true
+    # The chart default tlsConfig (insecureSkipVerify: true) is needed: k3s'
+    # serving certificate for this port is not issued for the node IP.
+    # Authentication is the Prometheus ServiceAccount token (chart default).
+    metricRelabelings:
+      - sourceLabels: [__name__]
+        regex: "(apiserver|etcd|kubelet|kubeproxy|aggregator)_.*"
+        action: drop
+
+kubeScheduler:
+  enabled: true
+  service:
+    port: 10259
+    targetPort: 10259
+  serviceMonitor:
+    https: true
+    metricRelabelings:
+      - sourceLabels: [__name__]
+        regex: "(apiserver|etcd|kubelet|kubeproxy|aggregator)_.*"
+        action: drop
+
+# Enabled on the command line only for embedded-etcd clusters (see above).
+# k3s serves etcd metrics over plain HTTP on port 2381.
+kubeEtcd:
+  service:
+    port: 2381
+    targetPort: 2381
+  serviceMonitor:
+    scheme: http

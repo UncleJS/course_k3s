@@ -41,6 +41,7 @@
   - [Severity tier definitions](#severity-tier-definitions)
   - [Reducing default kube-prometheus-stack noise](#reducing-default-kube-prometheus-stack-noise)
   - [Alert deduplication with Alertmanager](#alert-deduplication-with-alertmanager)
+- [Alerts for the k3s control plane](#alerts-for-the-k3s-control-plane)
 - [Lab](#lab)
 - [Further Reading](#further-reading)
 
@@ -611,15 +612,15 @@ Alert fatigue occurs when too many low-quality alerts are sent, causing the team
 
 ### Reducing default kube-prometheus-stack noise
 
-The chart ships with many default alerts, some of which are not appropriate for all environments. Disable specific groups:
+The chart ships with many default alerts, some of which are not appropriate for all environments. Disable specific groups. The control-plane groups are off on k3s because their targets are unreachable until you expose them; once you do, turn them back on as described in [Alerts for the k3s control plane](#alerts-for-the-k3s-control-plane):
 
 ```yaml
 defaultRules:
   rules:
-    etcd: false                  # not applicable for k3s embedded etcd
+    etcd: false                  # no etcd metrics unless embedded etcd + etcd-expose-metrics
     kubeApiserverSlos: false     # SLO burn-rate rules are often too noisy on small clusters
-    kubeControllerManager: false # not exposed in k3s
-    kubeSchedulerAlerting: false # not exposed in k3s
+    kubeControllerManager: false # k3s binds it to 127.0.0.1: unreachable for Prometheus
+    kubeSchedulerAlerting: false # same for the scheduler
     kubeSchedulerRecording: false
   disabled:
     KubeAPIErrorBudgetBurn: true # too noisy on small clusters
@@ -638,6 +639,53 @@ route:
   group_interval: 5m
   repeat_interval: 6h   # don't re-notify more often than every 6 hours
 ```
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
+## Alerts for the k3s control plane
+
+With the control plane scraped ([Lesson 01, Monitoring the k3s control plane](01_prometheus_stack.md#monitoring-the-k3s-control-plane)), the overlay also turns the chart's matching default rule groups back on. The ones that matter most:
+
+| Alert (chart default) | Fires when | Group in `defaultRules.rules` |
+|---|---|---|
+| `KubeControllerManagerDown`, `KubeControllerManagerInstanceUnreachable` | The target disappears, or one is down, for 15 min | `kubeControllerManager` |
+| `KubeSchedulerDown`, `KubeSchedulerInstanceUnreachable` | The same for the scheduler | `kubeSchedulerAlerting` |
+| `etcdMembersDown`, `etcdInsufficientMembers` | Members are unreachable; quorum is at risk | `etcd` (embedded etcd only) |
+| `etcdNoLeader` | A member has had no leader for 1 min | `etcd` |
+| `etcdHighNumberOfLeaderChanges` | 4 or more leader elections within 15 min (slow disk or network) | `etcd` |
+| `etcdHighFsyncDurations` | WAL fsync p99 above 0.5 s (warning) or 1 s (critical): the disk is too slow for etcd | `etcd` |
+| `etcdDatabaseQuotaLowSpace` | The database is above 95% of its quota | `etcd` |
+| `KubeClientCertificateExpiration` | A client certificate presented to the API server expires within 7 days (warning) or 24 h (critical) | `kubernetesSystem` (on in the lab) |
+
+Two k3s-specific gaps remain, and [`labs/control-plane-rules.yaml`](labs/control-plane-rules.yaml) fills them instead of duplicating the defaults:
+
+- **`K3sEtcdDatabaseNearQuota`** warns at **80%** of the etcd quota. The default fires at 95%, which leaves little time: at 100% etcd raises a `NOSPACE` alarm and rejects every write, so nothing in the cluster can change until you compact and defragment.
+- **`K3sCertificateExpiringSoon`** watches k3s' own certificates through `k3s_certificate_expiration_seconds` (labels `subject` and `usage`), warning below 30 days and critical below 7. k3s issues 1-year certificates and renews them **at startup** when fewer than 120 days remain, so a node that restarts now and then never gets close. The alert catches servers that have run untouched for 8 months or more, and agents whose certificates the server cannot renew.
+
+The certificate metric comes from the k3s process on port 6443, which the chart already scrapes as the `apiserver` job. Check that Prometheus has it before you rely on the alert; if the query returns nothing, add `supervisor-metrics: true` to the drop-in from Lesson 01, Step 1, and restart k3s:
+
+```bash
+command -v jq >/dev/null || sudo dnf install -y jq
+kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null & PF=$!
+sleep 3
+# Days left per k3s certificate (well above 120 on a node that restarts now and then)
+curl -s http://localhost:9090/api/v1/query \
+  --data-urlencode 'query=min by (subject, usage) (k3s_certificate_expiration_seconds) / 86400' \
+  | jq -r '.data.result[] | "\(.metric.subject)  \(.metric.usage)  \(.value[1] | tonumber | floor) days"'
+kill "$PF"
+```
+
+Apply the rules from the `10_monitoring` folder. They are safe on any cluster: without embedded etcd the etcd rule simply has no data.
+
+```bash
+kubectl apply -f labs/control-plane-rules.yaml
+# The group "k3s-etcd" and "k3s-certificates" appear on http://localhost:9090/rules
+# Remove: kubectl delete -f labs/control-plane-rules.yaml
+```
+
+On the node itself, `sudo k3s certificate check --output table` shows the same expiry dates, and k3s adds a `CertificateExpirationWarning` Event to the Node when a certificate has fewer than 120 days left.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -699,6 +747,8 @@ kill "$PROM_PF" "$AM_PF" 2>/dev/null
 - [Prometheus — Alerting Rules](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/)
 - [Alertmanager Configuration](https://prometheus.io/docs/alerting/latest/configuration/)
 - [Awesome Prometheus Alerts](https://samber.github.io/awesome-prometheus-alerts/)
+- [k3s — Metrics (k3s_certificate_expiration_seconds)](https://docs.k3s.io/reference/metrics)
+- [k3s — certificate management](https://docs.k3s.io/cli/certificate)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

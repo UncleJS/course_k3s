@@ -1,0 +1,63 @@
+# Module 03 · Lesson 04: DaemonSet, one pod per node (control-plane nodes included).
+# No namespace is set: apply with -n workloads-lab.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+  labels:
+    app: node-agent
+spec:
+  selector:
+    matchLabels:
+      app: node-agent
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1      # replace one node's pod at a time
+  template:
+    metadata:
+      labels:
+        app: node-agent
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      tolerations:
+        # Also run on servers that carry the control-plane taint (k3s adds none by default)
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: CriticalAddonsOnly
+          operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: busybox:1.38
+          command:
+            - sh
+            - -c
+            - |
+              echo "node-agent running on node $NODE_NAME"
+              trap 'exit 0' TERM
+              while :; do sleep 60 & wait $!; done
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          resources:
+            requests:
+              cpu: "5m"
+              memory: "8Mi"
+            limits:
+              cpu: "50m"
+              memory: "16Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
