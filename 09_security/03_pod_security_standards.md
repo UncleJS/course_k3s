@@ -681,7 +681,7 @@ For these use cases, you need a policy engine on top of PSS:
 
 ### Kyverno (recommended for k3s)
 
-Kyverno is a Kubernetes-native policy engine that uses Kubernetes YAML — no Rego language to learn.
+Kyverno is a Kubernetes-native policy engine that uses Kubernetes YAML — no Rego language to learn. Its policies are written in CEL (`policies.kyverno.io/v1`: `ValidatingPolicy`, `MutatingPolicy`, ...). The older `kyverno.io/v1` `ClusterPolicy` was deprecated in 1.17 and is no longer executed from v1.20, so old examples you find online need porting ([migration guide](https://kyverno.io/docs/guides/migration-to-cel/)).
 
 The example policy is scoped to one demo namespace and starts in `Audit` mode. A cluster-wide `Enforce` version of it would reject nearly every pod in every later module (monitoring, Argo CD, Flux, Velero, …), because none of them pull from `registry.company.com`.
 
@@ -702,27 +702,23 @@ kubectl wait --for=condition=Available deploy --all -n kyverno --timeout=180s
 # Example: require images to come from an approved registry, in kyverno-demo only
 kubectl create namespace kyverno-demo --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f - <<EOF
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedValidatingPolicy
 metadata:
   name: require-approved-registry
+  namespace: kyverno-demo
 spec:
-  rules:
-    - name: check-registry
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              namespaces: [kyverno-demo]
-      validate:
-        # Audit only reports violations. Enforce (rule-level;
-        # spec.validationFailureAction is deprecated) would reject the pod.
-        failureAction: Audit
-        message: "Images must come from registry.company.com"
-        pattern:
-          spec:
-            containers:
-              - image: "registry.company.com/*"
+  # Audit only reports violations. Deny would reject the pod.
+  validationActions: [Audit]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: "object.spec.containers.all(c, c.image.startsWith('registry.company.com/'))"
+      message: "Images must come from registry.company.com"
 EOF
 
 # A pod from Docker Hub is admitted, but a violation is recorded
@@ -736,7 +732,6 @@ kubectl get policyreport -n kyverno-demo
 Clean up before you move on, so the policy and Kyverno itself don't affect later modules:
 
 ```bash
-kubectl delete clusterpolicy require-approved-registry --ignore-not-found
 kubectl delete namespace kyverno-demo --ignore-not-found
 # Remove Kyverno (its namespace, CRDs and webhooks)
 kubectl delete -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml --ignore-not-found

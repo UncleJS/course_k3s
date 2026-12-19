@@ -1,0 +1,243 @@
+# gateway-api-demo.yaml
+# Module 07 · Lesson 04 — Gateway API with the bundled Traefik
+#
+# Creates the gateway-demo namespace with two versions of a small echo app and
+# routes to them with Gateway API resources (gateway.networking.k8s.io/v1,
+# standard channel, as bundled with k3s v1.37):
+#   - Gateway demo-gateway: HTTP listener (port 8000) and HTTPS listener
+#     (port 8443) for app.gw.example.com. The ports are Traefik's entrypoint
+#     ports inside the pod; clients still use 80 and 443.
+#     cert-manager issues the HTTPS certificate from the Gateway annotation.
+#   - HTTPRoute redirect-to-https: HTTP listener, 301 to https.
+#   - HTTPRoute app: HTTPS listener with path routing (/v1, /v2), a header
+#     match (X-Canary: always -> v2) and a 90/10 weighted split on /.
+#
+# Prerequisites (lesson 04):
+#   - Traefik's kubernetesGateway provider enabled (GatewayClass "traefik")
+#   - cert-manager with Gateway API support, and the lab-ca ClusterIssuer
+#     from lesson 03
+#
+# Apply:   kubectl apply -f gateway-api-demo.yaml
+# Cleanup: kubectl delete -f gateway-api-demo.yaml --ignore-not-found
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Namespace ─────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway-demo
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+---
+# ── App v1 ────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-v1
+  namespace: gateway-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: demo
+      version: v1
+  template:
+    metadata:
+      labels:
+        app: demo
+        version: v1
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: echo
+        image: hashicorp/http-echo:1.0
+        args: ["-text=echo v1", "-listen=:5678"]
+        ports:
+        - containerPort: 5678
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 50m
+            memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-v1
+  namespace: gateway-demo
+spec:
+  selector:
+    app: demo
+    version: v1
+  ports:
+  - port: 80
+    targetPort: 5678
+---
+# ── App v2 (the canary) ───────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-v2
+  namespace: gateway-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: demo
+      version: v2
+  template:
+    metadata:
+      labels:
+        app: demo
+        version: v2
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: echo
+        image: hashicorp/http-echo:1.0
+        args: ["-text=echo v2", "-listen=:5678"]
+        ports:
+        - containerPort: 5678
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            cpu: 50m
+            memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-v2
+  namespace: gateway-demo
+spec:
+  selector:
+    app: demo
+    version: v2
+  ports:
+  - port: 80
+    targetPort: 5678
+---
+# ── Gateway ───────────────────────────────────────────────────────────────────
+# cert-manager sees the annotation and creates Certificate "app-gw-tls" for the
+# HTTPS listener's hostname, signed by the lab-ca ClusterIssuer (lesson 03).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: demo-gateway
+  namespace: gateway-demo
+  annotations:
+    cert-manager.io/cluster-issuer: lab-ca
+spec:
+  gatewayClassName: traefik
+  listeners:
+  - name: http
+    protocol: HTTP
+    port: 8000                  # Traefik "web" entrypoint (Service port 80)
+    hostname: app.gw.example.com
+    allowedRoutes:
+      namespaces:
+        from: Same
+  - name: https
+    protocol: HTTPS
+    port: 8443                  # Traefik "websecure" entrypoint (Service port 443)
+    hostname: app.gw.example.com
+    tls:
+      mode: Terminate
+      certificateRefs:
+      - kind: Secret
+        name: app-gw-tls        # created by cert-manager
+    allowedRoutes:
+      namespaces:
+        from: Same
+---
+# ── HTTP -> HTTPS redirect (HTTP listener only) ───────────────────────────────
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-to-https
+  namespace: gateway-demo
+spec:
+  parentRefs:
+  - name: demo-gateway
+    sectionName: http
+  hostnames:
+  - app.gw.example.com
+  rules:
+  - filters:
+    - type: RequestRedirect
+      requestRedirect:
+        scheme: https
+        statusCode: 301
+---
+# ── App routes (HTTPS listener only) ──────────────────────────────────────────
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app
+  namespace: gateway-demo
+spec:
+  parentRefs:
+  - name: demo-gateway
+    sectionName: https
+  hostnames:
+  - app.gw.example.com
+  rules:
+  # Path routing: pin a version by path
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /v1
+    backendRefs:
+    - name: app-v1
+      port: 80
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /v2
+    backendRefs:
+    - name: app-v2
+      port: 80
+  # Header match: testers opt in to the canary
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+      headers:
+      - name: X-Canary
+        value: always
+    backendRefs:
+    - name: app-v2
+      port: 80
+  # Everyone else: 90/10 weighted split
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: app-v1
+      port: 80
+      weight: 90
+    - name: app-v2
+      port: 80
+      weight: 10

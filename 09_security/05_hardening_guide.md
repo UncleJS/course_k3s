@@ -1038,6 +1038,7 @@ Use this checklist as a baseline before promoting a cluster to production:
 - [ ] SSH password authentication disabled
 - [ ] Root SSH login disabled
 - [ ] Unnecessary services disabled
+- [ ] SELinux enforcing on RHEL-family hosts, `k3s-selinux` installed and `selinux: true` set in k3s config
 - [ ] Firewall enabled and configured
 - [ ] OS packages up to date
 - [ ] `aide` or equivalent file integrity monitoring installed

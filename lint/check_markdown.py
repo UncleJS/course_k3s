@@ -12,7 +12,7 @@ import sys
 import unicodedata
 from urllib.parse import unquote
 
-EXCLUDE = {"AGENTS.md", "CLAUDE.md"}
+EXCLUDE = {"CLAUDE.md"}
 FENCE = re.compile(r"^\s*(```|~~~)")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")

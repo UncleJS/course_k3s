@@ -17,11 +17,11 @@
 | 00 | [Prerequisites — Linux & Containers Primer](#module-00--prerequisites) | 🟢 Beginner | 1 |
 | 01 | [Introduction to k3s](#module-01--introduction-to-k3s) | 🟢 Beginner | 3 |
 | 02 | [Installation](#module-02--installation) | 🟢 Beginner | 4 |
-| 03 | [First Steps with kubectl](#module-03--first-steps-with-kubectl) | 🟢 Beginner | 3 |
+| 03 | [First Steps with kubectl](#module-03--first-steps-with-kubectl) | 🟢 Beginner | 4 |
 | 04 | [Networking](#module-04--networking) | 🟡 Intermediate | 3 |
 | 05 | [Storage](#module-05--storage) | 🟡 Intermediate | 3 |
 | 06 | [Multi-Node Clusters](#module-06--multi-node-clusters) | 🟡 Intermediate | 4 |
-| 07 | [Ingress & TLS](#module-07--ingress--tls) | 🟡 Intermediate | 3 |
+| 07 | [Ingress & TLS](#module-07--ingress--tls) | 🟡 Intermediate | 4 |
 | 08 | [Helm](#module-08--helm) | 🟡 Intermediate | 3 |
 | 09 | [Security](#module-09--security) | 🔴 Advanced | 5 |
 | 10 | [Monitoring](#module-10--monitoring) | 🔴 Advanced | 3 |
@@ -162,7 +162,8 @@ flowchart TD
 | 01 | [kubectl Basics](03_first_steps/01_kubectl_basics.md) |
 | 02 | [Namespaces](03_first_steps/02_namespaces.md) |
 | 03 | [Pods, Deployments & Services](03_first_steps/03_pods_deployments_services.md) |
-| Labs | [first-deployment.yaml](03_first_steps/labs/first-deployment.yaml) · [first-service.yaml](03_first_steps/labs/first-service.yaml) |
+| 04 | [Workload Controllers: StatefulSets, DaemonSets, Jobs & CronJobs](03_first_steps/04_workload_controllers.md) |
+| Labs | [first-deployment.yaml](03_first_steps/labs/first-deployment.yaml) · [first-service.yaml](03_first_steps/labs/first-service.yaml) · [workloads/](03_first_steps/labs/workloads/) |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -229,7 +230,8 @@ flowchart TD
 | 01 | [Traefik Built-in](07_ingress_and_tls/01_traefik_builtin.md) |
 | 02 | [Custom Ingress Rules](07_ingress_and_tls/02_custom_ingress_rules.md) |
 | 03 | [cert-manager & Let's Encrypt](07_ingress_and_tls/03_cert_manager_lets_encrypt.md) |
-| Labs | [ingress-basic.yaml](07_ingress_and_tls/labs/ingress-basic.yaml) · [ingressroute-tls.yaml](07_ingress_and_tls/labs/ingressroute-tls.yaml) · [cert-manager-issuer.yaml](07_ingress_and_tls/labs/cert-manager-issuer.yaml) |
+| 04 | [Gateway API](07_ingress_and_tls/04_gateway_api.md) |
+| Labs | [ingress-basic.yaml](07_ingress_and_tls/labs/ingress-basic.yaml) · [ingressroute-tls.yaml](07_ingress_and_tls/labs/ingressroute-tls.yaml) · [cert-manager-issuer.yaml](07_ingress_and_tls/labs/cert-manager-issuer.yaml) · [gateway-api-demo.yaml](07_ingress_and_tls/labs/gateway-api-demo.yaml) |
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -466,7 +468,7 @@ Then:
 | Set up in | What | Used by |
 |---|---|---|
 | [Module 07, Lesson 03](07_ingress_and_tls/03_cert_manager_lets_encrypt.md) | cert-manager and the `lab-ca` ClusterIssuer | Modules 10, 16 and 19 |
-| [Module 07, Lesson 01](07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) | The one Traefik settings file, `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml` | Module 08 (Lesson 02) and Module 15 (Lesson 05) add to it |
+| [Module 07, Lesson 01](07_ingress_and_tls/01_traefik_builtin.md#traefik-configuration-in-k3s) | The one Traefik settings file, `/var/lib/rancher/k3s/server/manifests/traefik-config.yaml` | Module 07 (Lesson 04), Module 08 (Lesson 02) and Module 15 (Lesson 05) add to it |
 | [Module 09, Lesson 04](09_security/04_secrets_management.md) | The sealed-secrets controller | Module 16, Lesson 04 |
 | [Module 13, Lesson 02](13_backup_and_dr/02_velero_backup.md#create-a-demo-workload) | The `my-app` demo workload (`my-api`) | Modules 14 and 15 |
 
@@ -503,14 +505,15 @@ For maintainers: every lab file can be checked in a throwaway container, without
 | Helm chart `08_helm/labs/mychart` | `helm lint` + `helm template` (Helm 4) |
 | Compose files | structure check (no obsolete `version:` key, valid services/volumes) |
 | Markdown | TOC anchors, relative links, back-to-TOC links, no ASCII diagrams |
-| Lab manifests against a real k3s v1.37 API server | `scripts/smoke.sh` (see below) |
+| Code blocks inside the lessons (all `.md` files) | ` ```bash `/` ```sh ` blocks: `bash -n`. ` ```yaml ` blocks that start with a manifest: `yamllint` + `kubeconform` (fragments, `<placeholder>` blocks, `{{ }}` templates and blocks marked `# lint: skip` are skipped) |
+| Lab manifests against a real k3s v1.37 API server | `scripts/smoke.sh` (see below); lint and smoke cover `labs/` folders at any depth, including Kustomize bases and overlays |
 
 | Script | Does |
 |---|---|
 | `scripts/install.sh` | Checks rootless Podman and the systemd user session, builds the lint image, pulls `rancher/k3s:v1.37.3-k3s1`, installs the Quadlet units into `~/.config/containers/systemd/`, reloads systemd and checks that it can load every unit |
 | `scripts/build.sh` | Rebuilds the lint image (`localhost/course-k3s-lint`) from the current checkout. Ctrl-C stops the build and removes its buildah working containers |
 | `scripts/start.sh` | Rebuilds the image, then runs the lint job once and prints its report; exits non-zero on any failure. `--no-build` skips the rebuild |
-| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would (a lab folder with a `kustomization.yaml` as one `kubectl apply -k` unit) and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
+| `scripts/smoke.sh` | Starts a fresh, throwaway k3s control plane, installs the CRDs the labs use (pinned to the course's versions), then `kubectl apply`s every lab manifest the way a student would (a lab folder with a `kustomization.yaml`, overlays included, as one `kubectl apply -k` unit; nested manifests that no kustomization lists, such as `taskr/base/ingressroute.yaml`, on their own) and deletes it again. Prints PASS/WARN/FAIL per file; `--keep` leaves the cluster running |
 | `scripts/stop.sh` | Stops the lint unit and the smoke-test cluster if they are running |
 | `scripts/restart.sh` | `stop.sh` then `start.sh` (passes `--no-build` on) |
 | `scripts/uninstall.sh` | Removes the containers (including buildah working containers left by an interrupted build), pods, networks and secrets of the repo, the lint image and its build cache, and the pulled base and k3s images if nothing else uses them. `--purge` also deletes the cache and smoke-cluster volumes, `--remove-quadlets` also removes the units. Exits non-zero if anything remains that it does not report as kept |

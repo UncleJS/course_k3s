@@ -339,7 +339,7 @@ disable:
 
 > **ingress-nginx is retired.** The `kubernetes/ingress-nginx` project was archived in 2026 and gets no further releases or security fixes. Do not install it on a new cluster. This lesson used to show it as the replacement; it no longer does.
 
-In most cases you do not need to replace Traefik at all. If you want the newer **Gateway API** (`Gateway`, `HTTPRoute`) instead of `Ingress`, the bundled Traefik can serve it. Install the Gateway API CRDs first (see the [Gateway API docs](https://gateway-api.sigs.k8s.io/guides/)), then enable the provider. Add the `providers:` lines below to the **same** `traefik-config.yaml` from [Traefik Configuration in k3s](#traefik-configuration-in-k3s), next to the settings already there; the snippet shows only the new key:
+In most cases you do not need to replace Traefik at all. If you want the newer **Gateway API** (`Gateway`, `HTTPRoute`) instead of `Ingress`, the bundled Traefik can serve it. k3s already ships the standard Gateway API CRDs, so you only enable the provider; [Lesson 04](04_gateway_api.md) does this step by step and builds routes, TLS and a canary split on it. Add the `providers:` lines below to the **same** `traefik-config.yaml` from [Traefik Configuration in k3s](#traefik-configuration-in-k3s), next to the settings already there; the snippet shows only the new key:
 
 ```yaml
 # /var/lib/rancher/k3s/server/manifests/traefik-config.yaml

@@ -124,7 +124,18 @@ rate(node_network_transmit_bytes_total{device!="lo"}[5m])
 # Etcd leader exists (embedded etcd only; k3s does not expose etcd metrics to
 # Prometheus by default, enable it with the etcd-expose-metrics server option)
 etcd_server_has_leader == 1
+
+# Control-plane targets up (needs Module 10's control-plane overlay)
+up{job=~"kube-controller-manager|kube-scheduler|kube-etcd"}
+
+# etcd database fill level vs quota (alert well before 1.0: etcd stops writes)
+etcd_mvcc_db_total_size_in_bytes / etcd_server_quota_backend_bytes
+
+# Days until each k3s certificate expires (renewed at k3s start below 120 days)
+min by (subject, usage) (k3s_certificate_expiration_seconds) / 86400
 ```
+
+k3s keeps the controller manager (10257), scheduler (10259) and etcd metrics (2381) on `127.0.0.1`. To scrape them, see [Monitoring the k3s control plane](../10_monitoring/01_prometheus_stack.md#monitoring-the-k3s-control-plane).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

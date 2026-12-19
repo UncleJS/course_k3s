@@ -1005,11 +1005,13 @@ kubectl delete pod debug-copy
 ```bash
 NODE=${NODE:-$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')}   # or set NODE yourself
 
-# Create a privileged debug pod on a specific node
-# This mounts the host filesystem at /host
+# Create a debug pod on a specific node. The node's filesystem is mounted at /host.
+# --profile=sysadmin makes it privileged; without a profile the pod is not, and
+# chroot /host + journalctl fail (for example under SELinux enforcing).
 kubectl debug node/"${NODE}" \
   -it \
-  --image=ubuntu:26.04
+  --image=ubuntu:26.04 \
+  --profile=sysadmin
 
 # Type these inside the debug pod (the node's filesystem is at /host), then exit:
 #   chroot /host

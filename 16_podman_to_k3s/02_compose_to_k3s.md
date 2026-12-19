@@ -33,6 +33,7 @@
   - [Production overlay (`overlays/prod/kustomization.yaml`)](#production-overlay-overlaysprodkustomizationyaml)
   - [Deploy to any environment](#deploy-to-any-environment)
 - [Using Kompose for Automated Translation](#using-kompose-for-automated-translation)
+- [Podman's Own First Draft: `podman kube generate`](#podmans-own-first-draft-podman-kube-generate)
 - [Complete Before and After Example](#complete-before-and-after-example)
 - [Common Pitfalls](#common-pitfalls)
 - [Further Reading](#further-reading)
@@ -1001,6 +1002,25 @@ Use kompose as a **first draft only** — review and improve every file it gener
 
 ---
 
+## Podman's Own First Draft: `podman kube generate`
+
+If the app already runs under Podman as a pod (or as containers), Podman can write the Kubernetes YAML itself, with no Compose file needed. It is an alternative first draft to kompose:
+
+```bash
+( POD="${POD:-REPLACE_ME}"   # name of a running Podman pod (see `podman pod ls`)
+  [ "$POD" != REPLACE_ME ] || { echo "Skipped: set POD to a Podman pod name"; exit 0; }
+
+  # A Deployment (not a bare Pod) plus a Service for the published ports
+  podman kube generate --type deployment --service "$POD" -f "${POD}.yaml"
+  echo "Review ${POD}.yaml before applying it" )
+```
+
+What it gives you: the containers, images, env vars, published ports (as a Service) and mounts of the live pod. What it does **not** do: it knows nothing about Ingress, PVC sizing or `storageClassName` (volumes come out as `hostPath` or a bare claim), it keeps values from the running containers (including plain-text secrets in `env`), and it adds no probes, resource limits or `imagePullSecrets`. Treat it like kompose output: review every file and apply the same fixes before `kubectl apply`.
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
 ## Complete Before and After Example
 
 See the lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) for the complete production-ready Kubernetes translation of the Taskr app, including:
@@ -1110,10 +1130,8 @@ kubectl exec -n taskr deploy/web -- nslookup postgres
 kubectl exec -n taskr deploy/web -- nslookup redis
 
 # ── Part 5: Kustomize multi-environment ───────────────────────────────────
-# Create a minimal kustomize layout
-mkdir -p /tmp/kustomize-demo/base /tmp/kustomize-demo/overlays/dev
-
-kubectl kustomize labs/ 2>/dev/null || echo "No kustomization.yaml in labs/ — see lesson for full example"
+# Render the staging overlay (it builds on labs/taskr/base via ../../base)
+kubectl kustomize labs/taskr/overlays/staging
 
 # ── Part 6: Test RollingUpdate ────────────────────────────────────────────
 # Watch the rollout in real time (open a second terminal)

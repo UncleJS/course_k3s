@@ -342,7 +342,7 @@ If you want to keep data even after PVC deletion, you have two options:
 > For other changes (such as per-node paths), disable the packaged copy (`disable: local-storage`, or create an empty `local-storage.yaml.skip` file next to it) and deploy your own edited copy of the manifest. The command below shows the current config; an edit made with `kubectl edit` does not survive a restart on its own.
 
 ```bash
-# Show the current config (to change it: kubectl edit configmap local-path-config -n kube-system)
+# Show the current config. To change it, use the restart-safe methods in "Change the default storage path" above (a kubectl edit is reverted on restart)
 kubectl get configmap local-path-config -n kube-system -o jsonpath='{.data.config\.json}'; echo
 ```
 

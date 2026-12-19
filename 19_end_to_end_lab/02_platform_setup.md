@@ -80,7 +80,8 @@ sudo grep -rs disable-network-policy /etc/rancher/k3s/config.yaml /etc/rancher/k
 ## Step 2 — Install cert-manager
 
 ```bash
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
+kubectl get deploy -n cert-manager cert-manager >/dev/null 2>&1 && echo "cert-manager already installed, skipping" || \
+  kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml
 
 # Wait for the three deployments, the webhook especially
 kubectl -n cert-manager rollout status deploy/cert-manager --timeout=180s

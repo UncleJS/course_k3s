@@ -337,7 +337,11 @@ sudo tar -C /usr/local/bin -xzf /tmp/cilium-linux-amd64.tar.gz
 export KUBECONFIG=~/.kube/config
 NODE_IP=$(hostname -I | awk '{print $1}')
 echo "Using NODE_IP=$NODE_IP"
-cilium install --version v1.20.5 --set k8sServiceHost="$NODE_IP" --set k8sServicePort=6443
+#    clusterPoolIPv4PodCIDRList must match k3s's cluster-cidr (default 10.42.0.0/16).
+cilium install --version v1.20.5 \
+  --set ipam.operator.clusterPoolIPv4PodCIDRList=10.42.0.0/16 \
+  --set kubeProxyReplacement=true \
+  --set k8sServiceHost="$NODE_IP" --set k8sServicePort=6443
 
 # 4. Verify (waits until Cilium is ready)
 cilium status --wait

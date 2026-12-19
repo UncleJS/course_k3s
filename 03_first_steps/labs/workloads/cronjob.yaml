@@ -1,0 +1,48 @@
+# Module 03 · Lesson 04: CronJob that runs daily at 03:00 UTC. Trigger it by hand in the lab.
+# No namespace is set: apply with -n workloads-lab.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: report
+  labels:
+    app: report
+spec:
+  schedule: "0 3 * * *"
+  timeZone: "Etc/UTC"              # IANA name, e.g. "Europe/Berlin"; without it the controller's zone is used
+  concurrencyPolicy: Forbid        # skip a run while the previous one is still going
+  startingDeadlineSeconds: 300     # a run missed by more than 5 minutes is skipped
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 60
+      template:
+        metadata:
+          labels:
+            app: report
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: report
+              image: busybox:1.38
+              command: ["sh", "-c", "echo \"report run at $(date -u '+%Y-%m-%d %H:%M:%S') UTC\""]
+              resources:
+                requests:
+                  cpu: "10m"
+                  memory: "16Mi"
+                limits:
+                  cpu: "100m"
+                  memory: "32Mi"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]

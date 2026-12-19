@@ -610,6 +610,7 @@ rm -f lab-ca.crt
 - [cert-manager Documentation](https://cert-manager.io/docs/)
 - [cert-manager — ACME / Let's Encrypt Issuers](https://cert-manager.io/docs/configuration/acme/)
 - [Let's Encrypt — Rate Limits](https://letsencrypt.org/docs/rate-limits/)
+- Next: [Gateway API](04_gateway_api.md)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

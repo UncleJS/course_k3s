@@ -12,12 +12,11 @@ This file tracks planned additions and improvements to the course.
 
 ## Roadmap
 
-- Add a dedicated module on k3s + MetalLB (bare-metal LoadBalancer patterns)
-- Add a module on cluster upgrades at scale (System Upgrade Controller deep dive)
-- Expand storage: Longhorn backups to S3-compatible storage such as SeaweedFS (MinIO's community repo is archived), restore drills, and failure modes
-- Expand security: PSA profiles, Kyverno/OPA Gatekeeper policy examples, and audit log analysis
-- Add an "operations" module: capacity planning, SLOs, runbooks, and on-call checklists
-- More end-to-end labs in the style of [Module 19](19_end_to_end_lab/01_lab_overview.md): a stateful app (database + backups with Velero), and a multi-node variant with node drain under load
+- More end-to-end labs in the style of [Module 19](19_end_to_end_lab/01_lab_overview.md): a stateful app (StatefulSet database, CronJob backups, Velero restore drill), and a multi-node variant with node drain under load and a PodDisruptionBudget
+- Storage failure modes: Longhorn restore drills from the S3 backup target, replica rebuilds, and node loss (the S3 backup target itself is covered in [05/03](05_storage/03_longhorn_setup.md))
+- Security: audit log analysis and a small library of Kyverno policies beyond Pod Security (PSA profiles are covered in [09/03](09_security/03_pod_security_standards.md))
+- An "operations" module: SLOs, capacity planning, runbooks and on-call checklists, reusing the runbook template from [13/03](13_backup_and_dr/03_cluster_restore.md) and the control-plane alerts from [10/03](10_monitoring/03_alerting.md)
+- Upgrades at scale: rollout strategies for many clusters with the System Upgrade Controller and Fleet (single-cluster Plans are covered in [14/01](14_maintenance/01_upgrading_k3s.md))
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 

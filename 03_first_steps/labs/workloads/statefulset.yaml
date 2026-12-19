@@ -1,0 +1,94 @@
+# Module 03 · Lesson 04: StatefulSet with a headless Service and one local-path PVC per pod.
+# No namespace is set: apply with -n workloads-lab.
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels:
+    app: web
+spec:
+  clusterIP: None            # headless: DNS returns pod IPs, one record per pod
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: web
+  labels:
+    app: web
+spec:
+  serviceName: web           # the headless Service above: gives web-0.web, web-1.web, ...
+  replicas: 3
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app: web
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      partition: 0
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain      # keep data-web-N when the StatefulSet is deleted
+    whenScaled: Retain       # keep data-web-N when replicas go down
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: busybox:1.38
+          command:
+            - sh
+            - -c
+            - |
+              # The first start of this ordinal writes /data/created; later starts keep it.
+              [ -f /data/created ] || date -u '+%Y-%m-%d %H:%M:%S' > /data/created
+              printf 'pod=%s created=%s\n' "$(hostname)" "$(cat /data/created)" > /data/index.html
+              exec httpd -f -p 8080 -h /data
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "100m"
+              memory: "32Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data           # PVCs are named data-web-0, data-web-1, ...
+        labels:
+          app: web
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 64Mi

@@ -20,7 +20,7 @@
 # Usage:
 #   sudo ./etcd-snapshot.sh --snapshot
 #   sudo ./etcd-snapshot.sh --list
-#   sudo ./etcd-snapshot.sh --restore --revision etcd-snapshot-2026-03-01-060000-server1-1772344800
+#   sudo ./etcd-snapshot.sh --restore --revision etcd-snapshot-server1-1772344800
 #   ./etcd-snapshot.sh --schedule
 # =============================================================================
 

@@ -91,7 +91,7 @@ The Podman/Buildah equivalent of a `Dockerfile`. Uses the same syntax and is ful
 A Kubernetes plugin API that allows kubelet to use different container runtimes (containerd, CRI-O, or Docker through the `cri-dockerd` adapter, since Docker itself does not implement CRI) without modification. k3s uses containerd via CRI.
 
 **CronJob**
-A Kubernetes workload object that creates Jobs on a schedule (using cron syntax). Used for periodic tasks such as backups, database cleanup, and report generation. See [Module 13 – Backup and DR](13_backup_and_dr/).
+A Kubernetes workload object that creates Jobs on a schedule (using cron syntax). Used for periodic tasks such as backups, database cleanup, and report generation. See [Module 03 – Workload Controllers](03_first_steps/04_workload_controllers.md) and [Module 13 – Backup and DR](13_backup_and_dr/).
 
 **CSI (Container Storage Interface)**
 A specification that allows storage vendors to write plugins that work with any Kubernetes distribution. k3s ships with the *local-path-provisioner* (a dynamic provisioner, not a CSI driver) as its default StorageClass. *Longhorn* is a popular distributed CSI driver. See [Module 05 – Storage](05_storage/).
@@ -110,7 +110,7 @@ A Kubernetes extension mechanism that allows users to define new API types (cust
 ## D
 
 **DaemonSet**
-A Kubernetes workload object that ensures one pod runs on every (or a subset of) node(s) in the cluster. Used for node-level agents such as log collectors, monitoring exporters, and CNI plugins.
+A Kubernetes workload object that ensures one pod runs on every (or a subset of) node(s) in the cluster. Used for node-level agents such as log collectors, monitoring exporters, and CNI plugins. See [Module 03 – Workload Controllers](03_first_steps/04_workload_controllers.md).
 
 **Deployment**
 The most common Kubernetes workload object. Manages a set of identical, stateless pods with rolling updates, rollback capability, and desired-replica enforcement via a *ReplicaSet*. See [Module 03 – First Steps](03_first_steps/).
@@ -148,6 +148,15 @@ A GitOps engine from Rancher designed for multi-cluster continuous delivery. Fle
 
 ## G
 
+**Gateway API**
+The successor to `Ingress` for routing traffic into a cluster: a set of role-oriented resources (*GatewayClass*, *Gateway*, *HTTPRoute*, *ReferenceGrant*). k3s ships the standard CRDs and the bundled Traefik can serve them. See [Module 07 – Gateway API](07_ingress_and_tls/04_gateway_api.md).
+
+**Gateway**
+A Gateway API object that asks a controller for a load-balancer entry point: its listeners set the ports, protocols, hostnames and TLS certificates, and which namespaces may attach routes. See [Module 07 – Gateway API](07_ingress_and_tls/04_gateway_api.md).
+
+**GatewayClass**
+A cluster-scoped Gateway API object naming the controller that implements Gateways (on k3s: `traefik`). See [Module 07 – Gateway API](07_ingress_and_tls/04_gateway_api.md).
+
 **Grafana**
 An open-source dashboarding and visualisation platform. In k3s monitoring stacks, Grafana is deployed alongside Prometheus to render metrics as graphs and dashboards. See [Module 10 – Monitoring](10_monitoring/).
 
@@ -169,6 +178,9 @@ A k3s CRD for supplying override `values.yaml` content to a `HelmChart` object. 
 
 **HorizontalPodAutoscaler (HPA)**
 A Kubernetes controller that automatically scales the number of pod replicas in a Deployment or StatefulSet based on CPU utilisation, memory, or custom metrics. See [Module 10 – Monitoring](10_monitoring/).
+
+**HTTPRoute**
+A Gateway API object that attaches to a *Gateway* and routes HTTP requests by host, path or header to Services, with optional weights (canary), redirects and header changes. See [Module 07 – Gateway API](07_ingress_and_tls/04_gateway_api.md).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -194,7 +206,7 @@ A Traefik-specific CRD that extends standard Kubernetes Ingress with additional 
 ## J
 
 **Job**
-A Kubernetes workload object that runs one or more pods to completion (rather than indefinitely). Used for batch processing, database migrations, and one-off tasks. Contrast with *Deployment*; see also *CronJob*.
+A Kubernetes workload object that runs one or more pods to completion (rather than indefinitely). Used for batch processing, database migrations, and one-off tasks. Contrast with *Deployment*; see also *CronJob*. See [Module 03 – Workload Controllers](03_first_steps/04_workload_controllers.md).
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](README.md)
 
@@ -329,6 +341,9 @@ A multi-cluster Kubernetes management platform (Rancher Manager) providing a cen
 **RBAC (Role-Based Access Control)**
 A Kubernetes authorisation mechanism that controls which users and service accounts can perform which operations on which resources. Defined with `Role`, `ClusterRole`, `RoleBinding`, and `ClusterRoleBinding` objects. See [Module 09 – Security](09_security/).
 
+**ReferenceGrant**
+A Gateway API object, created in the target namespace, that allows routes or Gateways in another namespace to reference its Services or Secrets. See [Module 07 – Gateway API](07_ingress_and_tls/04_gateway_api.md).
+
 **ReplicaSet**
 A Kubernetes controller that maintains a specified number of identical pod replicas. Normally managed by a *Deployment* rather than created directly. See [Module 03 – First Steps](03_first_steps/).
 
@@ -367,7 +382,7 @@ A Prometheus Operator custom resource that tells Prometheus which Services to sc
 A lightweight embedded relational database. k3s uses SQLite as its default backing store (replacing etcd) for single-node and small-cluster deployments. For HA multi-node setups, k3s supports embedded etcd or external databases (MySQL, PostgreSQL). See [Module 06 – Multi-Node Clusters](06_multi_node_cluster/).
 
 **StatefulSet**
-A Kubernetes workload object for stateful applications (databases, message queues). Provides stable pod names (`pod-0`, `pod-1`), stable network identities, and ordered rolling updates. Contrast with *Deployment*. See [Module 05 – Storage](05_storage/) and [Module 16 – Migration Walkthrough](16_podman_to_k3s/04_migration_walkthrough.md).
+A Kubernetes workload object for stateful applications (databases, message queues). Provides stable pod names (`pod-0`, `pod-1`), stable network identities, and ordered rolling updates. Contrast with *Deployment*. See [Module 03 – Workload Controllers](03_first_steps/04_workload_controllers.md), [Module 05 – Storage](05_storage/) and [Module 16 – Migration Walkthrough](16_podman_to_k3s/04_migration_walkthrough.md).
 
 **StorageClass**
 A Kubernetes object that defines a "class" of storage with a specific provisioner and parameters. Pods claim storage by referencing a StorageClass in their PVC. k3s ships with `local-path` as the default StorageClass. See [Module 05 – Storage](05_storage/).

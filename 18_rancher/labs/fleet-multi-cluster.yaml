@@ -59,7 +59,7 @@ spec:
 # Production-specific values come from fleet.yaml targetCustomizations.
 #
 # The Fleet controller will:
-#   1. Poll the Git repo every 15s for changes on the 'main' branch
+#   1. Poll the Git repo every 15s for changes on the 'master' branch
 #   2. Render the bundle found at the path below (Helm values come from fleet.yaml in the repo)
 #   3. Create one BundleDeployment per matching cluster
 #   4. fleet-agent on each cluster applies the rendered manifests

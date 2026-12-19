@@ -31,10 +31,11 @@
 defaultRules:
   create: true
   rules:
-    # Disable components that are not applicable to k3s
-    etcd: false                   # single-server k3s has no etcd (SQLite/kine); HA etcd uses non-standard certs
-    kubeControllerManager: false  # not exposed on the standard port in k3s
-    kubeSchedulerAlerting: false  # not exposed on the standard port in k3s
+    # Off by default on k3s; labs/control-plane-prometheus-values.yaml turns them
+    # back on (01_prometheus_stack.md, Monitoring the k3s control plane)
+    etcd: false                   # SQLite (kine) by default; embedded etcd needs etcd-expose-metrics
+    kubeControllerManager: false  # k3s binds it to 127.0.0.1 only
+    kubeSchedulerAlerting: false  # k3s binds it to 127.0.0.1 only
     kubeSchedulerRecording: false
     kubeProxy: false              # k3s uses kube-proxy differently
   disabled:
@@ -276,17 +277,19 @@ kube-state-metrics:
 # DISABLED COMPONENTS (k3s-specific)
 # ==============================================================================
 
-# Single-server k3s uses SQLite (kine), so there is no etcd to scrape; HA k3s uses
-# embedded etcd with self-signed certs at a non-standard path. Enabling this causes
-# persistent scrape errors either way.
+# Single-server k3s uses SQLite (kine), so there is no etcd to scrape. Embedded
+# etcd serves metrics on 127.0.0.1:2381 only, until the etcd-expose-metrics
+# server option is set; labs/control-plane-prometheus-values.yaml covers that.
 kubeEtcd:
   enabled: false
 
-# k3s does not expose the controller-manager metrics endpoint by default
+# k3s binds the controller-manager metrics (10257) to 127.0.0.1 by default;
+# see labs/control-plane-prometheus-values.yaml to scrape it
 kubeControllerManager:
   enabled: false
 
-# k3s does not expose the scheduler metrics endpoint by default
+# k3s binds the scheduler metrics (10259) to 127.0.0.1 by default;
+# see labs/control-plane-prometheus-values.yaml to scrape it
 kubeScheduler:
   enabled: false
 

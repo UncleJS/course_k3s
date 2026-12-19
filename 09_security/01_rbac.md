@@ -20,6 +20,10 @@
   - [CI/CD Deployer](#cicd-deployer)
   - [Namespace Admin](#namespace-admin)
 - [kubectl auth can-i](#kubectl-auth-can-i)
+- [Giving people access](#giving-people-access)
+  - [Client certificates through the CSR API](#client-certificates-through-the-csr-api)
+  - [OIDC single sign-on](#oidc-single-sign-on)
+  - [ServiceAccount tokens for automation](#serviceaccount-tokens-for-automation)
 - [Auditing Permissions](#auditing-permissions)
   - [rakkess — access matrix](#rakkess--access-matrix)
   - [rbac-lookup](#rbac-lookup)
@@ -263,7 +267,7 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ```
 
-> **User identity in k3s:** k3s uses client certificate authentication. The `CN` field of the certificate becomes the username; `O` fields become group memberships.
+> **User identity in k3s:** Kubernetes has no user objects. A user is whatever name an authenticator hands to RBAC: with a client certificate, the `CN` field becomes the username and each `O` field a group. [Giving people access](#giving-people-access) shows how alice gets such a certificate, and the alternatives.
 
 ### CI/CD Deployer
 
@@ -351,6 +355,221 @@ kubectl auth can-i --list \
   --as system:serviceaccount:production:ci-bot \
   -n production
 ```
+
+[↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
+
+---
+
+## Giving people access
+
+RBAC only decides what a name may do. Something else has to prove that a request comes from `alice`: the **authenticator**. The admin kubeconfig k3s writes to `/etc/rancher/k3s/k3s.yaml` is a `cluster-admin` client certificate. Never hand it out: everyone who has a copy is the same all-powerful user, and you cannot take it back from one of them.
+
+| Method | Use it for | Revoking one person |
+|---|---|---|
+| Client certificate (CSR API) | Small teams, break-glass access, no IdP available | Not possible: delete their bindings and let the cert expire |
+| OIDC (your IdP) | Teams with an identity provider (Keycloak, Entra ID, Google, Dex) | Disable the account in the IdP; its current token lasts until it expires (usually minutes) |
+| ServiceAccount token | CI jobs, scripts, other automation | Delete the ServiceAccount, or wait for the token to expire |
+
+### Client certificates through the CSR API
+
+The `kubernetes.io/kube-apiserver-client` signer in the controller manager signs client certificates with the cluster's client CA. On k3s that CA is `/var/lib/rancher/k3s/server/tls/client-ca.crt`, with its key `client-ca.key` next to it. Whoever holds that key can mint a certificate for any user or group, `system:masters` included, so it never leaves the server nodes. Through the CSR API you never touch it: you submit a request, an admin approves it, and the controller manager signs it.
+
+The block below runs on the server node as your admin user. It creates a key and a request for `alice` in the group `dev-team`, gets it signed for 24 hours, builds a kubeconfig for alice and tests it in a throwaway `access-demo` namespace. The files go to `~/access-demo`.
+
+```bash
+mkdir -p ~/access-demo && cd ~/access-demo
+
+# 1. alice's key and certificate request: CN = username, O = group (one O per group).
+#    In real use alice runs this on her own machine and sends you only alice.csr,
+#    so her private key never leaves it.
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout alice.key -out alice.csr -subj "/CN=alice/O=dev-team"
+chmod 600 alice.key
+
+# 2. Submit it. expirationSeconds asks for a 24 h certificate (minimum 600;
+#    the signer caps it at its own maximum, 1 year by default).
+kubectl delete csr alice-access-demo --ignore-not-found
+cat > alice-csr.yaml <<EOF
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: alice-access-demo
+spec:
+  request: $(base64 -w0 < alice.csr)
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: ["client auth"]
+EOF
+kubectl apply -f alice-csr.yaml
+
+# 3. Check what you are about to sign, then approve it. Never approve a request
+#    whose subject contains O=system:masters: that group bypasses RBAC.
+kubectl get csr alice-access-demo -o jsonpath='{.spec.request}' | base64 -d \
+  | openssl req -noout -subject
+kubectl certificate approve alice-access-demo
+
+# 4. Wait (up to 60 s) for the signed certificate and save it
+for i in $(seq 30); do
+  [ -n "$(kubectl get csr alice-access-demo -o jsonpath='{.status.certificate}')" ] && break
+  sleep 2
+done
+kubectl get csr alice-access-demo -o jsonpath='{.status.certificate}' | base64 -d > alice.crt
+openssl x509 -in alice.crt -noout -subject -enddate
+
+# 5. Build alice's kubeconfig. The cluster CA and the server URL come from your
+#    admin kubeconfig. k3s.yaml points at https://127.0.0.1:6443: before you hand
+#    the file to someone, set SERVER to an address or name that is in the API
+#    server certificate (the node IP, or a tls-san name).
+SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+kubectl config view --raw --minify \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > cluster-ca.crt
+KCFG=~/access-demo/alice.kubeconfig
+rm -f "$KCFG"
+kubectl --kubeconfig "$KCFG" config set-cluster k3s --server "$SERVER" \
+  --certificate-authority cluster-ca.crt --embed-certs=true
+kubectl --kubeconfig "$KCFG" config set-credentials alice \
+  --client-certificate alice.crt --client-key alice.key --embed-certs=true
+kubectl --kubeconfig "$KCFG" config set-context alice@k3s \
+  --cluster k3s --user alice --namespace access-demo
+kubectl --kubeconfig "$KCFG" config use-context alice@k3s
+chmod 600 "$KCFG"
+
+# 6. Who does the API server think alice is?  -> alice, groups dev-team, system:authenticated
+kubectl --kubeconfig "$KCFG" auth whoami
+
+# 7. Authenticated is not authorized: no binding yet               -> no
+kubectl create namespace access-demo --dry-run=client -o yaml | kubectl apply -f -
+kubectl --kubeconfig "$KCFG" auth can-i list pods
+
+# 8. Bind the built-in view ClusterRole to the USER alice in access-demo
+kubectl create rolebinding alice-view -n access-demo \
+  --clusterrole=view --user=alice --dry-run=client -o yaml | kubectl apply -f -
+kubectl --kubeconfig "$KCFG" auth can-i list pods                  # -> yes
+kubectl --kubeconfig "$KCFG" auth can-i create deployments         # -> no
+kubectl --kubeconfig "$KCFG" auth can-i list pods -n default       # -> no
+
+# 9. Remove access: delete the binding. The certificate stays valid, but it
+#    now grants nothing.                                             -> no
+kubectl delete rolebinding alice-view -n access-demo
+kubectl --kubeconfig "$KCFG" auth can-i list pods
+```
+
+> **Client certificates cannot be revoked.** Kubernetes has no revocation list: a signed certificate is accepted until it expires. The only way to invalidate *all* of them early is to rotate the client CA (`k3s certificate rotate-ca`), which also replaces every component's certificate and means a planned, cluster-wide change. So:
+> - **Keep them short-lived** (`expirationSeconds` of hours or days, not the 1-year default) and re-issue them when they run out.
+> - **Removing someone = deleting their bindings.** That works for bindings to the *user* (`--user=alice`).
+> - **Be careful with group bindings.** The `O=dev-team` in alice's certificate stays there until it expires. If you bind `dev-team` to a role and alice leaves the team, there is nothing to delete that affects only her: you can remove the group binding for everyone, or wait for her certificate to expire. Bind certificate users by name, and use groups from an IdP (OIDC) where membership changes take effect at the next login.
+
+Clean up:
+
+```bash
+kubectl delete namespace access-demo --ignore-not-found
+kubectl delete csr alice-access-demo --ignore-not-found
+cd ~ && rm -rf ~/access-demo
+```
+
+### OIDC single sign-on
+
+For more than a handful of people, let your identity provider authenticate them. The user logs in through the browser, the IdP issues a short-lived signed ID token (a JWT), `kubectl` sends it as a bearer token, and the API server checks its signature against the IdP's published keys. The username and groups come from claims in the token, so leaving the company or a team is handled in the IdP, not in the cluster.
+
+**Explanation only:** this needs an IdP with a client registered for the cluster (for example Keycloak or Dex), which the course does not install. The issuer must serve HTTPS with a certificate the API server trusts.
+
+Kubernetes has two ways to configure this. Since Kubernetes 1.34 the **structured authentication configuration** file is GA, and it is the one to use: it supports several issuers, CEL validation rules, and the API server reloads it when the file changes, with no restart. The older `--oidc-issuer-url`, `--oidc-client-id`, `--oidc-username-claim`, `--oidc-groups-claim`, `--oidc-username-prefix` and `--oidc-groups-prefix` flags still work for a single issuer, but you cannot combine the two: with both set, the API server exits at startup.
+
+The authentication config file on every server node, for example `/etc/rancher/k3s/authentication-config.yaml`:
+
+```yaml
+apiVersion: apiserver.config.k8s.io/v1
+kind: AuthenticationConfiguration
+jwt:
+  - issuer:
+      url: https://idp.example.com/realms/k3s   # must match the token's "iss" exactly
+      audiences:
+        - k3s-cluster                           # the client ID registered in the IdP
+      # certificateAuthority: |                 # only if the IdP uses a private CA
+      #   -----BEGIN CERTIFICATE-----
+    claimMappings:
+      username:
+        claim: email
+        prefix: "oidc:"     # users become oidc:alice@example.com
+      groups:
+        claim: groups
+        prefix: "oidc:"     # groups become oidc:platform-team
+```
+
+The prefixes keep IdP identities apart from certificate users and built-in names: an IdP group called `system:masters` becomes the harmless `oidc:system:masters`. With `claim: email` the API server also rejects tokens whose `email_verified` claim is `false`.
+
+Point the k3s API server at it with a drop-in, as other lessons do (`+` appends to any `kube-apiserver-arg` list you already have), then restart k3s on each server node:
+
+```yaml
+# /etc/rancher/k3s/config.yaml.d/50-oidc.yaml
+kube-apiserver-arg+:
+  - "authentication-config=/etc/rancher/k3s/authentication-config.yaml"
+```
+
+Grant access to IdP groups, never to individual IdP users, so that access follows group membership:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oidc-platform-team-view
+subjects:
+  - kind: Group
+    name: "oidc:platform-team"       # prefix + the IdP group name
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: view
+  apiGroup: rbac.authorization.k8s.io
+```
+
+On the client side, `kubectl` gets the token through a credential plugin. The common one is [kubelogin](https://github.com/int128/kubelogin) (`kubectl oidc-login`): it opens the browser for the login, caches the token and refreshes it. The user's kubeconfig then has no secret in it at all:
+
+```yaml
+users:
+  - name: oidc
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1
+        command: kubectl
+        args:
+          - oidc-login
+          - get-token
+          - --oidc-issuer-url=https://idp.example.com/realms/k3s
+          - --oidc-client-id=k3s-cluster
+        interactiveMode: IfAvailable
+```
+
+### ServiceAccount tokens for automation
+
+Automation should not use a person's identity. Give each job its own ServiceAccount, bind only what it needs (see [CI/CD Deployer](#cicd-deployer)), and give it a **short-lived token** from the TokenRequest API:
+
+```bash
+# Demo SA in the access-demo namespace
+kubectl create namespace access-demo --dry-run=client -o yaml | kubectl apply -f -
+kubectl create serviceaccount ci-bot -n access-demo --dry-run=client -o yaml | kubectl apply -f -
+
+# A token valid for 1 hour (the API server may shorten long durations)
+TOKEN=$(kubectl create token ci-bot -n access-demo --duration=1h)
+
+# Use it without your admin kubeconfig: that one holds a client certificate,
+# which the API server would check first, so you would still be admin.
+# -> system:serviceaccount:access-demo:ci-bot
+SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+CA_FILE=$(mktemp)
+kubectl config view --raw --minify \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$CA_FILE"
+kubectl --kubeconfig /dev/null --server "$SERVER" --certificate-authority "$CA_FILE" \
+  --token "$TOKEN" auth whoami
+
+# Clean up
+rm -f "$CA_FILE"; unset TOKEN CA_FILE
+kubectl delete namespace access-demo
+```
+
+Avoid the old pattern of a `kubernetes.io/service-account-token` Secret. Kubernetes stopped creating them automatically in 1.24, but you can still create one by hand, and that token **never expires**: anyone who copies it from a CI variable or a backup keeps access until someone deletes the Secret. Tokens from `kubectl create token` expire on their own. Pods need neither: the kubelet mounts a short-lived, auto-rotated token for the pod's ServiceAccount. For CI that runs outside the cluster, request a fresh token per pipeline run, or use your CI system's OIDC workload identity with the structured authentication configuration above.
+
+Neither kind can be revoked one by one. To cut off a ServiceAccount immediately, delete its RoleBindings, or delete and recreate the ServiceAccount: that invalidates every token issued for it.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -522,6 +741,9 @@ See [`labs/rbac-role.yaml`](labs/rbac-role.yaml) for the full manifest.
 
 - [Kubernetes — RBAC Authorization](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
 - [Kubernetes — Authorization Overview](https://kubernetes.io/docs/reference/access-authn-authz/authorization/)
+- [Kubernetes — Authenticating (X.509, OIDC, structured authentication configuration)](https://kubernetes.io/docs/reference/access-authn-authz/authentication/)
+- [Kubernetes — Issue a certificate for an API client with a CSR](https://kubernetes.io/docs/tasks/tls/certificate-issue-client-csr/)
+- [k3s — certificate management](https://docs.k3s.io/cli/certificate)
 - [Security Cheatsheet](../cheatsheets/security-cheatsheet.md)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)

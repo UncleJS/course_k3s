@@ -269,6 +269,12 @@ join_agent() {
     agent_args+=(--node-name "${NODE_NAME}")
   fi
 
+  # On an SELinux host, ask k3s to use the k3s-selinux policy (k3s-uninstall.sh
+  # deletes /etc/rancher/k3s, so do not rely on an earlier config.yaml).
+  if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce)" != Disabled ]]; then
+    agent_args+=(--selinux)
+  fi
+
   # An empty INSTALL_K3S_VERSION means "latest stable" to the installer.
   curl -sfL https://get.k3s.io | \
     K3S_URL="$k3s_url" K3S_TOKEN="$NODE_TOKEN" INSTALL_K3S_VERSION="$K3S_VERSION" \

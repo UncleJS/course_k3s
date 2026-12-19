@@ -352,7 +352,7 @@ helm upgrade --install rancher rancher-stable/rancher \
     --set letsEncrypt.ingress.class=traefik )
 ```
 
-**Option C — BYO Certificate (set the name on your certificate).** Guarded like Option B. It needs the `tls-rancher-ingress` Secret (and `tls-ca` for a private CA) in `cattle-system` first; the block stops if the Secret is missing.
+**Option C — BYO Certificate (set the name on your certificate).** Guarded like Option B. It needs the `tls-rancher-ingress` Secret (and `tls-ca` for a private CA) in `cattle-system` first; the block stops if the Secret is missing. It sets `privateCA=true` only when the `tls-ca` Secret exists; a certificate from a public CA needs no `tls-ca`.
 
 ```bash
 ( BYO_HOST="REPLACE_ME"   # the name on your certificate, e.g. rancher.example.com
@@ -366,7 +366,7 @@ helm upgrade --install rancher rancher-stable/rancher \
     --set bootstrapPassword="$RANCHER_BOOTSTRAP_PASSWORD" \
     --set replicas=3 \
     --set ingress.tls.source=secret \
-    --set privateCA=true )
+    $(kubectl -n cattle-system get secret tls-ca >/dev/null 2>&1 && echo --set privateCA=true) )
 ```
 
 ### Key Helm Values Explained

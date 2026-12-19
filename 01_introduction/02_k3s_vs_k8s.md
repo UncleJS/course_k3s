@@ -41,7 +41,7 @@
 |---------|-------------|-----|
 | Binary size | ~500 MB total | ~100 MB single binary |
 | Minimum RAM (server) | ~2 GB | 512 MB |
-| Default datastore | etcd (external) | SQLite (embedded) |
+| Default datastore | etcd (stacked on control-plane nodes or external) | SQLite (embedded) |
 | HA datastore | etcd (external) | Embedded etcd or external DB |
 | Default CNI | None (must install) | Flannel (built-in) |
 | Default Ingress | None (must install) | Traefik v3 (built-in) |

@@ -152,6 +152,21 @@ k3s can be installed several ways:
 
 The official installer script downloads the binary, creates the systemd service, and starts k3s in one step.
 
+**On RHEL, Rocky and Alma with SELinux enabled, do this first.** The installer adds the `k3s-selinux` policy package, but k3s only uses it when `selinux: true` is set ([k3s Advanced: SELinux](https://docs.k3s.io/advanced)). Put it in the config file before installing, and every option below picks it up:
+
+```bash
+(
+if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then
+  [ ! -e /etc/rancher/k3s/config.yaml ] || { echo "config.yaml already exists: add 'selinux: true' to it by hand"; exit 0; }
+  sudo mkdir -p /etc/rancher/k3s
+  echo 'selinux: true' | sudo tee /etc/rancher/k3s/config.yaml >/dev/null
+  echo "Wrote /etc/rancher/k3s/config.yaml with selinux: true"
+else
+  echo "SELinux is disabled here: nothing to do"
+fi
+)
+```
+
 The three blocks below are **alternatives. Choose ONE and run it once.** Running a second one reinstalls the cluster with different settings. For this course, use **Option A**: later lessons expect the defaults (Traefik on, the node named after the host).
 
 **Option A (recommended for this course): latest stable, defaults**
@@ -181,6 +196,8 @@ curl -sfL https://get.k3s.io | sh -s - \
   --disable traefik \
   --node-name my-server-01
 ```
+
+On an SELinux host, check that k3s runs confined once it is up: `ps -eZ | grep k3s` should show the k3s processes as `container_runtime_t` (not `unconfined_service_t`), and `ps -eZ | grep -m3 pause` should show `container_t` for pod processes.
 
 ### Watch the install happen
 
@@ -712,7 +729,7 @@ For full uninstall guidance (pre-flight backups, multi-node tear-down order, man
 |---------|---------|-----|
 | Swap configuration mismatch | `kubelet` startup errors on older versions | Disable swap with `sudo swapoff -a` or configure kubelet swap behavior for your k3s version |
 | Firewall blocking 6443 or pod traffic | `kubectl` connection refused from remote; CoreDNS/metrics-server stuck at `0/1` | Apply the [firewall rules](#firewall-and-kernel-modules-before-the-first-install): 6443/tcp plus 10.42.0.0/16 and 10.43.0.0/16 in the trusted zone (firewalld) or `ufw allow from` (ufw) |
-| SELinux enforcing without policy | Pods crash, permission denied in logs | Install the `k3s-selinux` policy package (the installer does this on RHEL-family hosts); keep SELinux enforcing |
+| SELinux enforcing without policy, or policy installed but `selinux: true` not set | Pods crash, permission denied in logs; `ps -eZ \| grep k3s` shows the k3s processes unconfined and pods not `container_t` | Install the `k3s-selinux` policy package (the installer does this on RHEL-family hosts) **and** set `selinux: true` in `/etc/rancher/k3s/config.yaml`, then `sudo systemctl restart k3s`; keep SELinux enforcing |
 | cgroup v1 host | kubelet refuses to start (k3s v1.35+ needs cgroup v2) | Boot with cgroup v2 (`systemd.unified_cgroup_hierarchy=1`) or use a newer distro |
 | Low disk space | Pods fail to pull images, API errors | Ensure 5 GB free on the partition with `/var/lib/rancher` |
 | Kubeconfig permissions | `kubectl` permission denied | `sudo chmod 644 /etc/rancher/k3s/k3s.yaml` or copy to `~/.kube/config` |

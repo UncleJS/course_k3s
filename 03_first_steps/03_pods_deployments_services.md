@@ -545,22 +545,24 @@ Understanding how Services actually route traffic helps you debug connectivity i
 
 ```mermaid
 sequenceDiagram
+    participant KP as "kube-proxy"
+    participant API as "API server<br/>(EndpointSlices)"
     participant C as "Client Pod"
-    participant IPT as "iptables (on node)"
-    participant EP as "Endpoints object<br/>(pod IPs)"
+    participant IPT as "iptables (kernel)"
     participant P as "Backend Pod"
 
+    KP->>API: Watch Services + EndpointSlices
+    KP->>IPT: Program DNAT rules in advance (ClusterIP to pod IPs)
+    Note over C,IPT: Per packet, the kernel never asks the API
     C->>IPT: TCP to ClusterIP 10.43.0.50:80
-    IPT->>EP: Load balance: pick a pod IP
-    EP-->>IPT: Selected: 10.42.0.6:80
-    IPT->>P: DNAT: rewrite dst to 10.42.0.6:80
+    IPT->>P: DNAT: pick a pod IP from the rules, rewrite dst to 10.42.0.6:80
     P-->>IPT: Response
     IPT-->>C: Reverse DNAT: rewrite src back to 10.43.0.50
 ```
 
-Key insight: the **ClusterIP is not a real IP address** — no device holds it. It is a virtual IP that exists only as an iptables rule. When traffic is sent to the ClusterIP, iptables rewrites the destination to one of the Endpoints pod IPs (chosen via round-robin or random selection). This happens entirely in the kernel, before the packet leaves the node.
+Key insight: the **ClusterIP is not a real IP address** — no device holds it. It is a virtual IP that exists only as an iptables rule. kube-proxy watches Services and **EndpointSlices** and programs the rules ahead of time. When traffic is sent to the ClusterIP, the kernel rewrites the destination to one of the pod IPs listed in those rules (chosen randomly). It never queries the API server per packet, and it all happens before the packet leaves the node.
 
-When pods are added or removed, the Endpoints controller updates the Endpoints object, and kube-proxy watches that change and updates iptables rules accordingly.
+When pods are added or removed, the EndpointSlice changes, kube-proxy sees the change through its watch, and it updates the iptables rules.
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 
@@ -912,6 +914,7 @@ kubectl delete svc web
 - [Services Docs](https://kubernetes.io/docs/concepts/services-networking/service/)
 - [ConfigMaps Docs](https://kubernetes.io/docs/concepts/configuration/configmap/)
 - [Init Containers Docs](https://kubernetes.io/docs/concepts/workloads/pods/init-containers/)
+- Next: [Workload Controllers: StatefulSets, DaemonSets, Jobs & CronJobs](04_workload_controllers.md)
 
 [↑ Back to TOC](#table-of-contents) · [↑ Course Index](../README.md)
 

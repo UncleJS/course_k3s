@@ -153,10 +153,18 @@ The `pathType` field controls how the path string is matched:
 | Type | Behaviour | Example |
 |------|-----------|---------|
 | `Exact` | Matches only the exact string | `/foo` matches `/foo` only |
-| `Prefix` | Matches the prefix, segment-aware | `/foo` matches `/foo`, `/foo/bar` but NOT `/foobar` |
+| `Prefix` | Spec: segment-aware. Traefik default: plain string prefix | Spec: `/foo` matches `/foo`, `/foo/bar` but NOT `/foobar`. Traefik default also matches `/foobar` |
 | `ImplementationSpecific` | Delegated to the Ingress controller | Traefik applies its own rule |
 
-> **Prefix semantics:** `Prefix` matching is segment-aware in the Ingress API. `/foo` does **not** match `/foobar` — the path is split at `/` boundaries. This differs from `PathPrefix()` in `IngressRoute` which is purely string-prefix based. Always test carefully.
+> **Prefix semantics:** the Ingress API defines `Prefix` as segment-aware (`/foo` does not match `/foobar`), but Traefik by default maps it to a plain string prefix (`PathPrefix`), so `/foo` **also matches `/foobar`**. To get the spec behaviour, enable `providers.kubernetesIngress.strictPrefixMatching` (default `false`) in the `HelmChartConfig` for Traefik (lesson 01):
+>
+> ```yaml
+> valuesContent: |-
+>   additionalArguments:
+>     - "--providers.kubernetesIngress.strictPrefixMatching=true"
+> ```
+>
+> Add it to the single `traefik` HelmChartConfig, not a second file. `PathPrefix()` in an `IngressRoute` stays string-prefix based. Source: [Traefik Kubernetes Ingress provider reference](https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-ingress/).
 
 ### Annotations: Connecting Standard Ingress to Traefik Features
 
@@ -895,7 +903,7 @@ Traefik is not limited to HTTP — it can proxy raw TCP and UDP traffic. This is
 
 ### TCP Routing
 
-TCP routing matches on TLS SNI (Server Name Indication) — the hostname from the TLS ClientHello, before the connection is decrypted:
+TCP routing matches on TLS SNI (Server Name Indication) — the hostname from the TLS ClientHello. The example below uses PostgreSQL, where Traefik terminates TLS:
 
 ```yaml
 # First: define a TCP entrypoint in Traefik config (via HelmChartConfig)
@@ -918,10 +926,10 @@ spec:
     - name: postgres-svc
       port: 5432
   tls:
-    passthrough: true  # Traefik does NOT terminate TLS; passes it to PostgreSQL
+    secretName: db-example-com-tls   # Traefik terminates TLS; PostgreSQL gets plain TCP
 ```
 
-> **Passthrough TLS:** With `passthrough: true`, Traefik reads the SNI to decide where to route, but does not decrypt the connection. The backend (PostgreSQL in this case) handles its own TLS. This is the safest pattern for databases.
+> **PostgreSQL and TLS:** PostgreSQL clients do not start with a TLS ClientHello. They first send a plaintext `SSLRequest` and only then upgrade (STARTTLS). Traefik recognises this and answers it itself when it **terminates** TLS, so SNI routing works with a `tls` block as above and clients using `sslmode=require` (or stricter). `tls.passthrough: true` does **not** work for PostgreSQL: Traefik answers the `SSLRequest` but the backend never sees one. For a PostgreSQL that must do its own TLS, give it a dedicated entrypoint with `HostSNI(`*`)` and no `tls` block (plain TCP). See [Traefik TCP TLS reference](https://doc.traefik.io/traefik/reference/routing-configuration/tcp/tls/). `passthrough: true` is fine for protocols that start with a TLS handshake (for example HTTPS or MQTT over TLS).
 
 ### TCP Routing Without SNI (Catch-All)
 

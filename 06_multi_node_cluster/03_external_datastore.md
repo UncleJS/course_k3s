@@ -85,8 +85,8 @@ flowchart TD
 
 | Datastore | Connection String Prefix | Notes |
 |-----------|--------------------------|-------|
-| MySQL / MariaDB | `mysql://` | Most common external option; MariaDB 10.3+ |
-| PostgreSQL | `postgres://` | Fully supported; versions 11+ |
+| MySQL / MariaDB | `mysql://` | Most common external option; k3s certifies MySQL 8.0/8.4 and MariaDB 10.11/11.4 |
+| PostgreSQL | `postgres://` | Fully supported; k3s certifies PostgreSQL 15.12, 16.7 and 17.3 |
 | External etcd | `https://` | Use existing etcd cluster with client certs |
 | SQLite | *(default, no flag)* | Single node only; not HA |
 | Embedded etcd | *(via `--cluster-init`)* | HA, no external DB; recommended for new clusters |
@@ -145,7 +145,7 @@ FLUSH PRIVILEGES;
 -- (k3s will auto-create the kine table on first start)
 ```
 
-> **MariaDB note:** k3s works with MariaDB 10.3+. Use the `mysql://` prefix — the MariaDB connector is compatible. For MariaDB Galera Cluster, point k3s at the cluster's VIP or ProxySQL endpoint.
+> **MariaDB note:** k3s certifies MariaDB 10.11 and 11.4 (see [Cluster Datastore](https://docs.k3s.io/datastore)); other versions, including the newer LTS used in the lab below, are not on that list. Use the `mysql://` prefix — the MariaDB connector is compatible. For MariaDB Galera Cluster, point k3s at the cluster's VIP or ProxySQL endpoint.
 
 Verify connectivity from your k3s server nodes before installing:
 
@@ -643,7 +643,12 @@ Quadlet units are started at boot through their `[Install]` section: there is no
 ```bash
 (
 [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this lab is for a fresh VM only"; exit 1; }
-[ ! -e /etc/rancher/k3s/config.yaml ] || { echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1; }
+# A file holding only "selinux: true" (from the quickstart) is fine: it is kept below.
+if [ -e /etc/rancher/k3s/config.yaml ] && [ "$(sudo cat /etc/rancher/k3s/config.yaml)" != "selinux: true" ]; then
+  echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1
+fi
+SELINUX_LINE=""
+if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX_LINE="selinux: true"; fi
 set -euo pipefail
 systemctl --user is-active --quiet mariadb-k3s.service || { echo "MariaDB is not running: do Step A2 first"; exit 1; }
 DB_PASS="$(cat ~/.mariadb-k3s.pass)"
@@ -653,6 +658,7 @@ sudo mkdir -p /etc/rancher/k3s
 sudo install -m 600 /dev/null /etc/rancher/k3s/config.yaml
 sudo tee /etc/rancher/k3s/config.yaml > /dev/null <<EOF
 datastore-endpoint: "mysql://k3s:${DB_PASS}@tcp(127.0.0.1:3306)/k3s"
+${SELINUX_LINE}
 EOF
 
 # Install k3s (reads config.yaml)

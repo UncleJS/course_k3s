@@ -525,7 +525,7 @@ else
 fi
 ```
 
-Option B (k8s 1.26+): use `--disable-eviction` to bypass PDBs:
+Option B: use `--disable-eviction` to bypass PDBs:
 
 ```bash
 NODE="REPLACE_ME"   # the node to drain, from `kubectl get nodes`
