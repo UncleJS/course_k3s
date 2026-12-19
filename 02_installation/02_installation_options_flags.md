@@ -186,6 +186,11 @@ tls-san:
   - "k3s.example.com"
   - "10.0.0.1"
 
+# ── SELinux (RHEL / Rocky / Alma) ────────────────────────
+# The k3s-selinux RPM only installs the policy; k3s uses it only with this set.
+# Leave it out on hosts without SELinux.
+selinux: true
+
 # ── Kubeconfig ────────────────────────────────────────────
 # File mode for /etc/rancher/k3s/k3s.yaml
 # 0600 = root-only (default, more secure)
@@ -316,6 +321,7 @@ k3s server [OPTIONS]
 | `--tls-san` | — | Additional SANs for the API TLS cert (IP or hostname) |
 | `--write-kubeconfig` | `/etc/rancher/k3s/k3s.yaml` | Kubeconfig output path |
 | `--write-kubeconfig-mode` | `0600` | File mode for kubeconfig |
+| `--selinux` | `false` | Enable SELinux support in containerd (needs the `k3s-selinux` RPM; `selinux: true` in config.yaml) |
 
 ### etcd flags (HA mode)
 
@@ -458,9 +464,9 @@ The single most common networking misconfiguration is choosing CIDRs that overla
 cluster-cidr: "10.42.0.0/16"   # CONFLICT if your nodes are in 10.x.x.x
 
 # CORRECT — use non-overlapping ranges
-cluster-cidr: "172.16.0.0/16"
-service-cidr: "172.17.0.0/16"
-cluster-dns: "172.17.0.10"
+cluster-cidr: "172.20.0.0/16"
+service-cidr: "172.21.0.0/16"
+cluster-dns: "172.21.0.10"
 ```
 
 ### Flannel Backend Selection
@@ -651,7 +657,8 @@ else
   helm upgrade --install cilium cilium/cilium \
     --version 1.20.5 \
     --namespace kube-system \
-    --set operator.replicas=1
+    --set operator.replicas=1 \
+    --set ipam.operator.clusterPoolIPv4PodCIDRList=10.42.0.0/16
 fi
 )
 ```

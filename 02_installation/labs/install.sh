@@ -146,8 +146,14 @@ install_env=(K3S_TOKEN="$K3S_TOKEN")
 if [[ -n "$K3S_VERSION" ]]; then
   install_env+=(INSTALL_K3S_VERSION="$K3S_VERSION")
 fi
+# On an SELinux host the installer adds the k3s-selinux RPM, but k3s only
+# uses the policy when started with --selinux.
+k3s_args=(--write-kubeconfig-mode "$KUBECONFIG_MODE")
+if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce)" != Disabled ]]; then
+  k3s_args+=(--selinux)
+fi
 curl -sfL https://get.k3s.io | \
-  env "${install_env[@]}" sh -s - --write-kubeconfig-mode "$KUBECONFIG_MODE"
+  env "${install_env[@]}" sh -s - "${k3s_args[@]}"
 
 echo ""
 echo "--- Waiting for k3s to be Ready ---"

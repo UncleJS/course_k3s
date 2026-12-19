@@ -501,6 +501,7 @@ configuration:
         s3ForcePathStyle: "true"
         s3Url: http://seaweedfs-s3.seaweedfs.svc:8333
   volumeSnapshotLocation: []   # no cloud snapshots on-prem; use CSI snapshots or app-level dumps
+  defaultVolumesToFsBackup: true   # same as --default-volumes-to-fs-backup in the CLI install
 
 credentials:
   useSecret: true
@@ -1430,7 +1431,9 @@ if [ -e /usr/local/bin/k3s ]; then
   echo "k3s is already installed on this host: this is not a fresh drill VM. Stop here."
 else
   K3S_VERSION=v1.37.3+k3s1
-  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh - \
+  # On an SELinux host, ask k3s to use the k3s-selinux policy
+  SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
+  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh -s - "${SELINUX[@]}" \
     && touch ~/.dr-drill-vm
 fi
 ```

@@ -96,11 +96,10 @@ sequenceDiagram
     S-->>W: 101 Switching Protocols<br/>(WebSocket upgrade)
     Note over W,S: Persistent bidirectional tunnel established
 
-    Note over W,S: Normal kubelet registration
-    W->>S: kubelet HTTPS register via tunnel
-    S->>W: Pod spec to run
+    Note over W,S: Normal kubelet registration (not through the tunnel)
+    W->>S: kubelet to local client LB 127.0.0.1:6444,<br/>then HTTPS to server :6443
 
-    Note over W,S: kubectl exec (API reaches kubelet via tunnel)
+    Note over W,S: kubectl exec/logs/port-forward (server to kubelet uses the tunnel)
     USER->>API: kubectl exec my-pod
     API->>S: proxy to kubelet for pod on worker
     S->>W: Route via tunnel to kubelet
@@ -206,10 +205,12 @@ NODE_TOKEN="REPLACE_ME"    # contents of /var/lib/rancher/k3s/server/node-token
 if [ "$SERVER_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
   echo "Set SERVER_IP and NODE_TOKEN first"; exit 1
 fi
+# On an SELinux host, ask k3s to use the k3s-selinux policy
+SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
 curl -sfL https://get.k3s.io | \
   K3S_URL="https://${SERVER_IP}:6443" \
   K3S_TOKEN="$NODE_TOKEN" \
-  sh -
+  sh -s - "${SELINUX[@]}"
 )
 ```
 
@@ -220,7 +221,12 @@ The subshell `( ... )` keeps `K3S_URL` and `K3S_TOKEN` out of your login shell. 
 ```bash
 (
 systemctl is-active --quiet k3s && { echo "This host runs the k3s server: run this on a worker VM"; exit 1; }
-[ ! -e /etc/rancher/k3s/config.yaml ] || { echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1; }
+# A file holding only "selinux: true" (from the quickstart) is fine: it is kept below.
+if [ -e /etc/rancher/k3s/config.yaml ] && [ "$(sudo cat /etc/rancher/k3s/config.yaml)" != "selinux: true" ]; then
+  echo "/etc/rancher/k3s/config.yaml exists: not overwriting it"; exit 1
+fi
+SELINUX_LINE=""
+if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX_LINE="selinux: true"; fi
 SERVER_IP="REPLACE_ME"     # the server's IP
 NODE_TOKEN="REPLACE_ME"    # contents of /var/lib/rancher/k3s/server/node-token
 if [ "$SERVER_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
@@ -232,6 +238,7 @@ server: "https://${SERVER_IP}:6443"
 token: "${NODE_TOKEN}"
 node-label:
   - "role=worker"
+${SELINUX_LINE}
 EOF
 sudo chmod 600 /etc/rancher/k3s/config.yaml
 # The installer picks server or agent from K3S_URL or the command, not from
@@ -263,9 +270,9 @@ Expected output:
 
 ```
 NAME        STATUS   ROLES                  AGE   VERSION        INTERNAL-IP    OS-IMAGE
-server-01   Ready    control-plane          10m   v1.37.3+k3s1  192.168.1.10   Ubuntu 24.04
-worker-01   Ready    <none>                 2m    v1.37.3+k3s1  192.168.1.11   Ubuntu 24.04
-worker-02   Ready    <none>                 1m    v1.37.3+k3s1  192.168.1.12   Ubuntu 24.04
+server-01   Ready    control-plane          10m   v1.37.3+k3s1  192.168.1.10   Rocky Linux 10.1
+worker-01   Ready    <none>                 2m    v1.37.3+k3s1  192.168.1.11   Rocky Linux 10.1
+worker-02   Ready    <none>                 1m    v1.37.3+k3s1  192.168.1.12   Rocky Linux 10.1
 ```
 
 Newly joined worker nodes have role `<none>`. This is normal — only control-plane nodes get their role labels set automatically. You can add a role label manually:
@@ -593,10 +600,12 @@ NODE_TOKEN="REPLACE_ME"
 if [ "$SERVER_IP" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
   echo "Set SERVER_IP and NODE_TOKEN first"; exit 1
 fi
+# On an SELinux host, ask k3s to use the k3s-selinux policy
+SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
 curl -sfL https://get.k3s.io | \
   K3S_URL="https://${SERVER_IP}:6443" \
   K3S_TOKEN="$NODE_TOKEN" \
-  sh -
+  sh -s - "${SELINUX[@]}"
 )
 ```
 

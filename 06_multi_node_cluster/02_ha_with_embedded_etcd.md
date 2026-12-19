@@ -93,7 +93,9 @@ With 3 servers you can lose 1; with 5 servers you can lose 2.
 [ ! -e /usr/local/bin/k3s ] || { echo "k3s is already installed: this example is for a fresh host only"; exit 1; }
 LB_ADDR="REPLACE_ME"   # load balancer / VIP IP or DNS name
 [ "$LB_ADDR" != REPLACE_ME ] || { echo "Set LB_ADDR first"; exit 1; }
-curl -sfL https://get.k3s.io | sh -s - \
+# On an SELinux host, ask k3s to use the k3s-selinux policy
+SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
+curl -sfL https://get.k3s.io | sh -s - "${SELINUX[@]}" \
   --cluster-init \
   --tls-san "$LB_ADDR"
 )
@@ -126,7 +128,9 @@ LB_ADDR="REPLACE_ME"
 for v in "$SERVER_01_IP" "$NODE_TOKEN" "$LB_ADDR"; do
   [ "$v" != REPLACE_ME ] || { echo "Set SERVER_01_IP, NODE_TOKEN and LB_ADDR first"; exit 1; }
 done
-curl -sfL https://get.k3s.io | sh -s - \
+# On an SELinux host, ask k3s to use the k3s-selinux policy
+SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
+curl -sfL https://get.k3s.io | sh -s - "${SELINUX[@]}" \
   --server "https://${SERVER_01_IP}:6443" \
   --token "$NODE_TOKEN" \
   --tls-san "$LB_ADDR"
@@ -260,7 +264,8 @@ podman run --rm --network host ghcr.io/kube-vip/kube-vip:v1.3.2 \
   sudo tee /var/lib/rancher/k3s/server/manifests/kube-vip.yaml > /dev/null
 
 # 3. Bootstrap the first server as shown above, with the VIP as the TLS SAN
-curl -sfL https://get.k3s.io | sh -s - --cluster-init --tls-san "$VIP"
+SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
+curl -sfL https://get.k3s.io | sh -s - "${SELINUX[@]}" --cluster-init --tls-san "$VIP"
 )
 ```
 
@@ -363,10 +368,12 @@ NODE_TOKEN="REPLACE_ME"   # from a server: sudo cat /var/lib/rancher/k3s/server/
 if [ "$LB_ADDR" = REPLACE_ME ] || [ "$NODE_TOKEN" = REPLACE_ME ]; then
   echo "Set LB_ADDR and NODE_TOKEN first"; exit 1
 fi
+# On an SELinux host, ask k3s to use the k3s-selinux policy
+SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
 curl -sfL https://get.k3s.io | \
   K3S_URL="https://${LB_ADDR}:6443" \
   K3S_TOKEN="$NODE_TOKEN" \
-  sh -
+  sh -s - "${SELINUX[@]}"
 )
 ```
 

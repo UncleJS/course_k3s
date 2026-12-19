@@ -605,7 +605,9 @@ Then reinstall in its own step, after checking the [firewall rules](01_single_no
 ```bash
 # 3. Reinstall
 ( [ ! -e /usr/local/bin/k3s ] || { echo "k3s is still installed: uninstall first"; exit 1; }
-  curl -sfL https://get.k3s.io | sh - )
+  # The uninstaller deleted /etc/rancher/k3s, so ask for SELinux support again
+  SELINUX=(); if command -v getenforce >/dev/null && [ "$(getenforce)" != Disabled ]; then SELINUX=(--selinux); fi
+  curl -sfL https://get.k3s.io | sh -s - "${SELINUX[@]}" )
 
 # 4. The new cluster has a new CA: copy its kubeconfig, then wait for the node
 mkdir -p ~/.kube
