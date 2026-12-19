@@ -356,20 +356,21 @@ fi
 
 ## Phase 3: Write Kubernetes Manifests
 
-Based on the inventory from Phase 1, write the full set of manifests. The complete files are in [`labs/taskr/`](labs/taskr/); Phases 4 and 5 apply them from there. Here is the structure:
+Based on the inventory from Phase 1, write the full set of manifests. The complete files are in [`labs/taskr/base/`](labs/taskr/base/); Phases 4 and 5 apply them from there. Here is the structure:
 
 ```text
 labs/taskr/
-├── namespace.yaml
-├── secrets.yaml               # LAB ONLY placeholder values
-├── postgres-pvc.yaml
-├── redis-pvc.yaml
-├── postgres-statefulset.yaml
-├── redis-deployment.yaml
-├── web-deployment.yaml
-├── services.yaml
-├── ingressroute.yaml          # IngressRoute + Certificate (lab-ca)
-├── kustomization.yaml         # Kustomize base (see Kustomize Promotion Flow)
+├── base/
+│   ├── namespace.yaml
+│   ├── secrets.yaml               # LAB ONLY placeholder values
+│   ├── postgres-pvc.yaml
+│   ├── redis-pvc.yaml
+│   ├── postgres-statefulset.yaml
+│   ├── redis-deployment.yaml
+│   ├── web-deployment.yaml
+│   ├── services.yaml
+│   ├── ingressroute.yaml          # IngressRoute + Certificate (lab-ca)
+│   └── kustomization.yaml         # Kustomize base (see Kustomize Promotion Flow)
 └── overlays/
     ├── staging/kustomization.yaml
     └── production/kustomization.yaml
@@ -680,7 +681,7 @@ spec:
     secretName: taskr-tls   # Secret issued by a cert-manager Certificate
 ```
 
-The lab file [`labs/taskr/ingressroute.yaml`](labs/taskr/ingressroute.yaml) also holds that `Certificate`, issued by the `lab-ca` ClusterIssuer from Module 07.
+The lab file [`labs/taskr/base/ingressroute.yaml`](labs/taskr/base/ingressroute.yaml) also holds that `Certificate`, issued by the `lab-ca` ClusterIssuer from Module 07.
 
 > The lab file [`labs/compose-to-k3s.yaml`](labs/compose-to-k3s.yaml) also attaches a `security-headers` Middleware (HSTS, frame and content-type headers) to this route and defines it in the same file. Add the `middlewares:` entry only together with that Middleware: a route that names a missing Middleware is not served.
 
@@ -1082,7 +1083,7 @@ cd ~/taskr-app
 git rev-parse --git-dir >/dev/null 2>&1 || git init -q
 
 # The SealedSecret lives in namespace taskr: create it first (no-op if it exists)
-kubectl apply -f ~/course_k3s/16_podman_to_k3s/labs/taskr/namespace.yaml
+kubectl apply -f ~/course_k3s/16_podman_to_k3s/labs/taskr/base/namespace.yaml
 
 # Start from a plain secret file (never committed)
 cat > /tmp/taskr-secrets-plain.yaml <<'EOF'
@@ -1100,7 +1101,7 @@ stringData:
   database-url: "postgres://taskr:secretpassword@postgres:5432/taskr"
   redis-url: "redis://redis:6379"
 EOF
-# Same keys as labs/taskr/secrets.yaml: the controller owns this Secret and
+# Same keys as labs/taskr/base/secrets.yaml: the controller owns this Secret and
 # resets it to the sealed keys, so none may be missing.
 
 # Seal it (uses the cluster's public key). Seal to a temp file first, so a
@@ -1180,7 +1181,7 @@ kubectl create namespace taskr-staging --dry-run=client -o yaml | kubectl apply 
 for f in secrets.yaml postgres-pvc.yaml redis-pvc.yaml \
           postgres-statefulset.yaml redis-deployment.yaml \
           web-deployment.yaml services.yaml; do
-  sed 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' "labs/taskr/$f" | kubectl apply -f -
+  sed 's/^\(\s*namespace:\) taskr$/\1 taskr-staging/' "labs/taskr/base/$f" | kubectl apply -f -
 done
 
 # 4. Wait for everything to come up
@@ -1220,7 +1221,8 @@ Once staging passes, promote to production using Kustomize overlays — the same
 
 ```text
 labs/taskr/
-├── kustomization.yaml          # base: the app manifests, no namespace
+├── base/
+│   └── kustomization.yaml      # base: the app manifests, no namespace
 └── overlays/
     ├── staging/
     │   └── kustomization.yaml  # namespace: taskr-staging, web replicas: 1
@@ -1303,13 +1305,13 @@ podman cp taskr-redis:/data/dump.rdb /tmp/taskr-redis.rdb
 # --- Step 4: Apply manifests to production namespace ---
 # (podinfo is public, so no pull secret. For a private image, create
 #  ghcr-creds in namespace taskr first, as in Lesson 03.)
-kubectl apply -f labs/taskr/namespace.yaml
-kubectl apply -f labs/taskr/secrets.yaml
-kubectl apply -f labs/taskr/postgres-pvc.yaml
-kubectl apply -f labs/taskr/redis-pvc.yaml
-kubectl apply -f labs/taskr/postgres-statefulset.yaml
-kubectl apply -f labs/taskr/redis-deployment.yaml
-kubectl apply -f labs/taskr/services.yaml
+kubectl apply -f labs/taskr/base/namespace.yaml
+kubectl apply -f labs/taskr/base/secrets.yaml
+kubectl apply -f labs/taskr/base/postgres-pvc.yaml
+kubectl apply -f labs/taskr/base/redis-pvc.yaml
+kubectl apply -f labs/taskr/base/postgres-statefulset.yaml
+kubectl apply -f labs/taskr/base/redis-deployment.yaml
+kubectl apply -f labs/taskr/base/services.yaml
 
 # --- Step 5: Wait for postgres to be ready ---
 kubectl rollout status statefulset/postgres -n taskr --timeout=120s
@@ -1367,8 +1369,8 @@ kubectl rollout status deployment/redis -n taskr --timeout=120s
 kubectl exec -n taskr deployment/redis -- redis-cli DBSIZE
 
 # --- Step 8: Deploy the web app ---
-kubectl apply -f labs/taskr/web-deployment.yaml
-kubectl apply -f labs/taskr/ingressroute.yaml   # IngressRoute + lab-ca Certificate
+kubectl apply -f labs/taskr/base/web-deployment.yaml
+kubectl apply -f labs/taskr/base/ingressroute.yaml   # IngressRoute + lab-ca Certificate
 
 kubectl rollout status deployment/web -n taskr --timeout=120s
 

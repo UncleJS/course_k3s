@@ -4,10 +4,11 @@
 # Runs every course check inside the container and prints a summary.
 # Usage: lint/run-all.sh [-h|--help]
 #   Run by the lint container (scripts/start.sh); not meant for the host.
-#   Checks: shellcheck, yamllint, kubeconform, helm lint/template, Markdown.
+#   Checks: shellcheck, yamllint, kubeconform, helm lint/template, Markdown,
+#   code blocks inside the lessons (lint/check_blocks.py).
 # set -e is left off on purpose: every check runs and the summary lists them all.
 set -uo pipefail
-case "${1:-}" in -h|--help) sed -n '5,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '5,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
 
 CACHE=/cache
@@ -45,15 +46,16 @@ if yamllint -c lint/yamllint.yaml "${YML[@]}"; then record yamllint "PASS (${#YM
 # 3. kubeconform on Kubernetes manifests
 section "kubeconform (manifests)"
 K8S=()
-# */labs/*/*.yaml: apps split into one file per object (e.g. 19_end_to_end_lab/labs/app/).
-for f in */labs/*.yaml */labs/*.yml */labs/*/*.yaml */labs/*/*.yml; do
-  [[ -f "$f" ]] || continue
+# Every depth under */labs/: apps split into one file per object
+# (19_end_to_end_lab/labs/app/, 16_podman_to_k3s/labs/taskr/, overlays, ...).
+while IFS= read -r f; do
+  f="${f#./}"
   case "$f" in
-    12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|*/kustomization.yaml|"$MYCHART"/*) continue ;;
+    12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|*/kustomization.yaml|*/kustomization.yml|"$MYCHART"/*) continue ;;
   esac
   grep -q '^apiVersion:' "$f" || continue
   K8S+=("$f")
-done
+done < <(find . -path '*/labs/*' \( -name '*.yaml' -o -name '*.yml' \) -not -path './.git/*' | sort)
 "${KC[@]}" -output text "${K8S[@]}" 2>&1 | tee "$TMP/kc.txt"
 kc=${PIPESTATUS[0]}
 # kubeconform prints "could not find schema" only with -ignore-missing-schemas off; list skipped kinds separately.
@@ -96,6 +98,10 @@ else record compose "PASS (no files)"; fi
 # 6. markdown
 section "markdown"
 if python3 -I lint/check_markdown.py .; then record markdown PASS; else record markdown FAIL; fi
+
+# 7. code blocks inside the lessons (bash -n, yamllint, kubeconform)
+section "lesson code blocks"
+if KC_CMD="${KC[*]} -output text" python3 -I lint/check_blocks.py .; then record "lesson blocks" PASS; else record "lesson blocks" FAIL; fi
 
 # Summary
 section "summary"

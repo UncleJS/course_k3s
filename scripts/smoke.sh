@@ -7,10 +7,12 @@
 #@      k3s v1.37.3+k3s1, rootless Podman, no published ports).
 #@   2. Installs the CRDs the labs use, at the versions the course pins.
 #@   3. For every lab manifest: "kubectl apply -f" it on the empty cluster, the
-#@      way a student would, then deletes what it created. A labs/ subfolder with
-#@      a kustomization.yaml is rendered with "kubectl kustomize" and applied as
-#@      one unit, like "kubectl apply -k". Namespaces that a chart install would
-#@      create (velero, cattle-system, ...) are made first.
+#@      way a student would, then deletes what it created. A labs/ folder (at
+#@      any depth) with a kustomization.yaml, overlays included, is rendered
+#@      with "kubectl kustomize" and applied as one unit, like "kubectl apply
+#@      -k". Nested manifests that no kustomization lists are applied on their
+#@      own. Namespaces that a chart install would create (velero,
+#@      cattle-system, ...) are made first.
 #@   Reports PASS/FAIL per file and every API warning (PodSecurity, deprecations).
 #@   There is no node, so no pod is ever scheduled: this checks what the API
 #@   server accepts (schemas, API versions, admission, ordering within a file),
@@ -41,6 +43,8 @@ take_lock
 CRD_URLS=(
   https://raw.githubusercontent.com/traefik/traefik/v3.7.19/docs/content/reference/dynamic-configuration/kubernetes-crd-definition-v1.yml
   https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml
+  # k3s ships these from a chart whose install Job needs a node, so add them here.
+  https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml
   https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/crds/application-crd.yaml
   https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/crds/appproject-crd.yaml
   https://raw.githubusercontent.com/bitnami-labs/sealed-secrets/v0.41.2/helm/sealed-secrets/crds/bitnami.com_sealedsecrets.yaml
@@ -100,29 +104,42 @@ log "CRDs ready: $(kc get crd --no-headers | wc -l)"
 # 3. The same top-level manifest selection as lint/run-all.sh (kubeconform step),
 #    plus each kustomize folder as one unit.
 FILES=()
-for f in */labs/*.yaml */labs/*.yml; do
-  [[ -f "$f" ]] || continue
+# Every depth under */labs/ is covered, in two groups:
+#  - a folder with a kustomization.yaml is one unit, like "kubectl apply -k"
+#    (apps in 19_end_to_end_lab/labs/app/, 16_podman_to_k3s/labs/taskr/ and
+#    each of its overlays/*);
+#  - any other manifest is applied on its own, including a file that sits
+#    next to a kustomization but is not one of its resources (e.g.
+#    16_podman_to_k3s/labs/taskr/base/ingressroute.yaml, applied at cutover).
+while IFS= read -r k; do
+  FILES+=("$(dirname "${k#./}")/")
+done < <(find . -path '*/labs/*' \( -name kustomization.yaml -o -name kustomization.yml \) -not -path './.git/*' | sort)
+while IFS= read -r f; do
+  f="${f#./}"
   case "$f" in
-    12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|08_helm/labs/mychart/*) continue ;;
+    12_cicd/labs/*|*/values*.yaml|*prometheus-values.yaml|*rancher-values.yaml|08_helm/labs/mychart/*|*/kustomization.yaml|*/kustomization.yml) continue ;;
   esac
   grep -q '^apiVersion:' "$f" || continue
+  # Skip a file that a kustomization in its own folder lists as a resource.
+  d="$(dirname "$f")"; b="$(basename "$f")"
+  for k in "$d/kustomization.yaml" "$d/kustomization.yml"; do
+    [[ -f "$k" ]] && grep -qE "^[[:space:]]*-[[:space:]]+(\./)?${b//./\.}[[:space:]]*(#.*)?\$" "$k" && continue 2
+  done
   FILES+=("$f")
-done
-# Kustomize apps (e.g. 19_end_to_end_lab/labs/app/), applied like "kubectl apply -k".
-for k in */labs/*/kustomization.yaml */labs/*/kustomization.yml; do
-  [[ -f "$k" ]] || continue
-  FILES+=("$(dirname "$k")/")
-done
+done < <(find . -path '*/labs/*' \( -name '*.yaml' -o -name '*.yml' \) -not -path './.git/*' | sort)
 
 # Print the manifests for one item: the file itself, or a kustomize folder
 # rendered inside the cluster container (podman cp needs no tools in the image).
+# The whole module's labs/ folder is copied, so an overlay's "../.." base resolves.
 KDIR=/var/lib/rancher/k3s/smoke-kustomize
 render() {
-  local item="$1"
+  local item="$1" root
   if [[ "$item" == */ ]]; then
+    item="${item%/}"
+    case "$item" in */labs) root="$item" ;; *) root="${item%%/labs/*}/labs" ;; esac
     podman exec "$SMOKE_CONTAINER" rm -rf "$KDIR" >/dev/null
-    podman cp "${item%/}" "$SMOKE_CONTAINER:$KDIR" >/dev/null || return 1
-    kc kustomize "$KDIR"
+    podman cp "$root" "$SMOKE_CONTAINER:$KDIR" >/dev/null || return 1
+    kc kustomize "$KDIR/${item#"$root"/}"
   else
     cat "$item"
   fi
