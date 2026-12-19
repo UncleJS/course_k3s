@@ -118,24 +118,26 @@ kubectl run curl-test --rm --attach --restart=Never --image=curlimages/curl:8.23
 
 ### How iptables implements ClusterIP
 
-When you create a ClusterIP service, kube-proxy on every node creates iptables rules:
+When you create a ClusterIP service, kube-proxy on every node watches EndpointSlices and creates iptables rules:
 
 ```mermaid
 sequenceDiagram
+    participant KP as "kube-proxy"
+    participant API as "API server<br/>(EndpointSlices)"
     participant POD as "Source Pod"
-    participant KERN as "Linux kernel<br/>(iptables)"
-    participant EP as "Endpoints<br/>10.42.0.5:8080<br/>10.42.0.6:8080"
-    participant DEST as "Backend Pod"
+    participant KERN as "Linux kernel<br/>(iptables rules)"
+    participant DEST as "Backend Pod<br/>10.42.0.6:8080"
 
+    KP->>API: Watch Services + EndpointSlices
+    KP->>KERN: Program DNAT rules in advance<br/>(10.43.0.55:80 to 10.42.0.5 / 10.42.0.6)
     POD->>KERN: TCP SYN to 10.43.0.55:80
-    KERN->>EP: Randomly select endpoint
-    EP-->>KERN: Selected: 10.42.0.6:8080
+    Note over KERN: Random pick from the rules, no API call
     KERN->>DEST: DNAT: rewrite dst to 10.42.0.6:8080
     DEST-->>KERN: TCP SYN-ACK
     KERN-->>POD: Reverse DNAT: rewrite src to 10.43.0.55:80
 ```
 
-The ClusterIP `10.43.0.55` is never assigned to any network interface — it exists only as an iptables DNAT rule. All load balancing happens in the kernel before any packet leaves the node.
+The ClusterIP `10.43.0.55` is never assigned to any network interface — it exists only as an iptables DNAT rule. kube-proxy watches Services and EndpointSlices and programs those rules in advance; the kernel then does all load balancing without asking the API server, before any packet leaves the node.
 
 > **iptables vs nftables vs IPVS:** k3s defaults to iptables. Larger clusters can switch kube-proxy to **nftables** mode (`--kube-proxy-arg=proxy-mode=nftables`), which uses map lookups instead of linear iptables chain traversal and scales to thousands of services. IPVS mode is deprecated upstream since Kubernetes 1.35; don't choose it for new clusters.
 

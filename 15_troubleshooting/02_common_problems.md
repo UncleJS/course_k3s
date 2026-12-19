@@ -471,9 +471,13 @@ sudo /usr/local/bin/k3s certificate check --output table
 sudo openssl x509 -in /var/lib/rancher/k3s/server/tls/server-ca.crt \
   -noout -dates
 
-# Check node certificate
+# Check the API server serving certificate (on a server node)
 sudo openssl x509 -in /var/lib/rancher/k3s/server/tls/serving-kube-apiserver.crt \
   -noout -dates
+
+# Check the kubelet certificates (on every node, servers and agents)
+sudo openssl x509 -in /var/lib/rancher/k3s/agent/serving-kubelet.crt -noout -dates
+sudo openssl x509 -in /var/lib/rancher/k3s/agent/client-kubelet.crt -noout -dates
 
 # Check if the clock is in sync (common cause of cert errors)
 timedatectl status

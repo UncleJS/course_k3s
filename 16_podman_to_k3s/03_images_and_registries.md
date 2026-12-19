@@ -336,31 +336,40 @@ cosign sign --key cosign.key ghcr.io/myorg/taskr-web:2.1.0
 cosign verify --key cosign.pub ghcr.io/myorg/taskr-web:2.1.0
 ```
 
-**Policy enforcement with Kyverno** (enforces signed images cluster-wide):
+**Policy enforcement with Kyverno** (rejects unsigned `ghcr.io/myorg` images in the `taskr` namespace):
 ```yaml
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: require-signed-images
 spec:
-  validationFailureAction: enforce
-  rules:
-  - name: check-image-signature
-    match:
-      any:
-      - resources:
-          kinds: [Pod]
-          namespaces: [taskr]
-    verifyImages:
-    - imageReferences: ["ghcr.io/myorg/*"]
-      attestors:
-      - entries:
-        - keys:
-            publicKeys: |-
-              -----BEGIN PUBLIC KEY-----
-              <your cosign.pub contents>
-              -----END PUBLIC KEY-----
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:          # only Pods in the taskr namespace
+      matchLabels:
+        kubernetes.io/metadata.name: taskr
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchImageReferences:
+    - glob: "ghcr.io/myorg/*"
+  attestors:
+    - name: cosign
+      cosign:
+        key:
+          data: |
+            -----BEGIN PUBLIC KEY-----
+            <your cosign.pub contents>
+            -----END PUBLIC KEY-----
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.cosign])).all(e, e > 0)
+      message: "Image is not signed with the team's cosign key"
 ```
+
+> Kyverno v1.20 no longer enforces the older `kyverno.io/v1` `ClusterPolicy` with `verifyImages`; use `ImageValidatingPolicy` as above ([Kyverno docs](https://kyverno.io/docs/policy-types/image-validating-policy/)). Module 09 Lesson 03 shows how to install Kyverno.
 
 ```mermaid
 flowchart LR

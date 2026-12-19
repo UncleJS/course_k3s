@@ -235,7 +235,7 @@ Docker Desktop (on macOS or Windows) creates a Linux VM. Several behaviours are 
 | Port mappings work with `localhost` on the Mac | k3s NodePorts require the node IP | `kubectl port-forward` for local dev |
 | File mounts work from Mac paths | PVCs require actual storage classes | Use `local-path` StorageClass or Longhorn |
 | Kubernetes is "built in" to Docker Desktop | That is a single-node k8s, not k3s | Behaviour is similar but config differs |
-| `docker scan` (Snyk) integrated | Use Trivy separately with k3s workflows | `trivy image my-image:tag` |
+| `docker scout` (replaced the removed `docker scan`) integrated | Use Trivy separately with k3s workflows | `trivy image my-image:tag` |
 | `docker buildx bake` | Supported — k3s doesn't affect build tool choice | Continue using Buildx; push to registry |
 | Automatic `~/.docker/config.json` auth | Must create k8s `imagePullSecrets` explicitly | `kubectl create secret docker-registry` |
 | Resource limits set in Docker Desktop settings | k3s respects Linux kernel cgroups limits | Set `resources:` in pod spec |
@@ -498,7 +498,7 @@ flowchart LR
 | Expecting bind mounts to work (`-v ./data:/data`) | Paths don't exist on the k3s node | Use PVC with `local-path` StorageClass |
 | `latest` tag with `imagePullPolicy: IfNotPresent` | Old image used after push | Always update the image tag; use `Always` only for dev |
 | Swarm YAML used as k8s manifest | `unknown field "deploy"` error | Re-write as Deployment + Service — not backwards compatible |
-| Docker Compose `build: .` in manifest | kompose generates broken output | Build and push image first; reference it by tag |
+| Docker Compose `build: .` in manifest | Deployment references an image that was never built | Build and push image first; reference it by tag (kompose builds only with `--build`) |
 | Port 80/443 not exposed after `kubectl apply` | App not reachable | You need an Ingress or NodePort Service — ports are not auto-exposed |
 | `docker stats` shows nothing for k3s pods | Wrong tool | Use `kubectl top pods` (requires metrics-server, built into k3s) |
 

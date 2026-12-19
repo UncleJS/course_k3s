@@ -461,28 +461,35 @@ cosign verify --key cosign.pub ghcr.io/myorg/taskr-web:1.2.3
 
 ```yaml
 # Enforce signature verification in k3s with Kyverno
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: verify-image-signatures
 spec:
-  validationFailureAction: Enforce
-  rules:
-    - name: check-image-signature
-      match:
-        resources:
-          kinds: [Pod]
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/myorg/*"
-          attestors:
-            - entries:
-                - keys:
-                    publicKeys: |-
-                      -----BEGIN PUBLIC KEY-----
-                      <cosign.pub contents>
-                      -----END PUBLIC KEY-----
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchImageReferences:
+    - glob: "ghcr.io/myorg/*"
+  attestors:
+    - name: cosign
+      cosign:
+        key:
+          data: |
+            -----BEGIN PUBLIC KEY-----
+            <cosign.pub contents>
+            -----END PUBLIC KEY-----
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.cosign])).all(e, e > 0)
+      message: "Image is not signed with the team's cosign key"
 ```
+
+> Kyverno v1.20 no longer enforces the older `kyverno.io/v1` `ClusterPolicy` with `verifyImages`; use `ImageValidatingPolicy` as above ([Kyverno docs](https://kyverno.io/docs/policy-types/image-validating-policy/)). Module 09 Lesson 03 shows how to install Kyverno.
 
 > **vs Podman signing:** Podman uses `podman image sign` with GPG keys and a separate sigstore. `cosign` works identically regardless of whether images were built with Docker or Podman — it operates on the registry digest, not the build tool.
 

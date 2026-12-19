@@ -800,11 +800,12 @@ kompose convert -f flat.yml --chart --out ./charts/taskr/
 
 | Docker Compose field | Kompose translation | Manual fix needed? |
 |---|---|---|
-| `build:` | Ignored — assumes image already pushed | Set `image:` tag before converting |
+| `build:` | Not built unless you pass `--build` (and `--push-image`); the manifest just uses `image:` | Set `image:` to the pushed tag before converting |
 | `secrets:` | Creates Kubernetes Secret stubs | Fill in actual values |
 | `configs:` | Creates ConfigMap stubs | Fill in config file content |
-| `deploy.resources:` | Translates to `resources:` in pod spec | Verify CPU/memory format |
-| `deploy.replicas:` | Sets `spec.replicas` | Correct |
+| `deploy.resources:` | Translates to `resources:` in pod spec (Compose file format v3 only) | Verify CPU/memory format |
+| `deploy.replicas:` | Sets `spec.replicas` (v3 only) | Correct |
+| `deploy.update_config:` / `placement:` | Mapped to the Deployment strategy / affinity (v3 only) | Review the result; Swarm semantics differ |
 | `profiles:` | Ignored — all services converted | Remove dev-only services manually |
 | `env_file:` | Creates a ConfigMap per env_file | Move sensitive vars to Secret |
 | `x-*` extension keys | Ignored | Remove from output |
@@ -835,9 +836,9 @@ See the lab file [`labs/docker-compose-to-k3s.yaml`](labs/docker-compose-to-k3s.
 
 | Issue | Symptom | Fix |
 |---|---|---|
-| `build:` key in manifest | `kompose` generates broken Job | Build and push image first; remove `build:` key |
+| `build:` with no usable `image:` | The generated Deployment points at an image that does not exist (`ImagePullBackOff`) | Build and push the image first and set `image:`; kompose only builds with `--build` |
 | `secrets:` mounted as files, app reads env vars | Env var missing in container | Mount secrets as env vars instead of volume files |
-| `deploy:` block silently ignored | Resources not applied in k3s | Translate `deploy.resources` to pod `resources:` manually |
+| `deploy:` ignored when the Compose file is not format v3 | Replicas and resources missing from the output | Use a v3-style `deploy:` block, or set `resources:` and `replicas:` by hand; always check the output |
 | `profiles:` services all deployed | Dev tools (adminer) running in production | Use Kustomize overlays to include dev-only services |
 | `env_file:` includes sensitive vars in ConfigMap | Secrets visible in `kubectl describe cm` | Separate sensitive vars into `Secret` |
 | YAML anchor `*base` not expanded | Kompose parse error | Run `yq eval 'explode(.)' docker-compose.yml` first |

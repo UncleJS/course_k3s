@@ -356,7 +356,7 @@ sudo -E etcdctl check perf
 #   - "quota-backend-bytes=4294967296"    # 4Gi max DB size (default 2Gi)
 #   - "auto-compaction-mode=periodic"
 #   - "auto-compaction-retention=1h"
-#   - "snapshot-count=5000"              # Compact more frequently (default 10000)
+#   - "snapshot-count=5000"              # Raft snapshot interval in applied entries (default 10000 in etcd 3.6; 100000 in 3.5)
 ```
 
 ### API Server Memory
@@ -762,12 +762,12 @@ kubectl run dns-bench --rm --attach --restart=Never \
 | Area | Default | Tuned Value | When to Apply |
 |---|---|---|---|
 | Datastore | SQLite/kine (already WAL) | embedded etcd (`--cluster-init`) | Single-node with heavy API writes, or > 100 nodes |
-| etcd snapshot-count | 10000 | 5000 | Reduce memory usage / compaction lag |
+| etcd snapshot-count | 10000 | 5000 | Snapshot the raft log more often (smaller in-memory log; not keyspace compaction) |
 | etcd quota-backend-bytes | 2Gi | 4–8Gi | Large clusters / many objects |
 | CPU governor | powersave / ondemand | performance | Latency-sensitive workloads |
 | Disk I/O scheduler (NVMe) | mq-deadline | none | NVMe SSDs only |
-| net.core.somaxconn | 128 | 32768 | High connection rate services |
-| fs.inotify.max_user_watches | 8192 | 524288 | Large number of watched files (e.g., Prometheus) |
+| net.core.somaxconn | kernel-dependent (check: `sysctl net.core.somaxconn`; 4096 on kernel 6.12) | 32768 | High connection rate services |
+| fs.inotify.max_user_watches | scales with RAM (check: `sysctl fs.inotify.max_user_watches`) | 524288 | Large number of watched files (e.g., Prometheus) |
 | vm.swappiness | 60 | 10 | All Kubernetes nodes |
 | Traefik replicas | 1 | 2–4 | High-traffic ingress |
 | CoreDNS replicas | 1 | 2–3 | Large clusters / high DNS query rate |

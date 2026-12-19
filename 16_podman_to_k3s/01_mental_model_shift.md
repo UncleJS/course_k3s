@@ -802,9 +802,9 @@ sudo /usr/local/bin/k3s ctr images ls | grep pause
 
 | Podman Feature | Status in k3s | Workaround |
 |---------------|---------------|------------|
-| Rootless containers | ✅ k3s supports rootless mode | Run installer as non-root with `--rootless` flag |
+| Rootless containers | ⚠️ Experimental. The installer needs root; rootless k3s is `k3s server --rootless` run from a user systemd unit | Keep the normal root install for this course |
 | `podman build` (image builds) | ❌ Not in k3s | Use Buildah / Podman on a build host; push to registry |
-| `podman play kube` | N/A (k3s is the "play") | Use `kubectl apply` |
+| `podman kube play` | N/A (k3s is the "play") | Use `kubectl apply` |
 | `podman generate systemd` | N/A | Quadlet is replaced by k3s service management |
 | `podman pod` | ✅ Replaced by k3s Pod | Use Deployment YAML |
 | Interactive one-shot containers | Partial | `kubectl run --restart=Never --rm -it` |

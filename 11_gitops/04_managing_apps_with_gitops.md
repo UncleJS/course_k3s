@@ -580,7 +580,7 @@ flowchart LR
     SEALED -->|"git push"| REPO[("Git Repo")]
     REPO -->|"GitOps agent"| CLUSTER["k3s Cluster"]
     CLUSTER --> CTRL["sealed-secrets-controller"]
-    CTRL -->|"decrypt with private key"| SECRET["Kubernetes Secret<br/>in cluster memory only"]
+    CTRL -->|"decrypt with private key"| SECRET["Kubernetes Secret<br/>stored in the datastore (encrypted at rest only if secrets-encryption is on, Module 09)"]
 ```
 
 ### Install Sealed Secrets controller
